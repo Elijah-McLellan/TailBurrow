@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import {
   Search, Rss, Plus, Pencil, Star, Loader2, ChevronLeft,
   ChevronRight, Volume2, VolumeX, Clock, Maximize, Tag, X,
@@ -108,6 +109,19 @@ export function FeedsPanel({
   feedDragStartRef, feedDragRef, feedDragCleanupRef,
   toast,
 }: FeedsPanelProps) {
+
+  // Proxy feed detail image through Rust backend to avoid CDN 403
+  const [feedDetailSrc, setFeedDetailSrc] = useState("");
+  useEffect(() => {
+    if (!selectedFeedPost) { setFeedDetailSrc(""); return; }
+    const imgUrl = selectedFeedPost.sample.url || selectedFeedPost.file.url || selectedFeedPost.preview.url;
+    if (!imgUrl) { setFeedDetailSrc(""); return; }
+    let active = true;
+    invoke<string>("proxy_remote_media", { url: imgUrl })
+      .then(localPath => { if (active) { const src = convertFileSrc(localPath); if (src) setFeedDetailSrc(src); } })
+      .catch(() => { if (active && imgUrl) setFeedDetailSrc(imgUrl); });
+    return () => { active = false; };
+  }, [selectedFeedPost]);
 
   return (
     <div ref={feedsContainerRef} className="flex-1 flex overflow-hidden bg-[#0f0f17]">
@@ -256,7 +270,7 @@ export function FeedsPanel({
             <div className="flex-1 min-h-0 overflow-y-auto">
               <div className="relative bg-[#0a0a12] flex items-center justify-center overflow-hidden" style={{ height: 'calc(100vh - 120px)', minHeight: '300px' }}>
                 {selectedFeedPost && selectedFeedPost.file.ext !== 'webm' && selectedFeedPost.file.ext !== 'mp4' && (
-                  <div className="absolute inset-0 scale-110 blur-3xl opacity-20" style={{ backgroundImage: `url(${selectedFeedPost.sample.url || selectedFeedPost.file.url || ''})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
+                  <div className="absolute inset-0 scale-110 blur-3xl opacity-20" style={{ backgroundImage: `url(${feedDetailSrc || selectedFeedPost.sample.url || selectedFeedPost.file.url || ''})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
                 )}
                 <button onClick={() => { setFeedDetailOpen(false); setSelectedFeedPost(null); }} className="absolute top-2 right-2 z-20 p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-colors"><X className="w-4 h-4" /></button>
                 {feedImageLoading && <div className="absolute inset-0 flex items-center justify-center z-10"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" /></div>}
@@ -270,7 +284,7 @@ export function FeedsPanel({
                     onEnded={() => { if (!feedViewerOverlay && waitForVideoEnd && feedSlideshow) goToNextFeedPost(); }}
                   />
                 ) : (
-                  <img src={selectedFeedPost.sample.url || selectedFeedPost.file.url || selectedFeedPost.preview.url || ''} alt=""
+                  <img src={feedDetailSrc || selectedFeedPost.sample.url || selectedFeedPost.file.url || selectedFeedPost.preview.url || ''} alt=""
                     className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${feedFadeIn ? "opacity-100" : "opacity-0"}`}
                     onLoad={() => setFeedImageLoading(false)} referrerPolicy="no-referrer" />
                 )}

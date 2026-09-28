@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
-    .plugin(tauri_plugin_shell::init())
+    .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_fs::init())
     .manage(Arc::new(Mutex::new(commands::SyncState::default())))
     .manage(Arc::new(commands::MaintenanceState::default()))
@@ -124,6 +124,9 @@ pub fn run() {
       commands::maintenance_start_fa_upgrade,
       commands::maintenance_fa_upgrade_status,
       commands::maintenance_get_deleted_results,
+      commands::maintenance_cancel_deleted_check,
+      commands::maintenance_cancel_metadata_update,
+      commands::maintenance_cancel_fa_upgrade,
       commands::e621_unfavorite,
       commands::search_tags,
       commands::get_post_pools,

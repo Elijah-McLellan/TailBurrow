@@ -7,6 +7,7 @@ import Masonry from "react-masonry-css";
 import type { PoolInfo, PoolPost } from "../types";
 import { PoolCover } from "./PoolCover";
 import { ComicPage } from "./ComicPage";
+import { InfiniteSentinel } from "./InfiniteSentinel";
 
 interface ComicsPanelProps {
   activeTab: string;
@@ -15,6 +16,8 @@ interface ComicsPanelProps {
   poolsLoading: boolean;
   poolPosts: PoolPost[];
   poolPostsLoading: boolean;
+  poolPostsTotal: number;
+  poolPostsLoadingMore: boolean;
   filteredPools: PoolInfo[];
   comicScale: number;
   comicAutoscroll: boolean;
@@ -28,6 +31,7 @@ interface ComicsPanelProps {
   loadPools: () => Promise<void>;
   openPool: (pool: PoolInfo) => Promise<void>;
   closePool: () => void;
+  loadMorePoolPosts: () => Promise<void>;
   handleClearPoolsCache: () => void;
 
   comicContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -35,9 +39,10 @@ interface ComicsPanelProps {
 
 export function ComicsPanel({
   activeTab, selectedPool, pools, poolsLoading, poolPosts, poolPostsLoading,
+  poolPostsTotal, poolPostsLoadingMore,
   filteredPools, comicScale, comicAutoscroll, comicAutoscrollSpeed, poolScanProgress,
   setComicScale, setComicAutoscroll, setComicAutoscrollSpeed,
-  loadPools, openPool, closePool, handleClearPoolsCache,
+  loadPools, openPool, closePool, loadMorePoolPosts, handleClearPoolsCache,
   comicContainerRef,
 }: ComicsPanelProps) {
   if (activeTab !== 'comics') return null;
@@ -56,7 +61,7 @@ export function ComicsPanel({
               <div>
                 <h2 className="font-bold text-sm tracking-wide text-white drop-shadow-md">{selectedPool.name}</h2>
                 <p className="text-xs font-medium drop-shadow-md text-[#9e98aa]">
-                  Pool #{selectedPool.pool_id} • {poolPosts.filter(p => p.item_id !== 0).length} local • {poolPosts.length} total
+                  Pool #{selectedPool.pool_id} • {poolPosts.filter(p => p.item_id !== 0).length} local • {poolPosts.length} / {poolPostsTotal} pages loaded
                 </p>
               </div>
             </div>
@@ -92,6 +97,12 @@ export function ComicsPanel({
                 {poolPosts.map((post) => (
                   <ComicPage key={`${post.source_id}-${post.position}`} post={post} comicScale={comicScale} />
                 ))}
+                {poolPosts.length < poolPostsTotal && (
+                  <InfiniteSentinel onVisible={loadMorePoolPosts} disabled={poolPostsLoadingMore} />
+                )}
+                {poolPosts.length >= poolPostsTotal && poolPosts.length > 0 && (
+                  <div className="text-center text-xs py-4 text-[#4c4b5a]">All {poolPostsTotal} pages loaded</div>
+                )}
               </div>
             )}
           </div>
@@ -111,8 +122,8 @@ export function ComicsPanel({
                 title="Scan Favorites for Pools">
                 {poolsLoading && poolScanProgress ? (
                   <>
-                    <div className="absolute left-0 top-0 bottom-0 opacity-20 transition-all duration-300 bg-[#967abc]" style={{ width: `${(poolScanProgress.current / poolScanProgress.total) * 100}%` }} />
-                    <span className="relative z-10 text-xs font-mono font-medium flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{poolScanProgress.current} / {poolScanProgress.total} unscanned</span>
+                    <div className="absolute left-0 top-0 bottom-0 opacity-20 transition-all duration-300 bg-[#967abc]" style={{ width: poolScanProgress.total > 0 ? `${(poolScanProgress.current / poolScanProgress.total) * 100}%` : '0%' }} />
+                    <span className="relative z-10 text-xs font-mono font-medium flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{poolScanProgress.total > 0 ? `${poolScanProgress.current} / ${poolScanProgress.total} unscanned` : 'Scanning...'}</span>
                   </>
                 ) : poolsLoading ? (
                   <Loader2 className="w-5 h-5 animate-spin" />

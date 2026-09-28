@@ -171,6 +171,7 @@ pub struct MaintenanceState {
     pub deleted_results: Mutex<Vec<DeletedPostInfo>>,
     pub metadata_update: Mutex<MaintenanceProgress>,
     pub fa_upgrade: Mutex<MaintenanceProgress>,
+    pub cancel_requested: Mutex<bool>,
 }
 
 impl Default for MaintenanceState {
@@ -180,6 +181,7 @@ impl Default for MaintenanceState {
             deleted_results: Mutex::new(Vec::new()),
             metadata_update: Mutex::new(MaintenanceProgress::default()),
             fa_upgrade: Mutex::new(MaintenanceProgress::default()),
+            cancel_requested: Mutex::new(false),
         }
     }
 }
@@ -490,7 +492,7 @@ pub async fn add_e621_post(app: AppHandle, post: E621PostInput) -> Result<Status
     let client = reqwest::Client::new();
     let resp = client
         .get(&post.file_url)
-        .header("User-Agent", "TailBurrow/0.3.2 (local archiver)")
+        .header("User-Agent", "TailBurrow/0.3.3 (local archiver)")
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -629,7 +631,7 @@ pub async fn e621_test_connection() -> Result<Status, String> {
   let resp = client
     .get("https://e621.net/posts.json")
     .basic_auth(username, Some(api_key))
-    .header("User-Agent", "TailBurrow/0.3.2 (test)")
+    .header("User-Agent", "TailBurrow/0.3.3 (test)")
     .query(&[("limit", "1"), ("tags", "order:id_desc")])
     .send()
     .await
@@ -650,7 +652,7 @@ pub async fn e621_fetch_posts(tags: String, limit: u32, page: Option<String>) ->
   let mut req = client
     .get("https://e621.net/posts.json")
     .basic_auth(username, Some(api_key))
-    .header("User-Agent", "TailBurrow/0.3.2 (feeds)")
+    .header("User-Agent", "TailBurrow/0.3.3 (feeds)")
     .query(&[("tags", tags), ("limit", limit.to_string())]);
 
   if let Some(p) = page {
@@ -747,7 +749,7 @@ fn download_and_insert_e621_post(
 
     let resp = client
         .get(&post.file_url)
-        .header("User-Agent", "TailBurrow/0.3.2 (local archiver)")
+        .header("User-Agent", "TailBurrow/0.3.3 (local archiver)")
         .send()
         .map_err(|e| e.to_string())?;
 
@@ -885,7 +887,7 @@ pub fn e621_sync_start(
         let resp = client
           .get("https://e621.net/favorites.json")
           .basic_auth(&username, Some(&api_key))
-          .header("User-Agent", "TailBurrow/0.3.2 (sync)")
+          .header("User-Agent", "TailBurrow/0.3.3 (sync)")
           .query(&[
             ("limit", "80"),
             ("page", &page.to_string()),
@@ -1090,7 +1092,7 @@ pub async fn e621_favorite(post_id: i64) -> Result<Status, String> {
   let resp = client
     .post("https://e621.net/favorites.json")
     .basic_auth(username, Some(api_key))
-    .header("User-Agent", "TailBurrow/0.3.2 (favorite)")
+    .header("User-Agent", "TailBurrow/0.3.3 (favorite)")
     .header("Content-Type", "application/x-www-form-urlencoded")
     .body(format!("post_id={}", post_id))
     .send()
@@ -1782,7 +1784,7 @@ pub async fn proxy_remote_media(app: AppHandle, url: String) -> Result<String, S
     let client = reqwest::Client::new();
     let resp = client
         .get(&url)
-        .header("User-Agent", "TailBurrow/0.3.2 (media proxy)")
+        .header("User-Agent", "TailBurrow/0.3.3 (media proxy)")
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -1917,7 +1919,7 @@ pub async fn check_posts_for_pools(app: AppHandle, ids: Vec<i64>) -> Result<Vec<
     let resp = client
         .get("https://e621.net/posts.json")
         .basic_auth(&username, Some(&api_key))
-        .header("User-Agent", "TailBurrow/0.3.2 (pools)")
+        .header("User-Agent", "TailBurrow/0.3.3 (pools)")
         .query(&[("tags", format!("id:{}", ids_param)), ("limit", "320".to_string())])
         .send()
         .await
@@ -1985,7 +1987,7 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
         let resp = client
             .get("https://e621.net/pools.json")
             .basic_auth(&username, Some(&api_key))
-            .header("User-Agent", "TailBurrow/0.3.2 (pools)")
+            .header("User-Agent", "TailBurrow/0.3.3 (pools)")
             .query(&[("search[id]", ids_str.as_str()), ("limit", "20")])
             .send()
             .await
@@ -2029,7 +2031,7 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
             let cover_resp = client
                 .get("https://e621.net/posts.json")
                 .basic_auth(&username, Some(&api_key))
-                .header("User-Agent", "TailBurrow/0.3.2 (pools)")
+                .header("User-Agent", "TailBurrow/0.3.3 (pools)")
                 .query(&[("tags", format!("id:{}", cover_ids)), ("limit", "320".to_string())])
                 .send()
                 .await;
@@ -2079,7 +2081,7 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
 }
 
 #[tauri::command]
-pub async fn get_pool_posts(app: AppHandle, pool_id: i64) -> Result<Vec<PoolPost>, String> {
+pub async fn get_pool_posts(app: AppHandle, pool_id: i64, limit: Option<usize>, offset: Option<usize>) -> Result<Vec<PoolPost>, String> {
     let (username, api_key) = load_e621_creds()?;
     let root = get_root(&app)?;
 
@@ -2089,7 +2091,7 @@ pub async fn get_pool_posts(app: AppHandle, pool_id: i64) -> Result<Vec<PoolPost
     let resp = client
         .get(format!("https://e621.net/pools/{}.json", pool_id))
         .basic_auth(&username, Some(&api_key))
-        .header("User-Agent", "TailBurrow/0.3.2 (pools)")
+        .header("User-Agent", "TailBurrow/0.3.3 (pools)")
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -2100,6 +2102,12 @@ pub async fn get_pool_posts(app: AppHandle, pool_id: i64) -> Result<Vec<PoolPost
 
     let pool_json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     let post_ids = pool_json.get("post_ids").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+    let total = post_ids.len();
+
+    // Apply pagination — slice the relevant range
+    let offset = offset.unwrap_or(0);
+    let limit = limit.unwrap_or(total);
+    let paginated_ids: Vec<_> = post_ids.iter().skip(offset).take(limit).collect();
 
     let conn = db::open(&library::db_path(&root))?;
     let mut posts: Vec<PoolPost> = vec![];
@@ -2108,7 +2116,7 @@ pub async fn get_pool_posts(app: AppHandle, pool_id: i64) -> Result<Vec<PoolPost
     let mut missing_ids = vec![];
     let mut local_map = std::collections::HashMap::new();
 
-    for post_id_val in &post_ids {
+    for post_id_val in &paginated_ids {
         let post_id = post_id_val.as_i64().unwrap_or(0);
         if post_id == 0 { continue; }
 
@@ -2133,7 +2141,7 @@ pub async fn get_pool_posts(app: AppHandle, pool_id: i64) -> Result<Vec<PoolPost
         let resp = client
             .get("https://e621.net/posts.json")
             .basic_auth(&username, Some(&api_key))
-            .header("User-Agent", "TailBurrow/0.3.2 (pools)")
+            .header("User-Agent", "TailBurrow/0.3.3 (pools)")
             .query(&[("tags", format!("id:{}", ids_param)), ("limit", "100".to_string())])
             .send()
             .await;
@@ -2169,9 +2177,10 @@ pub async fn get_pool_posts(app: AppHandle, pool_id: i64) -> Result<Vec<PoolPost
         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
     }
 
-    // Assemble final list in correct pool order
-    for (position, post_id_val) in post_ids.iter().enumerate() {
+    // Assemble final list in correct pool order (positions relative to the full pool)
+    for (slice_idx, post_id_val) in paginated_ids.iter().enumerate() {
         let post_id = post_id_val.as_i64().unwrap_or(0);
+        let position = offset + slice_idx;
         if post_id == 0 { continue; }
 
         if let Some((item_id, file_abs, ext)) = local_map.get(&post_id) {
@@ -2578,7 +2587,7 @@ pub fn maintenance_start_deleted_check(
                 let resp = client
                     .get("https://e621.net/posts.json")
                     .basic_auth(&username, Some(&api_key))
-                    .header("User-Agent", "TailBurrow/0.3.2 (maintenance)")
+                    .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
                     .query(&[
                         ("tags", tags.as_str()),
                         ("limit", "320"),
@@ -2613,6 +2622,9 @@ pub fn maintenance_start_deleted_check(
                 if posts.len() < 320 { break; }
                 page += 1;
                 std::thread::sleep(std::time::Duration::from_millis(500));
+                if *state2.cancel_requested.lock().map_err(|_| "Lock poisoned")? {
+                    return Err("Cancelled by user.".into());
+                }
             }
 
             // ── Phase 2: Cross-reference with local library ──
@@ -2652,7 +2664,7 @@ pub fn maintenance_start_deleted_check(
                 // Fetch HTML page — explicitly request HTML, no auth (avoids JSON redirect)
                 let reason = match client
                     .get(format!("https://e621.net/posts/{}", post_id))
-                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TailBurrow/0.3.2")
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TailBurrow/0.3.3")
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                     .send()
                 {
@@ -2725,6 +2737,9 @@ pub fn maintenance_start_deleted_check(
 
                 // Rate limit — be gentle with HTML pages
                 std::thread::sleep(std::time::Duration::from_millis(700));
+                if *state2.cancel_requested.lock().map_err(|_| "Lock poisoned")? {
+                    return Err("Cancelled by user.".into());
+                }
             }
 
             // Store results
@@ -2773,6 +2788,27 @@ pub fn maintenance_start_deleted_check(
 }
 
 #[tauri::command]
+pub fn maintenance_cancel_deleted_check(state: tauri::State<'_, Arc<MaintenanceState>>) -> Result<(), String> {
+    let mut cancel = state.cancel_requested.lock().map_err(|_| "Lock poisoned")?;
+    *cancel = true;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn maintenance_cancel_metadata_update(state: tauri::State<'_, Arc<MaintenanceState>>) -> Result<(), String> {
+    let mut cancel = state.cancel_requested.lock().map_err(|_| "Lock poisoned")?;
+    *cancel = true;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn maintenance_cancel_fa_upgrade(state: tauri::State<'_, Arc<MaintenanceState>>) -> Result<(), String> {
+    let mut cancel = state.cancel_requested.lock().map_err(|_| "Lock poisoned")?;
+    *cancel = true;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn maintenance_get_deleted_results(
     state: tauri::State<'_, Arc<MaintenanceState>>,
 ) -> Result<Vec<DeletedPostInfo>, String> {
@@ -2788,7 +2824,7 @@ pub async fn e621_unfavorite(post_id: i64) -> Result<Status, String> {
     let resp = client
         .delete(format!("https://e621.net/favorites/{}.json", post_id))
         .basic_auth(username, Some(api_key))
-        .header("User-Agent", "TailBurrow/0.3.2 (maintenance)")
+        .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -2884,7 +2920,7 @@ pub fn maintenance_start_metadata_update(
                 let resp = client
                     .get("https://e621.net/posts.json")
                     .basic_auth(&username, Some(&api_key))
-                    .header("User-Agent", "TailBurrow/0.3.2 (maintenance)")
+                    .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
                     .query(&[
                         ("tags", format!("id:{}", ids_str)),
                         ("limit", "320".to_string()),
@@ -2997,6 +3033,9 @@ pub fn maintenance_start_metadata_update(
                 }
 
                 std::thread::sleep(std::time::Duration::from_millis(500));
+                if *state2.cancel_requested.lock().map_err(|_| "Lock poisoned")? {
+                    return Err("Cancelled by user.".into());
+                }
             }
 
             {
@@ -3338,6 +3377,9 @@ pub fn maintenance_start_fa_upgrade(
 
                 update_enrich_progress(&state2, checked, total, enriched, skipped);
                 std::thread::sleep(std::time::Duration::from_millis(500));
+                if *state2.cancel_requested.lock().map_err(|_| "Lock poisoned")? {
+                    return Err("Cancelled by user.".into());
+                }
             }
 
             {
@@ -3374,7 +3416,7 @@ fn find_e621_by_md5(
     let resp = client
         .get("https://e621.net/posts.json")
         .basic_auth(username, Some(api_key))
-        .header("User-Agent", "TailBurrow/0.3.2 (maintenance)")
+        .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
         .query(&[
             ("tags", format!("md5:{}", md5)),
             ("limit", "1".to_string()),
@@ -3449,7 +3491,7 @@ fn find_e621_by_iqdb(
     let resp = client
         .post("https://e621.net/iqdb_queries.json")
         .basic_auth(username, Some(api_key))
-        .header("User-Agent", "TailBurrow/0.3.2 (maintenance)")
+        .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
         .multipart(form)
         .send()
         .map_err(|e| e.to_string())?;
@@ -3509,7 +3551,7 @@ fn find_e621_by_id(
     let resp = client
         .get("https://e621.net/posts.json")
         .basic_auth(username, Some(api_key))
-        .header("User-Agent", "TailBurrow/0.3.2 (maintenance)")
+        .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
         .query(&[
             ("tags", format!("id:{}", post_id)),
             ("limit", "1".to_string()),

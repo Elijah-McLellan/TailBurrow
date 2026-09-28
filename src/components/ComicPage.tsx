@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { open as openUrl } from "@tauri-apps/plugin-shell";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { Loader2, Database } from "lucide-react";
 import type { PoolPost as PoolPostType } from "../types";
 
@@ -25,25 +25,20 @@ export const ComicPage = ({ post, comicScale }: {
       return;
     }
 
-    // Remote content — proxy videos through backend, images load directly
-    if (isVideo) {
-      invoke<string>("proxy_remote_media", { url: post.file_abs })
-        .then(localPath => {
-          if (!cancelled) {
-            setSrc(convertFileSrc(localPath));
-            setLoading(false);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setError(true);
-            setLoading(false);
-          }
-        });
-    } else {
-      setSrc(post.file_abs);
-      setLoading(false);
-    }
+    // Remote content — proxy through Rust backend to avoid CDN 403
+    invoke<string>("proxy_remote_media", { url: post.file_abs })
+      .then(localPath => {
+        if (!cancelled) {
+          setSrc(convertFileSrc(localPath));
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError(true);
+          setLoading(false);
+        }
+      });
 
     return () => { cancelled = true; };
   }, [post.file_abs, post.item_id, isLocal, isVideo]);

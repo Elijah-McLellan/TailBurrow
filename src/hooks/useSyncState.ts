@@ -18,7 +18,8 @@ export interface UseSyncStateReturn {
   setApiKey: React.Dispatch<React.SetStateAction<string>>;
   credWarned: boolean;
   setCredWarned: React.Dispatch<React.SetStateAction<boolean>>;
-  credScreenDismissed: React.MutableRefObject<boolean>;
+  credScreenDismissed: boolean;
+  setCredScreenDismissed: React.Dispatch<React.SetStateAction<boolean>>;
   isEditingE621: boolean;
   setIsEditingE621: React.Dispatch<React.SetStateAction<boolean>>;
   syncMaxNew: string;
@@ -89,6 +90,9 @@ export interface UseSyncStateReturn {
   startDeletedCheck: () => Promise<void>;
   startMetadataUpdate: () => Promise<void>;
   startFaUpgrade: () => Promise<void>;
+  cancelDeletedCheck: () => Promise<void>;
+  cancelMetadataUpdate: () => Promise<void>;
+  cancelFaUpgrade: () => Promise<void>;
   unfavoriteDeletedPosts: () => Promise<void>;
 }
 
@@ -105,7 +109,7 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
   const [apiUsername, setApiUsername] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [credWarned, setCredWarned] = useState(false);
-  const credScreenDismissed = useRef(false);
+  const [credScreenDismissed, setCredScreenDismissed] = useState(false);
   const [isEditingE621, setIsEditingE621] = useState(false);
   const [syncMaxNew, setSyncMaxNew] = useState('');
   const [syncFullMode, setSyncFullMode] = useState(false);
@@ -223,14 +227,22 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     }
 
     faSyncIntervalRef.current = setInterval(async () => {
-      const st = await invoke<FASyncStatus>("fa_sync_status");
-      setFaStatus(st);
-      if (!st.running) {
+      try {
+        const st = await invoke<FASyncStatus>("fa_sync_status");
+        setFaStatus(st);
+        if (!st.running) {
+          if (faSyncIntervalRef.current) {
+            clearInterval(faSyncIntervalRef.current);
+            faSyncIntervalRef.current = null;
+          }
+          loadData(false);
+        }
+      } catch (e) {
+        setFaStatus(prev => prev ? { ...prev, running: false, last_error: String(e) } : null);
         if (faSyncIntervalRef.current) {
           clearInterval(faSyncIntervalRef.current);
           faSyncIntervalRef.current = null;
         }
-        loadData(false);
       }
     }, 1000);
   }, [faCredsSet, faCreds, faLimit, loadData, toast]);
@@ -266,14 +278,22 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     clearInterval(twitterSyncIntervalRef.current ?? undefined);
 
     twitterSyncIntervalRef.current = setInterval(async () => {
-      const st = await invoke<TwitterSyncStatus>("twitter_sync_status");
-      setTwitterStatus(st);
-      if (!st.running) {
+      try {
+        const st = await invoke<TwitterSyncStatus>("twitter_sync_status");
+        setTwitterStatus(st);
+        if (!st.running) {
+          if (twitterSyncIntervalRef.current) {
+            clearInterval(twitterSyncIntervalRef.current);
+            twitterSyncIntervalRef.current = null;
+          }
+          loadData(false);
+        }
+      } catch (e) {
+        setTwitterStatus(prev => prev ? { ...prev, running: false, last_error: String(e) } : null);
         if (twitterSyncIntervalRef.current) {
           clearInterval(twitterSyncIntervalRef.current);
           twitterSyncIntervalRef.current = null;
         }
-        loadData(false);
       }
     }, 1000);
   }, [twitterCredsSet, twitterUsername, twitterPassword, twitterLimit, loadData, toast]);
@@ -304,6 +324,24 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     } catch (e) { toast("Failed: " + String(e), "error"); }
   }, [toast]);
 
+  const cancelDeletedCheck = useCallback(async () => {
+    try {
+      await invoke("maintenance_cancel_deleted_check");
+    } catch (e) { console.error("Failed to cancel deleted check:", e); }
+  }, []);
+
+  const cancelMetadataUpdate = useCallback(async () => {
+    try {
+      await invoke("maintenance_cancel_metadata_update");
+    } catch (e) { console.error("Failed to cancel metadata update:", e); }
+  }, []);
+
+  const cancelFaUpgrade = useCallback(async () => {
+    try {
+      await invoke("maintenance_cancel_fa_upgrade");
+    } catch (e) { console.error("Failed to cancel FA upgrade:", e); }
+  }, []);
+
   const unfavoriteDeletedPosts = useCallback(async () => {
     const posts = deletedResults;
     if (posts.length === 0) return;
@@ -322,7 +360,6 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
       setUnfavoriteProgress({ current: i + 1, total: posts.length });
       await new Promise(r => setTimeout(r, 600));
     }
-
     setUnfavoritingDeleted(false);
     toast(`Unfavorited ${success} of ${posts.length} deleted posts from e621.`, "success");
   }, [deletedResults, toast]);
@@ -332,7 +369,7 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     apiUsername, setApiUsername,
     apiKey, setApiKey,
     credWarned, setCredWarned,
-    credScreenDismissed,
+    credScreenDismissed, setCredScreenDismissed,
     isEditingE621, setIsEditingE621,
     syncMaxNew, setSyncMaxNew,
     syncFullMode, setSyncFullMode,
@@ -372,6 +409,9 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     startDeletedCheck,
     startMetadataUpdate,
     startFaUpgrade,
+    cancelDeletedCheck,
+    cancelMetadataUpdate,
+    cancelFaUpgrade,
     unfavoriteDeletedPosts,
   };
 }

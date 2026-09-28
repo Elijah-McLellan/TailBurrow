@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { Star, Loader2, Database } from "lucide-react";
 import type { E621Post } from "../types";
 import { ARTIST_DENY_LIST } from "../constants";
@@ -11,11 +12,22 @@ export const FeedPostItem = React.memo(({ post, feedId, downloaded, busy, onFavo
   onFavorite: (feedId: number, post: E621Post) => void;
   onSelect?: (post: E621Post) => void;
 }) => {
+  const [src, setSrc] = useState<string>("");
   const isRemoteFav = post.is_favorited;
   const imageUrl = post.sample.url || post.file.url || post.preview.url;
+  const thumbUrl = post.preview.url || post.sample.url || post.file.url;
   const artists = post.tags.artist.filter(a => !ARTIST_DENY_LIST.includes(a));
   const w = post.sample.width || post.file.width || 1;
   const h = post.sample.height || post.file.height || 1;
+
+  useEffect(() => {
+    if (!thumbUrl) return;
+    let active = true;
+    // Proxy through Rust backend to avoid CDN 403
+    invoke<string>("proxy_remote_media", { url: thumbUrl })
+      .then(localPath => { if (active) { const src = convertFileSrc(localPath); if (src) setSrc(src); } })
+      .catch(() => { if (active && imageUrl) setSrc(imageUrl); }); // fallback to direct URL
+  }, [thumbUrl, imageUrl]);
 
   return (
     <div
@@ -25,7 +37,7 @@ export const FeedPostItem = React.memo(({ post, feedId, downloaded, busy, onFavo
       {imageUrl ? (
         <>
           <img
-            src={imageUrl}
+            src={src || imageUrl}
             alt=""
             className="w-full object-cover"
             style={{ aspectRatio: `${w} / ${h}` }}

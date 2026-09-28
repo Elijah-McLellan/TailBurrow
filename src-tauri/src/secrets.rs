@@ -8,7 +8,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 static SECRETS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 // Application-specific key derivation seed
-const APP_SECRET: &[u8] = b"tailburrow-v0.3.2-credential-protection";
+const APP_SECRET: &[u8] = b"tailburrow-v0.3.3-credential-protection";
 // Fixed 12-byte nonce (fine for this threat model — prevents casual reading)
 const NONCE: &[u8; 12] = b"tailburrow01";
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open as openUrl } from "@tauri-apps/plugin-shell";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Search, Upload, Rss, BookOpen, Database, Settings, X, Star,
@@ -100,6 +100,10 @@ function FavoritesViewerInner() {
     catch (e) { console.warn("Failed to load feeds from localStorage:", e); }
   }, []);
 
+  const [blacklist, setBlacklist] = useState(() => localStorage.getItem('blacklist_tags') || "");
+
+  useEffect(() => { localStorage.setItem('blacklist_tags', blacklist); }, [blacklist]);
+
   const saveFeeds = useCallback((newFeeds: Feed[]) => {
     localStorage.setItem("e621_feeds", JSON.stringify(newFeeds));
     setFeeds(newFeeds);
@@ -125,7 +129,7 @@ function FavoritesViewerInner() {
     setLoadingFeeds(prev => ({ ...prev, [feedId]: true }));
     try {
       const pageParam = (!reset && currentPaging?.beforeId) ? `b${currentPaging.beforeId}` : "1";
-      const safeQuery = lock.safeMode && !query.includes("rating:") ? `${query} rating:s` : query;
+      const safeQuery = lock.safeMode ? query.split(/\s+/).filter(t => !/^-?rating:/.test(t)).concat("rating:s").join(" ") : query;
       const data = await invoke<{ posts: E621Post[] }>("e621_fetch_posts", { tags: safeQuery, limit: FEED_PAGE_LIMIT, page: pageParam });
       const rawPosts = data.posts || [];
       const blTags = blacklist?.toLowerCase().split(/[\s\n]+/).filter(Boolean) || [];
@@ -149,7 +153,7 @@ function FavoritesViewerInner() {
       loadingFeedsRef.current = { ...loadingFeedsRef.current, [feedId]: false };
       setLoadingFeeds(prev => ({ ...prev, [feedId]: false }));
     }
-  }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, toast]);
+  }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, blacklist, toast]);
 
   const searchFeedPosts = useCallback(async (query: string) => {
     if (!sync.e621CredInfo.username || !sync.e621CredInfo.has_api_key) {
@@ -161,7 +165,7 @@ function FavoritesViewerInner() {
     setSelectedFeedId(null);
     setSelectedFeedPost(null);
     try {
-      const safeQuery = lock.safeMode && !query.includes("rating:") ? `${query.trim()} rating:s` : query.trim();
+      const safeQuery = lock.safeMode ? query.trim().split(/\s+/).filter(t => !/^-?rating:/.test(t)).concat("rating:s").join(" ") : query.trim();
       const data = await invoke<{ posts: E621Post[] }>("e621_fetch_posts", { tags: safeQuery, limit: FEED_PAGE_LIMIT, page: "1" });
       const rawPosts = data.posts || [];
       const blTags = blacklist?.toLowerCase().split(/[\s\n]+/).filter(Boolean) || [];
@@ -176,7 +180,7 @@ function FavoritesViewerInner() {
     } finally {
       setFeedSearchLoading(false);
     }
-  }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, toast]);
+  }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, blacklist, toast]);
 
   const ensureFavorite = useCallback(async (feedId: number, post: E621Post) => {
     const id = post.id;
@@ -214,28 +218,32 @@ function FavoritesViewerInner() {
   }, [lib, toast]);
 
   const goToNextFeedPost = useCallback(() => {
-    const posts = getCurrentFeedPosts();
-    if (posts.length === 0) return;
     setFeedFadeIn(false);
     setTimeout(() => {
-      const nextIndex = (feedPostIndex + 1) % posts.length;
-      setFeedPostIndex(nextIndex);
-      setSelectedFeedPost(posts[nextIndex]);
+      setFeedPostIndex(prev => {
+        const posts = getCurrentFeedPosts();
+        if (posts.length === 0) return 0;
+        const nextIndex = (prev + 1) % posts.length;
+        setSelectedFeedPost(posts[nextIndex]);
+        return nextIndex;
+      });
       requestAnimationFrame(() => setFeedFadeIn(true));
     }, 200);
-  }, [feedPostIndex, feedSearchInput, feedSearchResults, selectedFeedId, feedPosts]);
+  }, [feedSearchInput, feedSearchResults, selectedFeedId, feedPosts]);
 
   const goToPrevFeedPost = useCallback(() => {
-    const posts = getCurrentFeedPosts();
-    if (posts.length === 0) return;
     setFeedFadeIn(false);
     setTimeout(() => {
-      const prevIndex = (feedPostIndex - 1 + posts.length) % posts.length;
-      setFeedPostIndex(prevIndex);
-      setSelectedFeedPost(posts[prevIndex]);
+      setFeedPostIndex(prev => {
+        const posts = getCurrentFeedPosts();
+        if (posts.length === 0) return 0;
+        const prevIndex = (prev - 1 + posts.length) % posts.length;
+        setSelectedFeedPost(posts[prevIndex]);
+        return prevIndex;
+      });
       requestAnimationFrame(() => setFeedFadeIn(true));
     }, 200);
-  }, [feedPostIndex, feedSearchInput, feedSearchResults, selectedFeedId, feedPosts]);
+  }, [feedSearchInput, feedSearchResults, selectedFeedId, feedPosts]);
 
   const getCurrentFeedPosts = useCallback(() => {
     return feedSearchInput && feedSearchResults.length > 0 ? feedSearchResults
@@ -326,10 +334,15 @@ function FavoritesViewerInner() {
   const [selectedPool, setSelectedPool] = useState<PoolInfo | null>(null);
   const [poolPosts, setPoolPosts] = useState<PoolPost[]>([]);
   const [poolPostsLoading, setPoolPostsLoading] = useState(false);
+  const [poolPostsLoadingMore, setPoolPostsLoadingMore] = useState(false);
+  const [poolPostsTotal, setPoolPostsTotal] = useState(0);
   const [comicScale, setComicScale] = useState(100);
   const [comicAutoscroll, setComicAutoscroll] = useState(false);
   const [comicAutoscrollSpeed, setComicAutoscrollSpeed] = useState(1);
   const [poolScanProgress, setPoolScanProgress] = useState<{ current: number; total: number } | null>(null);
+  const [poolPostsCache, setPoolPostsCache] = useState<Record<number, { posts: PoolPost[]; total: number }>>({});
+  const [devToolsEnabled, setDevToolsEnabled] = useState(() => localStorage.getItem('dev_tools_enabled') === 'true');
+  useEffect(() => { localStorage.setItem('dev_tools_enabled', String(devToolsEnabled)); }, [devToolsEnabled]);
   const comicContainerRef = useRef<HTMLDivElement>(null);
   const poolScrollPositions = useRef<Map<number, number>>(new Map());
 
@@ -346,12 +359,17 @@ function FavoritesViewerInner() {
     setPoolScanProgress({ current: 0, total: 0 });
     try {
       const knownPoolIds: number[] = await invoke("get_known_pool_ids");
-      const existingIds = new Set<number>();
-      setPools(prev => { prev.forEach(p => existingIds.add(p.pool_id)); return prev; });
-      const newDbPoolIds = knownPoolIds.filter(id => !existingIds.has(id));
+      const existingSet = new Set(knownPoolIds);
+      setPools(prev => { prev.forEach(p => existingSet.add(p.pool_id)); return prev; });
+      const newDbPoolIds = knownPoolIds.filter(id => !existingSet.has(id));
       if (newDbPoolIds.length > 0) {
         const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: newDbPoolIds });
-        if (infos.length > 0) { setPools(prev => { const poolMap = new Map(prev.map(p => [p.pool_id, p])); infos.forEach(p => poolMap.set(p.pool_id, p)); const next = Array.from(poolMap.values()); next.sort((a, b) => a.name.localeCompare(b.name)); invoke("save_pools_cache", { pools: next }).catch(console.error); return next; }); infos.forEach(p => existingIds.add(p.pool_id)); }
+        if (infos.length > 0) {
+          setPools(prev => { const poolMap = new Map(prev.map(p => [p.pool_id, p])); infos.forEach(p => poolMap.set(p.pool_id, p)); const next = Array.from(poolMap.values()); next.sort((a, b) => a.name.localeCompare(b.name)); return next; });
+          const next = await new Promise<PoolInfo[]>(resolve => setPools(prev => { resolve(prev); return prev; }));
+          invoke("save_pools_cache", { pools: next }).catch(console.error);
+          infos.forEach(p => existingSet.add(p.pool_id));
+        }
       }
       const localIds: number[] = await invoke("get_unscanned_e621_ids");
       if (localIds.length === 0) return;
@@ -359,35 +377,72 @@ function FavoritesViewerInner() {
       const discoveredPoolIds = new Set<number>();
       for (let i = 0; i < localIds.length; i += 100) {
         const chunk = localIds.slice(i, i + 100);
-        try { const foundPoolIds = await invoke<number[]>("check_posts_for_pools", { ids: chunk }); foundPoolIds.forEach(pid => { if (!existingIds.has(pid)) discoveredPoolIds.add(pid); }); } catch (err) { console.warn("Chunk scan error", err); }
+        try { const foundPoolIds = await invoke<number[]>("check_posts_for_pools", { ids: chunk }); foundPoolIds.forEach(pid => { if (!existingSet.has(pid)) discoveredPoolIds.add(pid); }); } catch (err) { console.warn("Chunk scan error", err); }
         setPoolScanProgress({ current: Math.min(i + 100, localIds.length), total: localIds.length });
       }
       const newPoolIds = Array.from(discoveredPoolIds);
       if (newPoolIds.length > 0) {
         const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: newPoolIds });
-        if (infos.length > 0) { setPools(prev => { const poolMap = new Map(prev.map(p => [p.pool_id, p])); infos.forEach(p => poolMap.set(p.pool_id, p)); const next = Array.from(poolMap.values()); next.sort((a, b) => a.name.localeCompare(b.name)); invoke("save_pools_cache", { pools: next }).catch(console.error); return next; }); }
+        if (infos.length > 0) {
+          setPools(prev => { const poolMap = new Map(prev.map(p => [p.pool_id, p])); infos.forEach(p => poolMap.set(p.pool_id, p)); const next = Array.from(poolMap.values()); next.sort((a, b) => a.name.localeCompare(b.name)); return next; });
+          const next = await new Promise<PoolInfo[]>(resolve => setPools(prev => { resolve(prev); return prev; }));
+          invoke("save_pools_cache", { pools: next }).catch(console.error);
+        }
       }
     } catch (e) { toast("Failed to scan pools: " + String(e), "error"); }
     finally { setPoolsLoading(false); setPoolScanProgress(null); }
   }, [sync.e621CredInfo, toast]);
 
+  const POOL_PAGE_SIZE = 50;
+
   const openPool = useCallback(async (pool: PoolInfo) => {
     setSelectedPool(pool);
+    // Use cached posts if available (stored as Record<id, {posts, total}>)
+    const cached = poolPostsCache[pool.pool_id];
+    if (cached) {
+      setPoolPosts(cached.posts);
+      setPoolPostsTotal(cached.total);
+      requestAnimationFrame(() => { const saved = poolScrollPositions.current.get(pool.pool_id); if (saved && comicContainerRef.current) comicContainerRef.current.scrollTop = saved; });
+      return;
+    }
     setPoolPostsLoading(true);
     try {
-      const posts = await invoke<PoolPost[]>("get_pool_posts", { poolId: pool.pool_id });
+      const posts = await invoke<PoolPost[]>("get_pool_posts", { poolId: pool.pool_id, limit: POOL_PAGE_SIZE, offset: 0 });
+      const total = pool.post_count;
       setPoolPosts(posts);
+      setPoolPostsTotal(total);
+      setPoolPostsCache(prev => ({ ...prev, [pool.pool_id]: { posts, total } }));
       requestAnimationFrame(() => { const saved = poolScrollPositions.current.get(pool.pool_id); if (saved && comicContainerRef.current) comicContainerRef.current.scrollTop = saved; });
     } catch (e) { toast("Failed to load pool posts: " + String(e), "error"); }
     finally { setPoolPostsLoading(false); }
-  }, [toast]);
+  }, [poolPostsCache, toast]);
+
+  const loadMorePoolPosts = useCallback(async () => {
+    if (!selectedPool || poolPostsLoadingMore) return;
+    const cached = poolPostsCache[selectedPool.pool_id];
+    if (!cached) return;
+    const loadedCount = cached.posts.length;
+    if (loadedCount >= cached.total) return;
+    setPoolPostsLoadingMore(true);
+    try {
+      const more = await invoke<PoolPost[]>("get_pool_posts", { poolId: selectedPool.pool_id, limit: POOL_PAGE_SIZE, offset: loadedCount });
+      if (more.length === 0) return;
+      const newCache = { posts: [...cached.posts, ...more], total: cached.total };
+      setPoolPostsCache(prev => ({ ...prev, [selectedPool.pool_id]: newCache }));
+      setPoolPosts(newCache.posts);
+    } catch { /* ignore */ }
+    finally { setPoolPostsLoadingMore(false); }
+  }, [selectedPool, poolPostsCache, poolPostsLoadingMore]);
 
   const closePool = useCallback(() => {
-    if (selectedPool && comicContainerRef.current) poolScrollPositions.current.set(selectedPool.pool_id, comicContainerRef.current.scrollTop);
+    if (selectedPool && comicContainerRef.current) {
+      poolScrollPositions.current.set(selectedPool.pool_id, comicContainerRef.current.scrollTop);
+      setPoolPostsCache(prev => ({ ...prev, [selectedPool.pool_id]: { posts: poolPosts, total: poolPostsTotal || poolPosts.length } }));
+    }
     setSelectedPool(null);
     setPoolPosts([]);
     setComicAutoscroll(false);
-  }, [selectedPool]);
+  }, [selectedPool, poolPosts, poolPostsTotal]);
 
   const handleClearPoolsCache = useCallback(() => {
     setConfirmModal({ title: "Clear Cache", message: "Are you sure you want to clear the comics cache? You will need to rescan to see them again.", okLabel: "Clear", onConfirm: async () => { try { await invoke("clear_pools_cache"); setPools([]); toast("Comics cache cleared.", "success"); } catch (e) { toast("Failed to clear cache: " + String(e), "error"); } } });
@@ -485,7 +540,11 @@ function FavoritesViewerInner() {
     const deletedId = lib.currentItem.item_id;
     await invoke("trash_item", { itemId: deletedId });
     setTrashCount(prev => prev + 1);
-    lib.setItems(prev => { const next = prev.filter(i => i.item_id !== deletedId); lib.itemsRef.current = next; lib.setCurrentIndex(ci => next.length === 0 ? 0 : Math.min(ci, next.length - 1)); return next; });
+    lib.setItems(prev => { const next = prev.filter(i => i.item_id !== deletedId); lib.itemsRef.current = next; return next; });
+    lib.setCurrentIndex(ci => {
+      const len = lib.itemsRef.current.length;
+      return len === 0 ? 0 : Math.min(ci, len - 1);
+    });
   }, [lib]);
 
   // ─── Confirm modal ───
@@ -536,10 +595,13 @@ function FavoritesViewerInner() {
   useEffect(() => {
     if (!autoscroll) return;
     let frameId: number;
-    const scroll = () => {
+    let lastTime = performance.now();
+    const scroll = (now: number) => {
+      const delta = (now - lastTime) / 16.667;
+      lastTime = now;
       if (!autoscrollTargetRef.current) { const candidates = document.querySelectorAll('.overflow-y-auto'); for (const el of candidates) { if (el.scrollHeight > el.clientHeight) { autoscrollTargetRef.current = el as HTMLElement; break; } } }
-      if (autoscrollTargetRef.current) autoscrollTargetRef.current.scrollBy(0, autoscrollSpeed);
-      else window.scrollBy(0, autoscrollSpeed);
+      if (autoscrollTargetRef.current) autoscrollTargetRef.current.scrollBy(0, Math.round(autoscrollSpeed * delta));
+      else window.scrollBy(0, Math.round(autoscrollSpeed * delta));
       frameId = requestAnimationFrame(scroll);
     };
     frameId = requestAnimationFrame(scroll);
@@ -550,15 +612,19 @@ function FavoritesViewerInner() {
   useEffect(() => {
     if (!comicAutoscroll || !comicContainerRef.current) return;
     let frameId: number;
-    const scroll = () => { comicContainerRef.current?.scrollBy(0, comicAutoscrollSpeed); frameId = requestAnimationFrame(scroll); };
+    let lastTime = performance.now();
+    const scroll = (now: number) => {
+      const delta = (now - lastTime) / 16.667;
+      lastTime = now;
+      comicContainerRef.current?.scrollBy(0, Math.round(comicAutoscrollSpeed * delta));
+      frameId = requestAnimationFrame(scroll);
+    };
     frameId = requestAnimationFrame(scroll);
     return () => cancelAnimationFrame(frameId);
   }, [comicAutoscroll, comicAutoscrollSpeed]);
 
   // Sort order/blacklist persist
   useEffect(() => { try { localStorage.setItem('preferred_sort_order', lib.sortOrder); } catch { /* ignore */ } }, [lib.sortOrder]);
-  const [blacklist, setBlacklist] = useState(() => localStorage.getItem('blacklist_tags') || "");
-  useEffect(() => { localStorage.setItem('blacklist_tags', blacklist); }, [blacklist]);
   useEffect(() => { persistSettings(); }, [blacklist]);
   useEffect(() => { persistSettings(); }, [lib.sortOrder]);
   useEffect(() => { persistSettings(); }, [lib.gridColumns]);
@@ -650,6 +716,7 @@ function FavoritesViewerInner() {
   }, [viewerOverlay, feedViewerOverlay, isVideo, selectedFeedPost]);
 
   // ─── Keyboard shortcuts ───
+  const [showSettings, setShowSettings] = useState(false);
   useKeyboardShortcuts({
     activeTab, viewerOverlay, feedViewerOverlay,
     showSettings: false, showEditModal, showTrashModal, showAddFeedModal, showImportModal,
@@ -726,7 +793,6 @@ function FavoritesViewerInner() {
   }, [settingsTab, sync.deletedCheckStatus?.running, sync.metaUpdateStatus?.running, sync.faUpgradeStatus?.running, lib.loadData]);
 
   // e621 sync sync status polling (when settings is open)
-  const [showSettings, setShowSettings] = useState(false);
   useEffect(() => {
     if (!showSettings) return;
     const tick = async () => {
@@ -747,7 +813,11 @@ function FavoritesViewerInner() {
 
   // Open external URL
   const openExternalUrl = useCallback(async (url: string) => {
-    try { await openUrl(url); } catch (e) { console.error("Failed to open URL:", e); toast("Failed to open link.", "error"); }
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      console.warn("Not opening non-HTTP URL:", url);
+      return;
+    }
+    try { await openUrl(url); } catch (e) { console.error("Failed to open URL:", url, e); toast("Failed to open link: " + (e instanceof Error ? e.message : String(e)), "error"); }
   }, [toast]);
 
   // Change library root (extended version with more cleanup)
@@ -759,11 +829,18 @@ function FavoritesViewerInner() {
     setPools([]);
     setSelectedPool(null);
     setPoolPosts([]);
+    setFeeds([]);
+    setFeedPosts({});
+    setFeedPaging({});
+    setFeedSearchResults([]);
+    setSelectedFeedId(null);
+    setSelectedFeedPost(null);
+    setFeedSearchInput('');
     sync.setE621CredInfo({ username: null, has_api_key: false });
     sync.setApiUsername('');
     sync.setApiKey('');
     sync.setCredWarned(false);
-    sync.credScreenDismissed.current = false;
+    sync.setCredScreenDismissed(false);
     await sync.refreshE621CredInfo();
     await lib.loadData(false);
     try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache"); if (cachedPools?.length) setPools(cachedPools); } catch { /* no cache for new library */ }
@@ -792,7 +869,7 @@ function FavoritesViewerInner() {
       )}
 
       {/* Credentials Required Screen */}
-      {lock.lockChecked && !lock.isLocked && !lib.initialLoading && lib.libraryRoot && !sync.e621CredInfo.has_api_key && !showSettings && !sync.credScreenDismissed.current && (
+      {lock.lockChecked && !lock.isLocked && !lib.initialLoading && lib.libraryRoot && !sync.e621CredInfo.has_api_key && !showSettings && !sync.credScreenDismissed && (
         <CredentialsScreen
           apiUsername={sync.apiUsername}
           apiKey={sync.apiKey}
@@ -800,7 +877,7 @@ function FavoritesViewerInner() {
           setApiKey={sync.setApiKey}
           saveE621Credentials={sync.saveE621Credentials}
           openExternalUrl={openExternalUrl}
-          onSkip={() => { sync.credScreenDismissed.current = true; }}
+          onSkip={() => { sync.setCredScreenDismissed(true); }}
         />
       )}
 
@@ -874,7 +951,7 @@ function FavoritesViewerInner() {
                         <option value="default">Default</option><option value="random">Random</option><option value="score">Score</option><option value="newest">Newest</option><option value="oldest">Oldest</option>
                       </select>
                       <select value={lib.filterSource} onChange={(e) => { lib.setFilterSource(e.target.value); (e.target as HTMLElement).blur(); }} className="px-3 py-1.5 text-sm rounded-xl focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]">
-                        <option value="all">All</option><option value="e621">e621</option><option value="furaffinity">FurAffinity</option><option value="local">Local Import</option>
+                        <option value="all">All</option><option value="e621">e621</option><option value="furaffinity">FurAffinity (Under Development)</option><option value="local">Local Import</option>
                       </select>
                     </>
                   )}
@@ -1125,6 +1202,8 @@ function FavoritesViewerInner() {
           poolsLoading={poolsLoading}
           poolPosts={poolPosts}
           poolPostsLoading={poolPostsLoading}
+          poolPostsTotal={poolPostsTotal}
+          poolPostsLoadingMore={poolPostsLoadingMore}
           filteredPools={filteredPools}
           comicScale={comicScale}
           comicAutoscroll={comicAutoscroll}
@@ -1136,6 +1215,7 @@ function FavoritesViewerInner() {
           loadPools={loadPools}
           openPool={openPool}
           closePool={closePool}
+          loadMorePoolPosts={loadMorePoolPosts}
           handleClearPoolsCache={handleClearPoolsCache}
           comicContainerRef={comicContainerRef}
         />
@@ -1223,7 +1303,12 @@ function FavoritesViewerInner() {
         startDeletedCheck={sync.startDeletedCheck}
         startMetadataUpdate={sync.startMetadataUpdate}
         startFaUpgrade={sync.startFaUpgrade}
+        cancelDeletedCheck={sync.cancelDeletedCheck}
+        cancelMetadataUpdate={sync.cancelMetadataUpdate}
+        cancelFaUpgrade={sync.cancelFaUpgrade}
         unfavoriteDeletedPosts={sync.unfavoriteDeletedPosts}
+        devToolsEnabled={devToolsEnabled}
+        setDevToolsEnabled={setDevToolsEnabled}
         setConfirmModal={setConfirmModal as (v: unknown) => void}
       />
 

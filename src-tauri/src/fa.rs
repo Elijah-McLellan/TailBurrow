@@ -102,7 +102,7 @@ async fn check_e621_md5(client: &reqwest::Client, hash: &str) -> Option<E621Post
     let url = format!("https://e621.net/posts.json?tags=md5:{}", hash);
     let resp = client
         .get(&url)
-        .header("User-Agent", "TailBurrow/0.3.2")
+        .header("User-Agent", "TailBurrow/0.3.3")
         .send()
         .await
         .ok()?;
@@ -173,6 +173,15 @@ fn insert_source_link(
     Ok(())
 }
 
+/// Stealth JS injected before navigation to hide automation and bypass Cloudflare.
+/// Overrides navigator.webdriver, adds real-looking plugins, fixes chrome.runtime, etc.
+const STEALTH_JS: &str = r#"
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
+window.chrome = { runtime: {} };
+"#;
+
 /// JS snippet to extract submission IDs from an FA favorites page
 const EXTRACT_FA_IDS_JS: &str = r#"
 JSON.stringify(
@@ -185,48 +194,107 @@ JSON.stringify(
 /// JS snippet to extract submission data from an FA view page.
 /// Returns JSON object with downloadUrl, tags[], artist, rating.
 const EXTRACT_FA_VIEW_JS: &str = r#"
-JSON.stringify((() => {
-    // Download URL
-    const dlEl = document.querySelector('div.download > a');
+    // Download URL — target known FA structure
     let downloadUrl = '';
-    if (dlEl) {
-        let href = dlEl.getAttribute('href') || '';
-        if (href.startsWith('//')) href = 'https:' + href;
-        else if (href.startsWith('/')) href = 'https://www.furaffinity.net' + href;
-        downloadUrl = href;
+    // Try #submission-options first (always present on view pages)
+    const opts = document.querySelector('#submission-options');
+    if (opts) {
+        for (const a of opts.querySelectorAll('a')) {
+            if (a.textContent.trim() === 'Download') {
+                let href = a.getAttribute('href') || '';
+                if (href.startsWith('//')) href = 'https:' + href;
+                downloadUrl = href;
+                break;
+            }
+        }
     }
-
-    // Tags
-    const tags = Array.from(document.querySelectorAll('section.tags-row span.tags a'))
-        .map(a => a.textContent.trim())
-        .filter(t => t.length > 0);
-
-    // Artist — try multiple selectors
-    let artist = 'unknown';
-    const selectors = [
-        'div.submission-id-sub-container a strong',
-        'div.submission-id-sub-container a[href*="/user/"]',
-        '.submission-sidebar .user-name'
-    ];
-    for (const sel of selectors) {
-        const el = document.querySelector(sel);
-        if (el && el.textContent.trim()) {
-            artist = el.textContent.trim();
+    // Fallback: submission-controls-upper
+    if (!downloadUrl) {
+        const controls = document.querySelector('.submission-controls-upper');
+        if (controls) {
+            for (const a of controls.querySelectorAll('a')) {
+                if (a.textContent.trim() === 'Download') {
+                    let href = a.getAttribute('href') || '';
+                    if (href.startsWith('//')) href = 'https:' + href;
+                    downloadUrl = href;
+                    break;
+                }
+            }
+        }
+    }
+    // Fallback: data-fullview-src on the main image
+    if (!downloadUrl) {
+        const img = document.getElementById('submissionImg');
+        if (img) {
+            const src = img.getAttribute('data-fullview-src') || '';
+            if (src) {
+                downloadUrl = src.startsWith('//') ? 'https:' + src : src;
+            }
+        }
+    }
+    // Fallback: any d.furaffinity.net link on the page
+    if (!downloadUrl) {
+        for (const a of document.querySelectorAll('a[href*="d.furaffinity.net"]')) {
+            let href = a.getAttribute('href') || '';
+            if (href.startsWith('//')) href = 'https:' + href;
+            downloadUrl = href;
             break;
         }
     }
-    if (artist === 'unknown' && downloadUrl.includes('/art/')) {
-        const match = downloadUrl.match(/\/art\/([^\/]+)/);
+
+    // Tags — try multiple selectors
+    let tags = [];
+    const tagSelectors = [
+        'section.tags-row span.tags a',
+        '.tags-row a',
+        '[class*="tag"] a',
+        'a[href*="/gallery/"][class]',
+    ];
+    for (const sel of tagSelectors) {
+        const found = Array.from(document.querySelectorAll(sel))
+            .map(a => a.textContent.trim())
+            .filter(t => t.length > 0 && !t.includes(' ') && t.length < 50);
+        if (found.length > 0) { tags = found; break; }
+    }
+
+    // Artist — try various selectors
+    let artist = 'unknown';
+    const artistSelectors = [
+        'div.submission-id-sub-container a strong',
+        'div.submission-id-sub-container a[href*="/user/"]',
+        '.submission-sidebar .user-name',
+        'a[href*="/user/"] strong',
+        'a[href*="/user/"]'
+    ];
+    for (const sel of artistSelectors) {
+        const el = document.querySelector(sel);
+        if (el) {
+            const text = el.textContent.trim();
+            if (text && text.length > 0 && text.length < 50) {
+                artist = text;
+                break;
+            }
+        }
+    }
+    // Fallback: extract from page title "ART '...' by <artist>"
+    if (artist === 'unknown') {
+        const title = document.title;
+        const match = title.match(/by\s+(\S+)/i);
         if (match) artist = match[1];
     }
     artist = artist.replace(/ /g, '_').toLowerCase();
 
-    // Rating
-    const ratingEl = document.querySelector('div.rating span');
-    let ratingText = (ratingEl ? ratingEl.textContent.trim().toLowerCase() : 'general');
+    // Rating — text-based detection
     let rating = 's';
-    if (ratingText === 'adult') rating = 'e';
-    else if (ratingText === 'mature') rating = 'q';
+    const pageText = document.body.innerText.toLowerCase();
+    if (pageText.includes('adult') || pageText.includes('explicit')) rating = 'e';
+    else if (pageText.includes('mature')) rating = 'q';
+    const ratingEl = document.querySelector('div.rating span, [class*="rating"] span, .rating');
+    if (ratingEl) {
+        const text = ratingEl.textContent.trim().toLowerCase();
+        if (text === 'adult') rating = 'e';
+        else if (text === 'mature') rating = 'q';
+    }
 
     return { downloadUrl, tags, artist, rating };
 })())
@@ -281,8 +349,11 @@ async fn run_sync_inner(
         s.current_message = "Launching Chrome...".to_string();
     }
 
-    let browser = chrome::ChromeInstance::launch().await?;
+    let browser = chrome::ChromeInstance::launch_stealth().await?;
     let page = browser.new_page().await?;
+
+    // Inject stealth JS to hide automation and bypass Cloudflare
+    page.add_init_script(STEALTH_JS).await?;
 
     // Set cookies for furaffinity.net
     browser.set_cookie("www.furaffinity.net", "a", &cookie_a).await?;
@@ -307,9 +378,33 @@ async fn run_sync_inner(
         };
 
         page.goto(&url).await?;
-        page.wait_for_element("figure.t-image", 15000).await?;
+        tokio::time::sleep(Duration::from_secs(3)).await;
 
-        // Extract submission IDs via JS
+        // Cloudflare challenge redirect: if the URL still has __cf_chl_f_tk, navigate
+        // to the clean URL to complete the redirect
+        let current_url = page.current_url().await.unwrap_or_default();
+        if current_url.contains("__cf_chl_f_tk") {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            page.goto(&url).await?;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+
+        // Wait for favorite thumbnails with a long timeout for Cloudflare
+        match page.wait_for_element("figure.t-image", 30000).await {
+            Ok(_) => {},
+            Err(e) => {
+                let title = page.title().await.unwrap_or_default();
+                let url = page.current_url().await.unwrap_or_default();
+                let snippet = page.evaluate_str(
+                    r#"document.body.innerText.substring(0, 800)"#
+                ).await.unwrap_or_default();
+                return Err(format!(
+                    "FA scrape failed on page {}: page did not contain favorites list.\n\
+                     Page title: {}\nURL: {}\nPage text: {}\nWait error: {}",
+                    page_num, title, url, snippet, e
+                ));
+            }
+        }
         let ids_json = page.evaluate_str(EXTRACT_FA_IDS_JS).await?;
         let ids: Vec<String> = serde_json::from_str(&ids_json)
             .map_err(|e| format!("Failed to parse submission IDs: {}", e))?;
@@ -360,16 +455,43 @@ async fn run_sync_inner(
                 s.skipped_url += 1;
                 continue;
             }
-
             // 2. Fetch Submission Page via Chrome
             let view_url = format!("https://www.furaffinity.net/view/{}/", id_str);
             tokio::time::sleep(Duration::from_millis(800)).await;
 
             page.goto(&view_url).await?;
-            tokio::time::sleep(Duration::from_millis(1000)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+
+            // Cloudflare redirect check (view pages also have challenges)
+            let cf_check = page.current_url().await.unwrap_or_default();
+            if cf_check.contains("__cf_chl_f_tk") {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                page.goto(&view_url).await?;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+
+            // Wait for the page to have meaningful content (not a Cloudflare challenge)
+            let content_check = page.evaluate_str(
+                r#"JSON.stringify({ len: document.body.innerText.length, title: document.title })"#
+            ).await.unwrap_or_default();
+            if content_check.contains("\"len\":0") || content_check.contains("\"Just a moment") {
+                // Wait longer and retry once
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                page.goto(&view_url).await?;
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
 
             // Extract data via JS
-            let view_json = page.evaluate_str(EXTRACT_FA_VIEW_JS).await?;
+            let view_json = match page.evaluate_str(EXTRACT_FA_VIEW_JS).await {
+                Ok(j) => j,
+                Err(e) => {
+                    let msg = format!("JS extraction failed for #{}: {}", id_str, e);
+                    let mut s = state.status.lock();
+                    s.errors += 1;
+                    s.last_error = Some(msg);
+                    continue;
+                }
+            };
 
             #[derive(Deserialize)]
             struct FaViewData {
@@ -383,8 +505,16 @@ async fn run_sync_inner(
                 rating: String,
             }
 
-            let data: FaViewData = serde_json::from_str(&view_json)
-                .map_err(|e| format!("Failed to parse view data for {}: {}", id_str, e))?;
+            let data: FaViewData = match serde_json::from_str(&view_json) {
+                Ok(d) => d,
+                Err(e) => {
+                    let msg = format!("Failed to parse view data for #{}: {}", id_str, e);
+                    let mut s = state.status.lock();
+                    s.errors += 1;
+                    s.last_error = Some(msg);
+                    continue;
+                }
+            };
 
             let download_url = data.download_url;
             let fa_tags = data.tags;
@@ -392,7 +522,9 @@ async fn run_sync_inner(
             let rating_char = data.rating;
 
             if download_url.is_empty() {
-                state.status.lock().errors += 1;
+                let mut s = state.status.lock();
+                s.errors += 1;
+                s.last_error = Some(format!("No download URL found for #{}", id_str));
                 continue;
             }
 
@@ -449,7 +581,7 @@ async fn run_sync_inner(
                 if let Some(file_url) = e621_post.file.url {
                     let e621_bytes = match e621_client
                         .get(&file_url)
-                        .header("User-Agent", "TailBurrow/0.3.2")
+                        .header("User-Agent", "TailBurrow/0.3.3")
                         .send()
                         .await
                     {

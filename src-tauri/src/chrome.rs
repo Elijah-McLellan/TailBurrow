@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use chromiumoxide::browser::{Browser, BrowserConfig};
 use chromiumoxide::cdp::browser_protocol::network::CookieParam;
+use chromiumoxide::handler::viewport::Viewport;
 use futures::StreamExt;
 
 /// A headless Chrome instance managed via the Chrome DevTools Protocol.
@@ -12,8 +13,7 @@ pub struct ChromeInstance {
 }
 
 impl ChromeInstance {
-    /// Launch a headless Chrome instance.
-    /// Finds Chrome/Chromium in standard install locations automatically.
+    /// Launch a standard headless Chrome instance.
     pub async fn launch() -> Result<Self, String> {
         let config = BrowserConfig::builder()
             .new_headless_mode()
@@ -24,19 +24,51 @@ impl ChromeInstance {
             .await
             .map_err(|e| format!("Failed to launch Chrome: {}. Is Chrome/Chromium installed?", e))?;
 
-        // Process CDP events in background — required for browser to function
         let handler_task = tokio::spawn(async move {
             handler.for_each(|event| async move {
-                if event.is_err() {
-                    return;
-                }
+                if event.is_err() { return; }
             }).await;
         });
 
-        Ok(Self {
-            browser,
-            _handler: handler_task,
-        })
+        Ok(Self { browser, _handler: handler_task })
+    }
+
+    /// Launch Chrome with anti-detection measures to bypass Cloudflare and similar bot checks.
+    ///
+    /// Uses:
+    /// - Temp user data directory for a persistent profile session
+    /// - Flags that disable automation indicators
+    /// - Realistic 1920x1080 viewport
+    pub async fn launch_stealth() -> Result<Self, String> {
+        let user_data_dir = std::env::temp_dir().join("tailburrow-chrome-profile");
+        std::fs::create_dir_all(&user_data_dir).ok();
+
+        let config = BrowserConfig::builder()
+            .with_head()
+            .hide()
+            .viewport(Viewport {
+                width: 1920,
+                height: 1080,
+                ..Default::default()
+            })
+            .user_data_dir(&user_data_dir)
+            .arg("--disable-blink-features=AutomationControlled")
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .build()
+            .map_err(|e| format!("Failed to build stealth Chrome config: {}", e))?;
+
+        let (browser, handler) = Browser::launch(config)
+            .await
+            .map_err(|e| format!("Failed to launch Chrome: {}. Is Chrome/Chromium installed?", e))?;
+
+        let handler_task = tokio::spawn(async move {
+            handler.for_each(|event| async move {
+                if event.is_err() { return; }
+            }).await;
+        });
+
+        Ok(Self { browser, _handler: handler_task })
     }
 
     /// Create a new blank page/tab.
@@ -81,26 +113,31 @@ impl ChromeInstance {
 pub struct PageHandle {
     page: Arc<chromiumoxide::Page>,
 }
-#[allow(dead_code)]
 
+#[allow(dead_code)]
 impl PageHandle {
     /// Navigate to a URL and wait for the page to fully load.
     pub async fn goto(&self, url: &str) -> Result<(), String> {
         let url_owned = url.to_string();
-        // Call goto in a spawned task to avoid lifetime issues with the page reference
         self.page
             .goto(&url_owned)
             .await
             .map_err(|e| format!("Navigation to {} failed: {}", url, e))?;
-
-        // Wait for any async navigation to settle
         let _ = self.page.wait_for_navigation().await;
+        Ok(())
+    }
 
+    /// Register a JavaScript init script that runs on every new document.
+    /// Must be called BEFORE the first `goto()` on this page.
+    pub async fn add_init_script(&self, js: &str) -> Result<(), String> {
+        self.page
+            .evaluate_on_new_document(js)
+            .await
+            .map_err(|e| format!("Failed to add init script: {}", e))?;
         Ok(())
     }
 
     /// Execute JavaScript in the page context and return the result as a JSON value.
-    /// The JS expression MUST return a JSON-serializable value (or null/undefined).
     pub async fn evaluate(&self, js: &str) -> Result<serde_json::Value, String> {
         self.page
             .evaluate(js)
@@ -138,7 +175,6 @@ impl PageHandle {
     }
 
     /// Wait for an element matching the CSS selector to appear in the DOM.
-    /// Times out after `timeout_ms` milliseconds.
     pub async fn wait_for_element(&self, selector: &str, timeout_ms: u64) -> Result<(), String> {
         let js = format!(
             r#"new Promise((resolve, reject) => {{
@@ -156,7 +192,6 @@ impl PageHandle {
             sel = selector,
             timeout = timeout_ms
         );
-
         self.evaluate(&js).await?;
         Ok(())
     }
@@ -178,8 +213,7 @@ impl PageHandle {
 
     /// Scroll the page by a given number of pixels.
     pub async fn scroll_by(&self, x: i64, y: i64) -> Result<(), String> {
-        self.evaluate(&format!("window.scrollBy({}, {})", x, y))
-            .await?;
+        self.evaluate(&format!("window.scrollBy({}, {})", x, y)).await?;
         Ok(())
     }
 
@@ -194,7 +228,6 @@ impl PageHandle {
     }
 
     /// Type text into an element matching the CSS selector.
-    /// Sets the value directly and dispatches input/change events.
     pub async fn type_into(&self, selector: &str, text: &str) -> Result<(), String> {
         let js = format!(
             r#"(() => {{

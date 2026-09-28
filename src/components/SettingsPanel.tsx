@@ -30,6 +30,8 @@ interface SettingsPanelProps {
   changeLibraryRoot: () => Promise<void>;
   handlePageSizeChange: (newSize: number) => Promise<void>;
   loadTrash: () => Promise<void>;
+  devToolsEnabled: boolean;
+  setDevToolsEnabled: (v: boolean) => void;
 
   // Credentials
   e621CredInfo: E621CredInfo;
@@ -99,6 +101,9 @@ interface SettingsPanelProps {
   startDeletedCheck: () => Promise<void>;
   startMetadataUpdate: () => Promise<void>;
   startFaUpgrade: () => Promise<void>;
+  cancelDeletedCheck: () => Promise<void>;
+  cancelMetadataUpdate: () => Promise<void>;
+  cancelFaUpgrade: () => Promise<void>;
   unfavoriteDeletedPosts: () => Promise<void>;
 
   setConfirmModal: (v: unknown) => void;
@@ -109,7 +114,7 @@ export function SettingsPanel({
   showSettings, settingsTab, setSettingsTab, setShowSettings,
   libraryRoot, trashCount, sortOrder, setSortOrder, itemsPerPage,
   gridColumns, blacklist, setBlacklist, setGridColumns,
-  changeLibraryRoot, handlePageSizeChange, loadTrash,
+  changeLibraryRoot, handlePageSizeChange, loadTrash, devToolsEnabled, setDevToolsEnabled,
   e621CredInfo, apiUsername, setApiUsername, apiKey, setApiKey,
   isEditingE621, setIsEditingE621,
   faCreds, setFaCreds, faCredsSet, setFaCredsSet, isEditingFA, setIsEditingFA,
@@ -125,9 +130,10 @@ export function SettingsPanel({
   deletedCheckStatus, metaUpdateStatus, faUpgradeStatus,
   deletedResults, unfavoritingDeleted, unfavoriteProgress,
   startSync, cancelSync, loadUnavailable,
-  startFaSync, cancelFaSync, startTwitterSync, cancelTwitterSync,
   startDeletedCheck, startMetadataUpdate, startFaUpgrade,
+  cancelDeletedCheck, cancelMetadataUpdate, cancelFaUpgrade,
   unfavoriteDeletedPosts,
+  startFaSync, cancelFaSync, startTwitterSync, cancelTwitterSync,
   setConfirmModal, toast,
 }: SettingsPanelProps) {
   if (!showSettings) return null;
@@ -200,6 +206,15 @@ export function SettingsPanel({
                     </div>
                   </div>
                 </div>
+                <div className="border-t border-[#1d1b2d] pt-5">
+                  <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa] mb-3">Developer</h3>
+                  <label className="flex items-center gap-2 text-sm text-[#9e98aa] cursor-pointer select-none">
+                    <button type="button" onClick={() => setDevToolsEnabled(!devToolsEnabled)} className={`w-5 h-5 rounded flex items-center justify-center border transition-colors ${devToolsEnabled ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}>
+                      {devToolsEnabled && <svg className="w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
+                    </button>
+                    <span>Show FA &amp; Twitter (Under Development)</span>
+                  </label>
+                </div>
               </>
             )}
 
@@ -234,10 +249,10 @@ export function SettingsPanel({
                   )}
                 </div>
 
-                {/* FA */}
                 <div className="border-t border-[#1d1b2d] pt-5">
                   <div className="flex items-center mb-3">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">FurAffinity</h3>
+                    <span className="ml-2 text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span>
                     <HelpTooltip text={<div>1. Login to FurAffinity in browser<br />2. Press <b>F12</b> (Dev Tools) &gt; <b>Application</b> tab<br />3. Under <b>Cookies</b>, find <b>furaffinity.net</b><br />4. Copy values for <b>a</b> and <b>b</b></div>} />
                   </div>
                   {faCredsSet && !isEditingFA ? (
@@ -266,6 +281,7 @@ export function SettingsPanel({
                 <div className="border-t border-[#1d1b2d] pt-5 mt-5">
                   <div className="flex items-center mb-3">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">Twitter / X</h3>
+                    <span className="ml-2 text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span>
                     <HelpTooltip text={<div>Import your bookmarked tweets.</div>} />
                   </div>
                   {twitterCredsSet && !isEditingTwitter ? (
@@ -359,42 +375,60 @@ export function SettingsPanel({
                 </div>
 
                 {/* FA Sync */}
-                <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">FurAffinity Sync</h4>
-                  <div className="flex gap-2 items-center">
-                    <input type="text" placeholder="Limit (optional)" value={faLimit} onChange={(e) => setFaLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
-                    <button onClick={startFaSync} disabled={faStatus?.running || (!faCredsSet && !isEditingFA)} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{faStatus?.running ? "Syncing..." : "Start"}</button>
-                    {faStatus?.running && <button onClick={cancelFaSync} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Stop</button>}
-                  </div>
-                  {faStatus && (faStatus.running || faStatus.scanned > 0) && (
-                    <div className="mt-3 text-xs text-[#9e98aa] space-y-0.5">
-                      <div>{faStatus.current_message}</div>
-                      <div>Scanned: {faStatus.scanned} • Skip URL: {faStatus.skipped_url} • Skip MD5: {faStatus.skipped_md5}</div>
-                      <div className="text-purple-400">Upgraded to e621: {faStatus.upgraded}</div>
-                      <div className="text-green-400">FA Exclusives: {faStatus.imported}</div>
-                      <div>Errors: {faStatus.errors}</div>
-                      {faStatus.last_error && <div className="text-red-300 break-words">Error: {faStatus.last_error}</div>}
+                {devToolsEnabled ? (
+                  <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">FurAffinity Sync <span className="ml-1 text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span></h4>
+                    <div className="flex gap-2 items-center">
+                      <input type="text" placeholder="Limit (optional)" value={faLimit} onChange={(e) => setFaLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
+                      <button onClick={startFaSync} disabled={faStatus?.running || (!faCredsSet && !isEditingFA)} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{faStatus?.running ? "Syncing..." : "Start"}</button>
+                      {faStatus?.running && <button onClick={cancelFaSync} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Stop</button>}
                     </div>
-                  )}
-                </div>
+                    {faStatus && (faStatus.running || faStatus.scanned > 0 || faStatus.last_error || faStatus.current_message) && (
+                      <div className="mt-3 text-xs text-[#9e98aa] space-y-0.5">
+                        <div>{faStatus.current_message}</div>
+                        <div>Scanned: {faStatus.scanned} • Skip URL: {faStatus.skipped_url} • Skip MD5: {faStatus.skipped_md5}</div>
+                        <div className="text-purple-400">Upgraded to e621: {faStatus.upgraded}</div>
+                        <div className="text-green-400">FA Exclusives: {faStatus.imported}</div>
+                        <div>Errors: {faStatus.errors}</div>
+                        {faStatus.last_error && <div className="text-red-300 break-words">Error: {faStatus.last_error}</div>}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-4 mt-3">
+                    <div className="flex items-center gap-2 text-xs text-[#9e98aa]">
+                      <span className="text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span>
+                      <span>FurAffinity Sync is not available yet. Enable Developer Tools in General settings to access.</span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Twitter Sync */}
-                <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">Twitter Bookmark Sync</h4>
-                  <div className="flex gap-2 items-center">
-                    <input type="text" placeholder="Limit (optional)" value={twitterLimit} onChange={(e) => setTwitterLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
-                    <button onClick={startTwitterSync} disabled={twitterStatus?.running || (!twitterCredsSet && !isEditingTwitter)} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{twitterStatus?.running ? "Syncing..." : "Start"}</button>
-                    {twitterStatus?.running && <button onClick={cancelTwitterSync} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Stop</button>}
-                  </div>
-                  {twitterStatus && (twitterStatus.running || twitterStatus.scanned > 0) && (
-                    <div className="mt-3 text-xs text-[#9e98aa] space-y-0.5">
-                      <div>{twitterStatus.current_message}</div>
-                      <div>Scanned: {twitterStatus.scanned} • Imported: {twitterStatus.imported} • Skipped: {twitterStatus.skipped}</div>
-                      <div>Errors: {twitterStatus.errors}</div>
-                      {twitterStatus.last_error && <div className="text-red-300 break-words">Error: {twitterStatus.last_error}</div>}
+                {devToolsEnabled ? (
+                  <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">Twitter Bookmark Sync <span className="ml-1 text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span></h4>
+                    <div className="flex gap-2 items-center">
+                      <input type="text" placeholder="Limit (optional)" value={twitterLimit} onChange={(e) => setTwitterLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
+                      <button onClick={startTwitterSync} disabled={twitterStatus?.running || (!twitterCredsSet && !isEditingTwitter)} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{twitterStatus?.running ? "Syncing..." : "Start"}</button>
+                      {twitterStatus?.running && <button onClick={cancelTwitterSync} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Stop</button>}
                     </div>
-                  )}
-                </div>
+                    {twitterStatus && (twitterStatus.running || twitterStatus.scanned > 0 || twitterStatus.last_error || twitterStatus.current_message) && (
+                      <div className="mt-3 text-xs text-[#9e98aa] space-y-0.5">
+                        {twitterStatus.current_message && !twitterStatus.last_error && <div>{twitterStatus.current_message}</div>}
+                        {twitterStatus.last_error && <div className="text-red-300 break-words whitespace-pre-wrap">Error: {twitterStatus.last_error}</div>}
+                        <div>Scanned: {twitterStatus.scanned} • Imported: {twitterStatus.imported} • Skipped: {twitterStatus.skipped}</div>
+                        <div>Errors: {twitterStatus.errors}</div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-4 mt-3">
+                    <div className="flex items-center gap-2 text-xs text-[#9e98aa]">
+                      <span className="text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span>
+                      <span>Twitter Bookmark Sync is not available yet. Enable Developer Tools in General settings to access.</span>
+                    </div>
+                  </div>
+                )}
 
 
                 {/* Check Deleted Posts */}
@@ -408,6 +442,7 @@ export function SettingsPanel({
                       {deletedCheckStatus?.running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
                       {deletedCheckStatus?.running ? 'Checking...' : 'Start'}
                     </button>
+                    {deletedCheckStatus?.running && <button onClick={cancelDeletedCheck} className="px-3 py-1.5 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-700 text-white flex items-center gap-1.5">Stop</button>}
                   </div>
                   {deletedCheckStatus && deletedCheckStatus.running && (
                     <div className="mt-3">
@@ -459,6 +494,7 @@ export function SettingsPanel({
                       {metaUpdateStatus?.running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                       {metaUpdateStatus?.running ? 'Updating...' : 'Start'}
                     </button>
+                    {metaUpdateStatus?.running && <button onClick={cancelMetadataUpdate} className="px-3 py-1.5 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-700 text-white flex items-center gap-1.5">Stop</button>}
                   </div>
                   {metaUpdateStatus && (
                     <div className="mt-3">
@@ -484,6 +520,7 @@ export function SettingsPanel({
                       {faUpgradeStatus?.running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Star className="w-3.5 h-3.5" />}
                       {faUpgradeStatus?.running ? 'Checking...' : 'Start'}
                     </button>
+                    {faUpgradeStatus?.running && <button onClick={cancelFaUpgrade} className="px-3 py-1.5 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-700 text-white flex items-center gap-1.5">Stop</button>}
                   </div>
                   {faUpgradeStatus && (
                     <div className="mt-3">
