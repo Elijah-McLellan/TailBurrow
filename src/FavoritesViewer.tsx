@@ -70,6 +70,7 @@ function FavoritesViewerInner() {
   const [showAddFeedModal, setShowAddFeedModal] = useState(false);
   const [editingFeedId, setEditingFeedId] = useState<number | null>(null);
   const [feedSearchInput, setFeedSearchInput] = useState('');
+  const [feedSearchQuery, setFeedSearchQuery] = useState('');
   const [feedSearchResults, setFeedSearchResults] = useState<E621Post[]>([]);
   const [feedSearchLoading, setFeedSearchLoading] = useState(false);
   const [selectedFeedPost, setSelectedFeedPost] = useState<E621Post | null>(null);
@@ -90,6 +91,9 @@ function FavoritesViewerInner() {
   const feedDragRef = useRef(feedDrag);
   useEffect(() => { feedDragRef.current = feedDrag; }, [feedDrag]);
   const feedsContainerRef = useRef<HTMLDivElement>(null);
+  const libraryGridRef = useRef<HTMLDivElement>(null);
+  const lastSyncErrorRef = useRef<string | null>(null);
+  const prevSyncRunningRef = useRef(false);
   const loadingFeedsRef = useRef<Record<number, boolean>>({});
   const feedPagingRef = useRef<Record<number, FeedPagingState>>({});
   useEffect(() => { loadingFeedsRef.current = loadingFeeds; }, [loadingFeeds]);
@@ -110,14 +114,19 @@ function FavoritesViewerInner() {
     persistSettings();
   }, [persistSettings]);
 
-  const removeFeed = useCallback((feedId: number) => {
-    saveFeeds(feeds.filter(f => f.id !== feedId));
+  const invalidateFeed = useCallback((feedId: number) => {
     setFeedPosts(prev => { const copy = { ...prev }; delete copy[feedId]; return copy; });
     setFeedPaging(prev => { const copy = { ...prev }; delete copy[feedId]; return copy; });
-  }, [feeds, saveFeeds]);
+  }, []);
+
+  const removeFeed = useCallback((feedId: number) => {
+    saveFeeds(feeds.filter(f => f.id !== feedId));
+    invalidateFeed(feedId);
+  }, [feeds, saveFeeds, invalidateFeed]);
 
   const fetchFeedPosts = useCallback(async (feedId: number, query: string, opts?: { reset?: boolean }) => {
     const reset = opts?.reset ?? false;
+    const keepDetailOpen = feedDetailOpen;
     if (!sync.e621CredInfo.username || !sync.e621CredInfo.has_api_key) {
       if (!sync.credWarned) { toast("Set e621 credentials in Settings first.", "error"); sync.setCredWarned(true); }
       return;
@@ -146,6 +155,10 @@ function FavoritesViewerInner() {
       });
       const minId = rawPosts.reduce((m, p) => Math.min(m, p.id), Number.POSITIVE_INFINITY);
       setFeedPaging(prev => ({ ...prev, [feedId]: { beforeId: minId !== Number.POSITIVE_INFINITY ? minId : (prev[feedId]?.beforeId ?? null), done: rawPosts.length < FEED_PAGE_LIMIT } }));
+      if (reset && keepDetailOpen) {
+        setFeedPostIndex(0);
+        setSelectedFeedPost(filteredPosts[0] ?? null);
+      }
     } catch (e) {
       console.error('Error fetching feed:', e);
       toast("Error fetching feed: " + (e instanceof Error ? e.message : String(e)), "error");
@@ -153,19 +166,23 @@ function FavoritesViewerInner() {
       loadingFeedsRef.current = { ...loadingFeedsRef.current, [feedId]: false };
       setLoadingFeeds(prev => ({ ...prev, [feedId]: false }));
     }
-  }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, blacklist, toast]);
+  }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, blacklist, feedDetailOpen, toast]);
 
   const searchFeedPosts = useCallback(async (query: string) => {
     if (!sync.e621CredInfo.username || !sync.e621CredInfo.has_api_key) {
       if (!sync.credWarned) { toast("Set e621 credentials in Settings first.", "error"); sync.setCredWarned(true); }
       return;
     }
-    if (!query.trim()) return;
+    const q = query.trim();
+    if (!q) return;
+    const keepDetailOpen = feedDetailOpen;
+    setFeedSearchQuery(q);
     setFeedSearchLoading(true);
+    setFeedSearchResults([]);
     setSelectedFeedId(null);
-    setSelectedFeedPost(null);
+    setFeedPostIndex(0);
     try {
-      const safeQuery = lock.safeMode ? query.trim().split(/\s+/).filter(t => !/^-?rating:/.test(t)).concat("rating:s").join(" ") : query.trim();
+      const safeQuery = lock.safeMode ? q.split(/\s+/).filter(t => !/^-?rating:/.test(t)).concat("rating:s").join(" ") : q;
       const data = await invoke<{ posts: E621Post[] }>("e621_fetch_posts", { tags: safeQuery, limit: FEED_PAGE_LIMIT, page: "1" });
       const rawPosts = data.posts || [];
       const blTags = blacklist?.toLowerCase().split(/[\s\n]+/).filter(Boolean) || [];
@@ -175,12 +192,14 @@ function FavoritesViewerInner() {
         return !pTags.some((t) => blTags.includes(t));
       });
       setFeedSearchResults(filteredPosts);
+      if (keepDetailOpen) setSelectedFeedPost(filteredPosts[0] ?? null);
     } catch (e) {
+      if (keepDetailOpen) setSelectedFeedPost(null);
       toast("Search error: " + (e instanceof Error ? e.message : String(e)), "error");
     } finally {
       setFeedSearchLoading(false);
     }
-  }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, blacklist, toast]);
+  }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, blacklist, feedDetailOpen, toast]);
 
   const ensureFavorite = useCallback(async (feedId: number, post: E621Post) => {
     const id = post.id;
@@ -246,9 +265,9 @@ function FavoritesViewerInner() {
   }, [feedSearchInput, feedSearchResults, selectedFeedId, feedPosts]);
 
   const getCurrentFeedPosts = useCallback(() => {
-    return feedSearchInput && feedSearchResults.length > 0 ? feedSearchResults
+    return feedSearchInput && feedSearchInput.trim() === feedSearchQuery && feedSearchResults.length > 0 ? feedSearchResults
       : (selectedFeedId && feedPosts[selectedFeedId]) ? feedPosts[selectedFeedId] : [];
-  }, [feedSearchInput, feedSearchResults, selectedFeedId, feedPosts]);
+  }, [feedSearchInput, feedSearchQuery, feedSearchResults, selectedFeedId, feedPosts]);
 
   // Auto-select first post when switching feeds
   const prevFeedIdRef = useRef(selectedFeedId);
@@ -636,11 +655,11 @@ function FavoritesViewerInner() {
   useEffect(() => {
     if (!lib.pendingTagSearchRef.current) return;
     lib.pendingTagSearchRef.current = false;
-    lib.setItems([]);
-    lib.itemsRef.current = [];
     lib.setSelectedItemIds(new Set());
     lib.setHasMoreItems(true);
-    lib.loadData(false);
+    lib.setLastClickedIndex(null);
+    if (libraryGridRef.current) libraryGridRef.current.scrollTop = 0;
+    lib.loadData(false, { resetView: true });
   }, [lib.selectedTags, lib.loadData]);
 
   // Reload on filter change
@@ -652,13 +671,12 @@ function FavoritesViewerInner() {
     if (firstMountRef.current) { firstMountRef.current = false; return; }
     if (!lib.initialLoading) {
       lib.loadRequestIdRef.current++;
-      lib.itemsRef.current = [];
       lib.hasMoreRef.current = true;
-      lib.setItems([]);
       lib.setSelectedItemIds(new Set());
       lib.setHasMoreItems(true);
-      lib.setCurrentIndex(0);
-      lib.loadData(false);
+      lib.setLastClickedIndex(null);
+      if (libraryGridRef.current) libraryGridRef.current.scrollTop = 0;
+      lib.loadData(false, { resetView: true });
     }
   }, [lib.sortOrder, lib.filterSource, lock.safeMode]);
 
@@ -792,13 +810,21 @@ function FavoritesViewerInner() {
     return () => clearInterval(t);
   }, [settingsTab, sync.deletedCheckStatus?.running, sync.metaUpdateStatus?.running, sync.faUpgradeStatus?.running, lib.loadData]);
 
-  // e621 sync sync status polling (when settings is open)
+  // e621 sync status polling (settings open or sync running)
   useEffect(() => {
-    if (!showSettings) return;
+    if (!showSettings && !sync.syncStatus?.running) return;
     const tick = async () => {
       try {
         const st = await invoke<SyncStatus>("e621_sync_status");
         sync.setSyncStatus(st);
+        const wasRunning = prevSyncRunningRef.current;
+        prevSyncRunningRef.current = st.running;
+        if (st.running && !wasRunning) lastSyncErrorRef.current = null;
+        if (st.last_error && st.last_error !== lastSyncErrorRef.current) {
+          lastSyncErrorRef.current = st.last_error;
+          toast("e621 sync: " + st.last_error, "error");
+        }
+        if (!st.last_error) lastSyncErrorRef.current = null;
         if (sync.syncWasRunningRef.current && !st.running) { await lib.loadData(false); }
         sync.syncWasRunningRef.current = st.running;
       } catch { /* ignore */ }
@@ -806,7 +832,7 @@ function FavoritesViewerInner() {
     tick();
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
-  }, [showSettings, lib.loadData]);
+  }, [showSettings, sync.syncStatus?.running, lib.loadData, toast]);
 
   // Trash count refresh
   useEffect(() => { if (showSettings) invoke<number>("get_trash_count").then(setTrashCount).catch(() => {}); }, [showSettings]);
@@ -833,6 +859,7 @@ function FavoritesViewerInner() {
     setFeedPosts({});
     setFeedPaging({});
     setFeedSearchResults([]);
+    setFeedSearchQuery('');
     setSelectedFeedId(null);
     setSelectedFeedPost(null);
     setFeedSearchInput('');
@@ -928,7 +955,7 @@ function FavoritesViewerInner() {
                                 if (e.key === 'ArrowUp') { e.preventDefault(); lib.setSelectedSuggestionIndex(prev => Math.max(prev - 1, -1)); return; }
                                 if (e.key === 'Tab' && lib.selectedSuggestionIndex >= 0) { e.preventDefault(); const tag = lib.tagSuggestions[lib.selectedSuggestionIndex].name; if (!lib.selectedTags.includes(tag)) { lib.pendingTagSearchRef.current = true; lib.setSelectedTags(prev => [...prev, tag]); } lib.setSearchTags(''); lib.setShowSuggestions(false); return; }
                               }
-                              if (e.key === 'Enter') { e.preventDefault(); const tag = lib.selectedSuggestionIndex >= 0 && lib.showSuggestions ? lib.tagSuggestions[lib.selectedSuggestionIndex].name : lib.searchTags.trim().toLowerCase(); if (tag && !lib.selectedTags.includes(tag)) { lib.pendingTagSearchRef.current = true; lib.setSelectedTags(prev => [...prev, tag]); lib.setSearchTags(''); } else if (!tag) { lib.setSearchTags(''); lib.setItems([]); lib.itemsRef.current = []; lib.setSelectedItemIds(new Set()); lib.setHasMoreItems(true); lib.loadData(false); } lib.setShowSuggestions(false); }
+                              if (e.key === 'Enter') { e.preventDefault(); const tag = lib.selectedSuggestionIndex >= 0 && lib.showSuggestions ? lib.tagSuggestions[lib.selectedSuggestionIndex].name : lib.searchTags.trim().toLowerCase(); if (tag && !lib.selectedTags.includes(tag)) { lib.pendingTagSearchRef.current = true; lib.setSelectedTags(prev => [...prev, tag]); lib.setSearchTags(''); } else if (!tag) { lib.setSearchTags(''); lib.setSelectedItemIds(new Set()); lib.setHasMoreItems(true); lib.setLastClickedIndex(null); if (libraryGridRef.current) libraryGridRef.current.scrollTop = 0; lib.loadData(false, { resetView: true }); } lib.setShowSuggestions(false); }
                               if (e.key === 'Escape') lib.setShowSuggestions(false);
                               if (e.key === 'Backspace' && lib.searchTags === '' && lib.selectedTags.length > 0) { lib.pendingTagSearchRef.current = true; lib.setSelectedTags(prev => prev.slice(0, -1)); }
                             }}
@@ -951,7 +978,7 @@ function FavoritesViewerInner() {
                         <option value="default">Default</option><option value="random">Random</option><option value="score">Score</option><option value="newest">Newest</option><option value="oldest">Oldest</option>
                       </select>
                       <select value={lib.filterSource} onChange={(e) => { lib.setFilterSource(e.target.value); (e.target as HTMLElement).blur(); }} className="px-3 py-1.5 text-sm rounded-xl focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]">
-                        <option value="all">All</option><option value="e621">e621</option><option value="furaffinity">FurAffinity (Under Development)</option><option value="local">Local Import</option>
+                        <option value="all">All</option><option value="e621">e621</option><option value="furaffinity">FurAffinity</option><option value="local">Local Import</option>
                       </select>
                     </>
                   )}
@@ -1060,6 +1087,7 @@ function FavoritesViewerInner() {
           currentIndex={lib.currentIndex}
           currentItem={lib.currentItem}
           itemCount={lib.itemCount}
+          gridScrollRef={libraryGridRef}
           initialLoading={lib.initialLoading}
           isSearching={lib.isSearching}
           isLoadingMore={false}
@@ -1128,6 +1156,7 @@ function FavoritesViewerInner() {
           feedPaging={feedPaging}
           selectedFeedId={selectedFeedId}
           feedSearchInput={feedSearchInput}
+          feedSearchQuery={feedSearchQuery}
           feedSearchResults={feedSearchResults}
           feedSearchLoading={feedSearchLoading}
           feedDetailOpen={feedDetailOpen}
@@ -1153,6 +1182,7 @@ function FavoritesViewerInner() {
           newFeedQuery={newFeedQuery}
           editingFeedId={editingFeedId}
           setFeedSearchInput={setFeedSearchInput}
+          setFeedSearchQuery={setFeedSearchQuery}
           setFeedSearchResults={setFeedSearchResults}
           setSelectedFeedId={setSelectedFeedId}
           setFeedDetailOpen={setFeedDetailOpen}
@@ -1175,6 +1205,7 @@ function FavoritesViewerInner() {
           fetchFeedPosts={fetchFeedPosts}
           searchFeedPosts={searchFeedPosts}
           removeFeed={removeFeed}
+          invalidateFeed={invalidateFeed}
           saveFeeds={saveFeeds}
           ensureFavorite={ensureFavorite}
           goToPrevFeedPost={goToPrevFeedPost}

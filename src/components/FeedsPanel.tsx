@@ -23,6 +23,7 @@ interface FeedsPanelProps {
   feedPaging: Record<number, FeedPagingState>;
   selectedFeedId: number | null;
   feedSearchInput: string;
+  feedSearchQuery: string;
   feedSearchResults: E621Post[];
   feedSearchLoading: boolean;
   feedDetailOpen: boolean;
@@ -48,6 +49,7 @@ interface FeedsPanelProps {
   newFeedQuery: string;
   editingFeedId: number | null;
   setFeedSearchInput: (v: string) => void;
+  setFeedSearchQuery: (v: string) => void;
   setFeedSearchResults: (v: E621Post[] | ((prev: E621Post[]) => E621Post[])) => void;
   setSelectedFeedId: (v: number | null) => void;
   setFeedDetailOpen: (v: boolean) => void;
@@ -67,6 +69,7 @@ interface FeedsPanelProps {
   fetchFeedPosts: (feedId: number, query: string, opts?: { reset?: boolean }) => Promise<void>;
   searchFeedPosts: (query: string) => Promise<void>;
   removeFeed: (feedId: number) => void;
+  invalidateFeed: (feedId: number) => void;
   saveFeeds: (feeds: Feed[]) => void;
   ensureFavorite: (feedId: number, post: E621Post) => Promise<void>;
   goToPrevFeedPost: () => void;
@@ -89,20 +92,20 @@ interface FeedsPanelProps {
 
 export function FeedsPanel({
   feeds, feedPosts, loadingFeeds, feedPaging, selectedFeedId,
-  feedSearchInput, feedSearchResults, feedSearchLoading,
+  feedSearchInput, feedSearchQuery, feedSearchResults, feedSearchLoading,
   feedDetailOpen, feedDetailWidth, selectedFeedPost,
   feedSlideshow, feedFadeIn, feedImageLoading, feedViewerOverlay,
   showSpeedSlider, feedActionBusy, gridColumns, slideshowSpeed, setSlideshowSpeed,
   setAutoMuteVideos, setWaitForVideoEnd, autoMuteVideos, waitForVideoEnd, globalMute,
   e621CredInfo, downloadedE621Ids, feedDrag,
   showAddFeedModal, newFeedName, newFeedQuery, editingFeedId,
-  setFeedSearchInput, setFeedSearchResults, setSelectedFeedId,
+  setFeedSearchInput, setFeedSearchQuery, setFeedSearchResults, setSelectedFeedId,
   setFeedDetailOpen, setFeedDetailWidth, setSelectedFeedPost,
   setFeedPostIndex, setFeedImageLoading,
   setFeedViewerOverlay, setShowSpeedSlider,
   setShowAddFeedModal, setNewFeedName, setNewFeedQuery, setEditingFeedId,
   setFeedDrag,
-  fetchFeedPosts, searchFeedPosts, removeFeed, saveFeeds, ensureFavorite,
+  fetchFeedPosts, searchFeedPosts, removeFeed, invalidateFeed, saveFeeds, ensureFavorite,
   goToPrevFeedPost, goToNextFeedPost, openExternalUrl,
   feedsContainerRef, feedPillRefs, speedSliderRef,
   feedDetailVideoRef, savedFeedVideoTimeRef,
@@ -113,15 +116,22 @@ export function FeedsPanel({
   // Proxy feed detail image through Rust backend to avoid CDN 403
   const [feedDetailSrc, setFeedDetailSrc] = useState("");
   useEffect(() => {
-    if (!selectedFeedPost) { setFeedDetailSrc(""); return; }
+    if (!selectedFeedPost) { setFeedDetailSrc(""); setFeedImageLoading(false); return; }
     const imgUrl = selectedFeedPost.sample.url || selectedFeedPost.file.url || selectedFeedPost.preview.url;
-    if (!imgUrl) { setFeedDetailSrc(""); return; }
+    setFeedDetailSrc("");
+    if (!imgUrl) { setFeedImageLoading(false); return; }
+    setFeedImageLoading(true);
     let active = true;
     invoke<string>("proxy_remote_media", { url: imgUrl })
-      .then(localPath => { if (active) { const src = convertFileSrc(localPath); if (src) setFeedDetailSrc(src); } })
-      .catch(() => { if (active && imgUrl) setFeedDetailSrc(imgUrl); });
+      .then(localPath => {
+        if (!active) return;
+        const src = convertFileSrc(localPath);
+        if (src) setFeedDetailSrc(src);
+        else setFeedImageLoading(false);
+      })
+      .catch(() => { if (active) { setFeedImageLoading(false); if (imgUrl) setFeedDetailSrc(imgUrl); } });
     return () => { active = false; };
-  }, [selectedFeedPost]);
+  }, [selectedFeedPost?.id]);
 
   return (
     <div ref={feedsContainerRef} className="flex-1 flex overflow-hidden bg-[#0f0f17]">
@@ -181,6 +191,7 @@ export function FeedsPanel({
                             saveFeeds(reordered);
                           }
                         } else if (start && !drag) {
+                          setFeedSearchQuery('');
                           if (isActive) { fetchFeedPosts(feed.id, feed.query, { reset: true }); }
                           else { setFeedSearchInput(''); setFeedSearchResults([]); setSelectedFeedId(feed.id); if (!feedPosts[feed.id] || feedPosts[feed.id].length === 0) fetchFeedPosts(feed.id, feed.query, { reset: true }); }
                         }
@@ -214,18 +225,20 @@ export function FeedsPanel({
             document.body
           )}
 
-          {feedSearchInput && !feedSearchLoading && feedSearchResults.length === 0 ? (
-            <div className="text-center py-20 text-[#4c4b5a]"><Search className="w-12 h-12 mx-auto mb-3 opacity-30" /><p>No results found</p></div>
-          ) : feedSearchInput || feedSearchLoading ? (
+          {feedSearchInput || feedSearchLoading ? (
             feedSearchLoading ? (
               <Masonry breakpointCols={{ default: feedDetailOpen && selectedFeedPost ? Math.max(2, gridColumns - 2) : gridColumns, 700: 2, 500: 1 }} className="flex w-auto gap-3" columnClassName="flex flex-col gap-3">
                 {Array.from({ length: gridColumns * 2 }).map((_, i) => (<SkeletonFeedPost key={`search-skeleton-${i}`} index={i} dark={true} />))}
               </Masonry>
+            ) : feedSearchInput.trim() !== feedSearchQuery ? (
+              <div className="text-center py-20 text-[#4c4b5a]"><Search className="w-12 h-12 mx-auto mb-3 opacity-30" /><p>Press Enter to search</p></div>
+            ) : feedSearchResults.length === 0 ? (
+              <div className="text-center py-20 text-[#4c4b5a]"><Search className="w-12 h-12 mx-auto mb-3 opacity-30" /><p>No results found</p></div>
             ) : (
               <Masonry breakpointCols={{ default: feedDetailOpen && selectedFeedPost ? Math.max(2, gridColumns - 2) : gridColumns, 700: 2, 500: 1 }} className="flex w-auto gap-3" columnClassName="flex flex-col gap-3">
                 {feedSearchResults.map((post) => (
                   <FeedPostItem key={post.id} post={post} feedId={-1} downloaded={downloadedE621Ids.has(post.id)} busy={!!feedActionBusy[post.id]} onFavorite={ensureFavorite}
-                    onSelect={(p) => { const idx = feedSearchResults.findIndex(fp => fp.id === p.id); setFeedPostIndex(idx >= 0 ? idx : 0); setSelectedFeedPost(p); setFeedDetailOpen(true); }} />
+                    onSelect={(p) => { const idx = feedSearchResults.findIndex(fp => fp.id === p.id); setFeedPostIndex(idx >= 0 ? idx : 0); setFeedDetailSrc(""); setFeedImageLoading(true); setSelectedFeedPost(p); setFeedDetailOpen(true); }} />
                 ))}
               </Masonry>
             )
@@ -237,7 +250,7 @@ export function FeedsPanel({
                   <Masonry breakpointCols={{ default: feedDetailOpen && selectedFeedPost ? Math.max(2, gridColumns - 2) : gridColumns, 700: 2, 500: 1 }} className="flex w-auto gap-3" columnClassName="flex flex-col gap-3">
                     {feedPosts[feed.id].map((post) => (
                       <FeedPostItem key={post.id} post={post} feedId={feed.id} downloaded={downloadedE621Ids.has(post.id)} busy={!!feedActionBusy[post.id]} onFavorite={ensureFavorite}
-                        onSelect={(p) => { const idx = (feedPosts[feed.id] || []).findIndex(fp => fp.id === p.id); setFeedPostIndex(idx >= 0 ? idx : 0); setSelectedFeedPost(p); setFeedDetailOpen(true); }} />
+                        onSelect={(p) => { const idx = (feedPosts[feed.id] || []).findIndex(fp => fp.id === p.id); setFeedPostIndex(idx >= 0 ? idx : 0); setFeedDetailSrc(""); setFeedImageLoading(true); setSelectedFeedPost(p); setFeedDetailOpen(true); }} />
                     ))}
                   </Masonry>
                   <InfiniteSentinel disabled={!e621CredInfo.username || !e621CredInfo.has_api_key || !!loadingFeeds[feed.id] || !!feedPaging[feed.id]?.done} onVisible={() => fetchFeedPosts(feed.id, feed.query)} />
@@ -269,8 +282,8 @@ export function FeedsPanel({
           <div style={{ width: feedDetailWidth, maxWidth: '60vw', minWidth: 300 }} className="flex-shrink-0 flex flex-col h-full bg-[#161621] border-l border-[#1d1b2d]">
             <div className="flex-1 min-h-0 overflow-y-auto">
               <div className="relative bg-[#0a0a12] flex items-center justify-center overflow-hidden" style={{ height: 'calc(100vh - 120px)', minHeight: '300px' }}>
-                {selectedFeedPost && selectedFeedPost.file.ext !== 'webm' && selectedFeedPost.file.ext !== 'mp4' && (
-                  <div className="absolute inset-0 scale-110 blur-3xl opacity-20" style={{ backgroundImage: `url(${feedDetailSrc || selectedFeedPost.sample.url || selectedFeedPost.file.url || ''})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
+                {feedDetailSrc && selectedFeedPost.file.ext !== 'webm' && selectedFeedPost.file.ext !== 'mp4' && (
+                  <div className="absolute inset-0 scale-110 blur-3xl opacity-20" style={{ backgroundImage: `url(${feedDetailSrc})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
                 )}
                 <button onClick={() => { setFeedDetailOpen(false); setSelectedFeedPost(null); }} className="absolute top-2 right-2 z-20 p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-colors"><X className="w-4 h-4" /></button>
                 {feedImageLoading && <div className="absolute inset-0 flex items-center justify-center z-10"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" /></div>}
@@ -283,11 +296,11 @@ export function FeedsPanel({
                     onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
                     onEnded={() => { if (!feedViewerOverlay && waitForVideoEnd && feedSlideshow) goToNextFeedPost(); }}
                   />
-                ) : (
-                  <img src={feedDetailSrc || selectedFeedPost.sample.url || selectedFeedPost.file.url || selectedFeedPost.preview.url || ''} alt=""
+                ) : feedDetailSrc ? (
+                  <img key={selectedFeedPost.id} src={feedDetailSrc} alt=""
                     className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${feedFadeIn ? "opacity-100" : "opacity-0"}`}
-                    onLoad={() => setFeedImageLoading(false)} referrerPolicy="no-referrer" />
-                )}
+                    onLoad={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)} referrerPolicy="no-referrer" />
+                ) : null}
               </div>
               <div className="sticky bottom-0 z-10 p-3 border-t border-[#1d1b2d] bg-[#161621] flex items-center justify-center gap-1.5">
                 <button onClick={goToPrevFeedPost} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded transition-colors"><ChevronLeft className="w-4 h-4" /></button>
@@ -351,10 +364,10 @@ export function FeedsPanel({
               <div><label className="text-sm mb-1 block text-[#9e98aa]">Feed Name</label><input type="text" placeholder="e.g., Cute Foxes" value={newFeedName} onChange={(e) => setNewFeedName(e.target.value)} className="w-full px-4 py-2 rounded-xl focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]" /></div>
               <div><label className="text-sm mb-1 block text-[#9e98aa]">Search Query</label><input type="text" placeholder="e.g., fox cute rating:s score:>200" value={newFeedQuery} onChange={(e) => setNewFeedQuery(e.target.value)} className="w-full px-4 py-2 rounded-xl focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]" /><p className="text-xs mt-1 text-[#4c4b5a]">Use e621 search syntax.</p></div>
               <div className="flex justify-between">
-                {editingFeedId ? <button onClick={() => { removeFeed(editingFeedId); if (selectedFeedId === editingFeedId) setSelectedFeedId(null); setShowAddFeedModal(false); setEditingFeedId(null); setNewFeedName(''); setNewFeedQuery(''); }} className="px-4 py-2 rounded-xl text-red-400 hover:bg-red-600 hover:text-white transition-colors">Delete Feed</button> : <div />}
+                {editingFeedId ? <button onClick={() => { removeFeed(editingFeedId); if (selectedFeedId === editingFeedId) { setSelectedFeedId(null); setFeedSearchQuery(''); setFeedSearchInput(''); setFeedSearchResults([]); setSelectedFeedPost(null); setFeedDetailOpen(false); setFeedPostIndex(0); } setShowAddFeedModal(false); setEditingFeedId(null); setNewFeedName(''); setNewFeedQuery(''); }} className="px-4 py-2 rounded-xl text-red-400 hover:bg-red-600 hover:text-white transition-colors">Delete Feed</button> : <div />}
                 <div className="flex gap-3">
                   <button onClick={() => { setNewFeedName(''); setNewFeedQuery(''); setShowAddFeedModal(false); setEditingFeedId(null); }} className="px-4 py-2 rounded-xl bg-[#1d1b2d] hover:bg-[#4c4b5a]">Cancel</button>
-                  <button onClick={() => { if (!newFeedQuery.trim()) { toast("Please enter a search query.", "error"); return; } if (editingFeedId) { saveFeeds(feeds.map(f => f.id === editingFeedId ? { ...f, name: newFeedName.trim() || newFeedQuery, query: newFeedQuery.trim() } : f)); } else { const feed = { id: Date.now(), name: newFeedName.trim() || newFeedQuery, query: newFeedQuery.trim() }; saveFeeds([...feeds, feed]); setSelectedFeedId(feed.id); fetchFeedPosts(feed.id, feed.query, { reset: true }); } setNewFeedQuery(''); setNewFeedName(''); setShowAddFeedModal(false); setEditingFeedId(null); }} className="px-4 py-2 rounded-xl bg-[#967abc] hover:bg-[#967abc]/80">{editingFeedId ? 'Save Changes' : 'Create Feed'}</button>
+                  <button onClick={() => { if (!newFeedQuery.trim()) { toast("Please enter a search query.", "error"); return; } if (editingFeedId) { const edited = feeds.find(f => f.id === editingFeedId); const query = newFeedQuery.trim(); saveFeeds(feeds.map(f => f.id === editingFeedId ? { ...f, name: newFeedName.trim() || query, query } : f)); if (edited && edited.query !== query) { invalidateFeed(editingFeedId); setFeedSearchQuery(''); if (selectedFeedId === editingFeedId && !feedSearchInput) fetchFeedPosts(editingFeedId, query, { reset: true }); } } else { const feed = { id: Date.now(), name: newFeedName.trim() || newFeedQuery, query: newFeedQuery.trim() }; saveFeeds([...feeds, feed]); setFeedSearchQuery(''); setFeedSearchInput(''); setFeedSearchResults([]); setSelectedFeedId(feed.id); fetchFeedPosts(feed.id, feed.query, { reset: true }); } setNewFeedQuery(''); setNewFeedName(''); setShowAddFeedModal(false); setEditingFeedId(null); }} className="px-4 py-2 rounded-xl bg-[#967abc] hover:bg-[#967abc]/80">{editingFeedId ? 'Save Changes' : 'Create Feed'}</button>
                 </div>
               </div>
             </div>

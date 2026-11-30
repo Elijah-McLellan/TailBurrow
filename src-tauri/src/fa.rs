@@ -32,8 +32,8 @@ struct E621File {
     ext: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[allow(dead_code)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct E621Tags {
     general: Vec<String>,
     artist: Vec<String>,
@@ -53,11 +53,6 @@ struct E621Post {
     rating: Option<String>,
     fav_count: Option<i64>,
     created_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct E621Response {
-    posts: Vec<E621Post>,
 }
 
 pub struct FAState {
@@ -99,16 +94,23 @@ fn check_local_md5(conn: &Connection, hash: &str) -> bool {
 }
 
 async fn check_e621_md5(client: &reqwest::Client, hash: &str) -> Option<E621Post> {
-    let url = format!("https://e621.net/posts.json?tags=md5:{}", hash);
     let resp = client
-        .get(&url)
+        .get("https://e621.net/posts.json")
         .header("User-Agent", "TailBurrow/0.3.3")
+        .query(&[
+            ("tags", format!("md5:{}", hash)),
+            ("limit", "1".to_string()),
+            ("mode", "extended".to_string()),
+        ])
         .send()
         .await
         .ok()?;
-    let text = resp.text().await.ok()?;
-    let parsed: E621Response = serde_json::from_str(&text).ok()?;
-    parsed.posts.into_iter().next()
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: serde_json::Value = resp.json().await.ok()?;
+    let post = crate::e621::normalized_posts(&json).into_iter().next()?;
+    serde_json::from_value(post).ok()
 }
 
 fn insert_typed_tags(

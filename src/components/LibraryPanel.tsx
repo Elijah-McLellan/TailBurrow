@@ -17,6 +17,7 @@ interface LibraryPanelProps {
   currentIndex: number;
   currentItem: LibraryItem | null;
   itemCount: number;
+  gridScrollRef: React.RefObject<HTMLDivElement | null>;
   initialLoading: boolean;
   isSearching: boolean;
   isLoadingMore: boolean;
@@ -81,6 +82,7 @@ interface LibraryPanelProps {
 
 export function LibraryPanel({
   items, currentIndex, currentItem, itemCount,
+  gridScrollRef,
   initialLoading, isSearching, isLoadingMore, hasMoreItems,
   libraryDetailOpen, libraryDetailWidth, currentPostPools,
   selectedItemIds,
@@ -108,7 +110,7 @@ export function LibraryPanel({
   return (
     <div className="flex-1 flex overflow-hidden bg-[#0f0f17]">
       {/* Grid */}
-      <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden relative">
+      <div ref={gridScrollRef} className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden relative">
         <div className="p-4">
           {(initialLoading || isSearching) ? (
             <Masonry

@@ -653,7 +653,7 @@ pub async fn e621_fetch_posts(tags: String, limit: u32, page: Option<String>) ->
     .get("https://e621.net/posts.json")
     .basic_auth(username, Some(api_key))
     .header("User-Agent", "TailBurrow/0.3.3 (feeds)")
-    .query(&[("tags", tags), ("limit", limit.to_string())]);
+    .query(&[("tags", tags), ("limit", limit.to_string()), ("mode", "extended".to_string())]);
 
   if let Some(p) = page {
     req = req.query(&[("page", p)]);
@@ -664,7 +664,8 @@ pub async fn e621_fetch_posts(tags: String, limit: u32, page: Option<String>) ->
     return Err(format!("e621 error: HTTP {}", resp.status()));
   }
 
-  resp.json::<serde_json::Value>().await.map_err(|e| e.to_string())
+  let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+  Ok(serde_json::json!({ "posts": crate::e621::normalized_posts(&json) }))
 }
 
 #[tauri::command]
@@ -891,6 +892,7 @@ pub fn e621_sync_start(
           .query(&[
             ("limit", "80"),
             ("page", &page.to_string()),
+            ("mode", "extended"),
           ])
           .send()
           .map_err(|e| e.to_string())?;
@@ -900,7 +902,7 @@ pub fn e621_sync_start(
         }
 
         let json: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-        let posts = json.get("posts").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+        let posts = crate::e621::normalized_posts(&json);
 
         {
           let mut st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
@@ -1930,7 +1932,7 @@ pub async fn check_posts_for_pools(app: AppHandle, ids: Vec<i64>) -> Result<Vec<
     }
 
     let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let posts = json.get("posts").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+    let posts = crate::e621::posts(&json);
 
     let mut pool_ids = std::collections::HashSet::new();
 
@@ -2038,7 +2040,7 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
 
             if let Ok(resp) = cover_resp {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    let posts = json.get("posts").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+                    let posts = crate::e621::normalized_posts(&json);
 
                     let post_map: std::collections::HashMap<i64, &serde_json::Value> = posts.iter()
                         .filter_map(|p| p.get("id").and_then(|i| i.as_i64()).map(|id| (id, p)))
@@ -2149,7 +2151,7 @@ pub async fn get_pool_posts(app: AppHandle, pool_id: i64, limit: Option<usize>, 
         if let Ok(resp) = resp {
             if resp.status().is_success() {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    let remote_posts = json.get("posts").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+                    let remote_posts = crate::e621::normalized_posts(&json);
                     for rp in remote_posts {
                         let id = rp.get("id").and_then(|i| i.as_i64()).unwrap_or(0);
                         let ext = rp.get("file").and_then(|f| f.get("ext")).and_then(|e| e.as_str()).unwrap_or("jpg").to_string();
@@ -2601,10 +2603,7 @@ pub fn maintenance_start_deleted_check(
                 }
 
                 let json: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-                let posts = json.get("posts")
-                    .and_then(|p| p.as_array())
-                    .cloned()
-                    .unwrap_or_default();
+                let posts = crate::e621::posts(&json);
 
                 if posts.is_empty() { break; }
 
@@ -2924,16 +2923,14 @@ pub fn maintenance_start_metadata_update(
                     .query(&[
                         ("tags", format!("id:{}", ids_str)),
                         ("limit", "320".to_string()),
+                        ("mode", "extended".to_string()),
                     ])
                     .send();
 
                 match resp {
                     Ok(r) if r.status().is_success() => {
                         if let Ok(json) = r.json::<serde_json::Value>() {
-                            let posts = json.get("posts")
-                                .and_then(|p| p.as_array())
-                                .cloned()
-                                .unwrap_or_default();
+                            let posts = crate::e621::normalized_posts(&json);
 
                             let tx = conn.transaction().map_err(|e| e.to_string())?;
 
@@ -3420,6 +3417,7 @@ fn find_e621_by_md5(
         .query(&[
             ("tags", format!("md5:{}", md5)),
             ("limit", "1".to_string()),
+            ("mode", "extended".to_string()),
         ])
         .send()
         .map_err(|e| e.to_string())?;
@@ -3429,12 +3427,7 @@ fn find_e621_by_md5(
     }
 
     let json: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-    let posts = json.get("posts")
-        .and_then(|p| p.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    Ok(posts.into_iter().next())
+    Ok(crate::e621::normalized_posts(&json).into_iter().next())
 }
 
 /// Look up an e621 post by visual similarity using IQDB.
@@ -3555,6 +3548,7 @@ fn find_e621_by_id(
         .query(&[
             ("tags", format!("id:{}", post_id)),
             ("limit", "1".to_string()),
+            ("mode", "extended".to_string()),
         ])
         .send()
         .map_err(|e| e.to_string())?;
@@ -3564,12 +3558,7 @@ fn find_e621_by_id(
     }
 
     let json: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-    let posts = json.get("posts")
-        .and_then(|p| p.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    Ok(posts.into_iter().next())
+    Ok(crate::e621::normalized_posts(&json).into_iter().next())
 }
 
 fn update_enrich_progress(

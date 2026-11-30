@@ -65,7 +65,7 @@ export interface UseLibraryDataReturn {
   downloadE621Ids: () => Set<number>;
   gridColumns: number;
   setGridColumns: React.Dispatch<React.SetStateAction<number>>;
-  loadData: (append: boolean, overrides?: { pageSize?: number }) => Promise<void>;
+  loadData: (append: boolean, overrides?: { pageSize?: number; resetView?: boolean }) => Promise<void>;
   loadMoreItems: () => Promise<void>;
   refreshLibraryRoot: () => Promise<void>;
   changeLibraryRoot: () => Promise<void>;
@@ -158,7 +158,7 @@ export function useLibraryData(): UseLibraryDataReturn {
   const downloadE621Ids = useCallback(() => downloadedE621Ids, [downloadedE621Ids]);
 
   // Load data
-  const loadData = useCallback(async (append: boolean, overrides?: { pageSize?: number }) => {
+  const loadData = useCallback(async (append: boolean, overrides?: { pageSize?: number; resetView?: boolean }) => {
     const requestId = ++loadRequestIdRef.current;
     const limit = overrides?.pageSize ?? itemsPerPageRef.current;
 
@@ -200,7 +200,8 @@ export function useLibraryData(): UseLibraryDataReturn {
       if (!append) {
         setCurrentIndex(prev => {
           const newLen = mapped.length;
-          return newLen === 0 ? 0 : Math.min(prev, newLen - 1);
+          if (newLen === 0) return 0;
+          return overrides?.resetView ? 0 : Math.min(prev, newLen - 1);
         });
       }
     } catch (error) {

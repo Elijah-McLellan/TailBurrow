@@ -3,6 +3,7 @@ mod commands;
 mod config;
 mod db;
 mod chrome;
+mod e621;
 mod library;
 
 pub mod fa; 

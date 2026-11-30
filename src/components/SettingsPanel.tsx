@@ -212,7 +212,7 @@ export function SettingsPanel({
                     <button type="button" onClick={() => setDevToolsEnabled(!devToolsEnabled)} className={`w-5 h-5 rounded flex items-center justify-center border transition-colors ${devToolsEnabled ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}>
                       {devToolsEnabled && <svg className="w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
                     </button>
-                    <span>Show FA &amp; Twitter (Under Development)</span>
+                    <span>Experimental Features</span>
                   </label>
                 </div>
               </>
@@ -252,7 +252,6 @@ export function SettingsPanel({
                 <div className="border-t border-[#1d1b2d] pt-5">
                   <div className="flex items-center mb-3">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">FurAffinity</h3>
-                    <span className="ml-2 text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span>
                     <HelpTooltip text={<div>1. Login to FurAffinity in browser<br />2. Press <b>F12</b> (Dev Tools) &gt; <b>Application</b> tab<br />3. Under <b>Cookies</b>, find <b>furaffinity.net</b><br />4. Copy values for <b>a</b> and <b>b</b></div>} />
                   </div>
                   {faCredsSet && !isEditingFA ? (
@@ -281,7 +280,6 @@ export function SettingsPanel({
                 <div className="border-t border-[#1d1b2d] pt-5 mt-5">
                   <div className="flex items-center mb-3">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">Twitter / X</h3>
-                    <span className="ml-2 text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span>
                     <HelpTooltip text={<div>Import your bookmarked tweets.</div>} />
                   </div>
                   {twitterCredsSet && !isEditingTwitter ? (
@@ -363,21 +361,22 @@ export function SettingsPanel({
                       Full sync (don't stop early when catching up)
                     </label>
                   </div>
-                  {syncStatus && (syncStatus.running || syncStatus.scanned_pages > 0) && (
-                    <div className="mt-3 text-xs text-[#9e98aa] space-y-0.5">
-                      <div>Pages: {syncStatus.scanned_pages} • Posts: {syncStatus.scanned_posts}</div>
-                      <div>Skipped: {syncStatus.skipped_existing} • Downloaded: {syncStatus.downloaded_ok}</div>
-                      <div>Failed: {syncStatus.failed_downloads} • Unavailable: {syncStatus.unavailable}</div>
-                      {syncStatus.last_error && <div className="text-red-300 break-words">Error: {syncStatus.last_error}</div>}
-                      <button onClick={loadUnavailable} className="mt-1 text-[#967abc] hover:underline text-xs">View unavailable →</button>
+                  {syncStatus && (syncStatus.running || syncStatus.scanned_posts > 0) && (
+                    <div className="mt-3 text-xs text-[#9e98aa] space-y-1">
+                      <div className="break-words">
+                        {`Posts: ${syncStatus.scanned_posts} • Skipped: ${syncStatus.skipped_existing} • Downloaded: ${syncStatus.downloaded_ok}`}
+                        {syncStatus.failed_downloads > 0 && ` • Failed: ${syncStatus.failed_downloads}`}
+                        {syncStatus.unavailable > 0 && ` • Unavailable: ${syncStatus.unavailable}`}
+                      </div>
+                      <button onClick={loadUnavailable} className="text-[#967abc] hover:underline text-xs">View unavailable →</button>
                     </div>
                   )}
                 </div>
 
                 {/* FA Sync */}
-                {devToolsEnabled ? (
+                {devToolsEnabled && (
                   <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">FurAffinity Sync <span className="ml-1 text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span></h4>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">FurAffinity Sync</h4>
                     <div className="flex gap-2 items-center">
                       <input type="text" placeholder="Limit (optional)" value={faLimit} onChange={(e) => setFaLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
                       <button onClick={startFaSync} disabled={faStatus?.running || (!faCredsSet && !isEditingFA)} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{faStatus?.running ? "Syncing..." : "Start"}</button>
@@ -394,19 +393,12 @@ export function SettingsPanel({
                       </div>
                     )}
                   </div>
-                ) : (
-                  <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-4 mt-3">
-                    <div className="flex items-center gap-2 text-xs text-[#9e98aa]">
-                      <span className="text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span>
-                      <span>FurAffinity Sync is not available yet. Enable Developer Tools in General settings to access.</span>
-                    </div>
-                  </div>
                 )}
 
                 {/* Twitter Sync */}
-                {devToolsEnabled ? (
+                {devToolsEnabled && (
                   <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">Twitter Bookmark Sync <span className="ml-1 text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span></h4>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">Twitter Bookmark Sync</h4>
                     <div className="flex gap-2 items-center">
                       <input type="text" placeholder="Limit (optional)" value={twitterLimit} onChange={(e) => setTwitterLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
                       <button onClick={startTwitterSync} disabled={twitterStatus?.running || (!twitterCredsSet && !isEditingTwitter)} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{twitterStatus?.running ? "Syncing..." : "Start"}</button>
@@ -420,13 +412,6 @@ export function SettingsPanel({
                         <div>Errors: {twitterStatus.errors}</div>
                       </div>
                     )}
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-4 mt-3">
-                    <div className="flex items-center gap-2 text-xs text-[#9e98aa]">
-                      <span className="text-[10px] font-bold tracking-wider px-1.5 py-0.5 rounded uppercase bg-yellow-900/40 text-yellow-400">Under Development</span>
-                      <span>Twitter Bookmark Sync is not available yet. Enable Developer Tools in General settings to access.</span>
-                    </div>
                   </div>
                 )}
 
