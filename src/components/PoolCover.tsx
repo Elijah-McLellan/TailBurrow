@@ -1,19 +1,51 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { BookOpen } from "lucide-react";
 import type { PoolInfo } from "../types";
 
 export const PoolCover = ({ pool }: { pool: PoolInfo }) => {
   const [src, setSrc] = useState("");
+  const [usingLocal, setUsingLocal] = useState(false);
+  const [proxyPending, setProxyPending] = useState(true);
   const [error, setError] = useState(false);
+  const remoteFailedRef = useRef(false);
 
   useEffect(() => {
-    if (!pool.cover_url) return;
-    setError(false);
+    remoteFailedRef.current = false;
+    if (!pool.cover_url) {
+      setSrc("");
+      setUsingLocal(false);
+      setProxyPending(false);
+      setError(false);
+      return;
+    }
+
     let active = true;
+    setSrc(pool.cover_url);
+    setUsingLocal(false);
+    setProxyPending(true);
+    setError(false);
+
     invoke<string>("proxy_remote_media", { url: pool.cover_url })
-      .then(localPath => { if (active) { const s = convertFileSrc(localPath); if (s) setSrc(s); } })
-      .catch(() => { if (active) setSrc(pool.cover_url); });
+      .then(localPath => {
+        if (!active) return;
+        setProxyPending(false);
+        remoteFailedRef.current = false;
+        const localSrc = convertFileSrc(localPath);
+        if (localSrc) {
+          setSrc(localSrc);
+          setUsingLocal(true);
+          setError(false);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setProxyPending(false);
+        setSrc(pool.cover_url);
+        setUsingLocal(false);
+        if (remoteFailedRef.current) setError(true);
+      });
+
     return () => { active = false; };
   }, [pool.cover_url]);
 
@@ -32,7 +64,16 @@ export const PoolCover = ({ pool }: { pool: PoolInfo }) => {
       className="w-full h-auto object-cover"
       loading="lazy"
       referrerPolicy="no-referrer"
-      onError={() => setError(true)}
+      onError={() => {
+        if (usingLocal) {
+          setSrc(pool.cover_url);
+          setUsingLocal(false);
+          setError(false);
+        } else {
+          remoteFailedRef.current = true;
+          if (!proxyPending) setError(true);
+        }
+      }}
     />
   );
 };

@@ -86,6 +86,7 @@ export type PoolInfo = {
   pool_id: number;
   name: string;
   post_count: number;
+  post_count_exact?: boolean;
   cover_url: string;
   cover_ext: string;
 };
@@ -96,6 +97,11 @@ export type PoolPost = {
   file_abs: string;
   ext: string;
   position: number;
+};
+
+export type PoolPostsPage = {
+  posts: PoolPost[];
+  total: number;
 };
 
 export type E621Post = {

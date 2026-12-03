@@ -5,13 +5,14 @@ import { VIDEO_EXTENSIONS } from "../constants";
 import { getDisplayArtists } from "../helpers";
 import { Thumbnail } from "./Thumbnail";
 
-export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMultiSelected, onMultiClick }: {
+export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMultiSelected, onMultiClick, onImageContextMenu }: {
   item: LibraryItem;
   index: number;
   onSelect: (index: number) => void;
   isSelected?: boolean;
   isMultiSelected?: boolean;
   onMultiClick?: (index: number, e: React.MouseEvent) => void;
+  onImageContextMenu?: (item: LibraryItem, e: React.MouseEvent) => void;
 }) => {
   const isVid = VIDEO_EXTENSIONS.includes((item.ext || "").toLowerCase());
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -59,9 +60,17 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
     }
   }, [index, onSelect, onMultiClick]);
 
+  const handleContextMenu = useCallback((e: React.MouseEvent) => {
+    if (isVid) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onImageContextMenu?.(item, e);
+  }, [isVid, item, onImageContextMenu]);
+
   return (
     <div
       onClick={handleClick}
+      onContextMenu={handleContextMenu}
       className={`relative group cursor-pointer bg-gray-800 rounded-lg overflow-hidden transition-all ${
         isMultiSelected
           ? 'ring-2 ring-yellow-400 border border-yellow-400'

@@ -7,8 +7,10 @@ use std::{fs, path::PathBuf};
 use tauri::AppHandle;
 use tauri_plugin_fs::FsExt;
 use tauri::Manager;
-use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::io::{Read, Write};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use crate::fa::{FAState, FASyncStatus};
 
 
@@ -137,6 +139,8 @@ pub struct PoolInfo {
     pub pool_id: i64,
     pub name: String,
     pub post_count: i32,
+    #[serde(default)]
+    pub post_count_exact: bool,
     pub cover_url: String,
     pub cover_ext: String,
 }
@@ -148,6 +152,105 @@ pub struct PoolPost {
     pub file_abs: String,
     pub ext: String,
     pub position: i32,
+}
+
+#[derive(Serialize)]
+pub struct PoolPostsPage {
+    pub posts: Vec<PoolPost>,
+    pub total: usize,
+}
+
+#[derive(Clone)]
+struct PoolPostMeta {
+    source_id: String,
+    file_url: String,
+    cover_url: String,
+    ext: String,
+}
+
+static POOL_POST_CACHE: LazyLock<Mutex<HashMap<i64, Vec<PoolPostMeta>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn pool_post_meta(post: &serde_json::Value) -> Option<PoolPostMeta> {
+    let id = post.get("id").and_then(|v| v.as_i64())?;
+    if id <= 0 {
+        return None;
+    }
+    let ext = post.get("file").and_then(|f| f.get("ext")).and_then(|e| e.as_str()).unwrap_or("jpg").to_string();
+    let is_video = ext == "mp4" || ext == "webm";
+
+    let url = |kind: &str, field: &str| {
+        post.get(kind).and_then(|v| v.get(field)).and_then(|u| u.as_str()).unwrap_or("")
+    };
+
+    let file_url = if is_video {
+        let file = url("file", "url");
+        if file.is_empty() { url("sample", "url") } else { file }
+    } else {
+        let sample = url("sample", "url");
+        if sample.is_empty() { url("file", "url") } else { sample }
+    };
+    if file_url.is_empty() {
+        return None;
+    }
+
+    let cover_url = {
+        let preview = url("preview", "url");
+        let sample = url("sample", "url");
+        if !preview.is_empty() { preview } else if !sample.is_empty() { sample } else { url("file", "url") }
+    };
+
+    Some(PoolPostMeta {
+        source_id: id.to_string(),
+        file_url: file_url.to_string(),
+        cover_url: if cover_url.is_empty() { file_url.to_string() } else { cover_url.to_string() },
+        ext,
+    })
+}
+
+fn collect_pool_entries(post_ids: &[serde_json::Value], existing: &HashMap<i64, serde_json::Value>) -> Vec<PoolPostMeta> {
+    post_ids.iter()
+        .filter_map(|v| v.as_i64())
+        .filter_map(|id| existing.get(&id))
+        .filter_map(pool_post_meta)
+        .collect()
+}
+
+async fn fetch_posts_by_ids(
+    client: &reqwest::Client,
+    username: &str,
+    api_key: &str,
+    ids: &[i64],
+) -> Result<HashMap<i64, serde_json::Value>, String> {
+    let mut existing = HashMap::new();
+
+    for (index, chunk) in ids.chunks(100).enumerate() {
+        if index > 0 {
+            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        }
+        let ids_param = chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        let resp = client
+            .get("https://e621.net/posts.json")
+            .basic_auth(username, Some(api_key))
+            .header("User-Agent", "TailBurrow/0.3.3 (pools)")
+            .query(&[("tags", format!("id:{}", ids_param)), ("limit", "100".to_string())])
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if !resp.status().is_success() {
+            return Err(format!("e621 posts API error: HTTP {}", resp.status()));
+        }
+
+        let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        for post in crate::e621::normalized_posts(&json) {
+            if let Some(id) = post.get("id").and_then(|v| v.as_i64()) {
+                existing.insert(id, post);
+            }
+        }
+    }
+
+    Ok(existing)
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -1397,6 +1500,37 @@ pub fn e621_clear_credentials() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn copy_library_image(app: tauri::AppHandle, item_id: i64) -> Result<(), String> {
+  let root = get_root(&app)?;
+  let file_rel: String = with_db(&app, |conn| {
+    conn.query_row(
+      "SELECT file_rel FROM items WHERE item_id = ? AND trashed_at IS NULL",
+      params![item_id],
+      |row| row.get(0),
+    )
+    .map_err(|e| format!("Item not found: {}", e))
+  })?;
+
+  let path = root.join(&file_rel);
+  let bytes = fs::read(&path)
+    .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+  let rgba = image::load_from_memory(&bytes)
+    .map_err(|e| format!("Failed to decode image: {}", e))?
+    .to_rgba8();
+  let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+
+  let mut clipboard = arboard::Clipboard::new()
+    .map_err(|e| format!("Clipboard unavailable: {}", e))?;
+  clipboard
+    .set_image(arboard::ImageData {
+      width,
+      height,
+      bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+    })
+    .map_err(|e| format!("Failed to copy image: {}", e))
+}
+
+#[tauri::command]
 pub fn get_library_stats(app: tauri::AppHandle) -> Result<u32, String> {
     with_db(&app, |conn| {
         let count: u32 = conn.query_row(
@@ -1766,6 +1900,16 @@ pub async fn ensure_thumbnail(app: tauri::AppHandle, file_rel: String) -> Result
     }).await.map_err(|e| e.to_string())?
 }
 
+static MEDIA_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+static MEDIA_DOWNLOAD_LIMIT: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(6));
+static MEDIA_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 #[tauri::command]
 pub async fn proxy_remote_media(app: AppHandle, url: String) -> Result<String, String> {
     let root = get_root(&app)?;
@@ -1779,26 +1923,86 @@ pub async fn proxy_remote_media(app: AppHandle, url: String) -> Result<String, S
         .unwrap_or("bin");
     let cached_path = cache_dir.join(format!("{}.{}", url_hash, ext));
 
+    let _permit = MEDIA_DOWNLOAD_LIMIT.acquire().await.map_err(|e| e.to_string())?;
+
     if cached_path.exists() {
+        let mut valid = false;
+        if let Ok(meta) = fs::metadata(&cached_path) {
+            if meta.len() > 0 {
+                valid = true;
+                if let Ok(mut file) = fs::File::open(&cached_path) {
+                    let mut head = [0u8; 64];
+                    if let Ok(count) = file.read(&mut head) {
+                        let first = head[..count].iter().find(|b| !b.is_ascii_whitespace());
+                        if matches!(first, Some(b'<')) {
+                            valid = false;
+                        }
+                    }
+                }
+            }
+        }
+        if valid {
+            return Ok(cached_path.to_string_lossy().to_string());
+        }
+        let _ = fs::remove_file(&cached_path);
+    }
+
+    let mut last_error = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(tokio::time::Duration::from_millis(300 * attempt as u64)).await;
+        }
+        let resp = match MEDIA_CLIENT
+            .get(&url)
+            .header("User-Agent", "TailBurrow/0.3.3 (media proxy)")
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(e) => {
+                last_error = e.to_string();
+                continue;
+            }
+        };
+
+        if !resp.status().is_success() {
+            last_error = format!("HTTP {}", resp.status());
+            continue;
+        }
+
+        let content_type = resp.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        if content_type.starts_with("text/html") {
+            last_error = "unexpected HTML response".to_string();
+            continue;
+        }
+
+        let bytes = match resp.bytes().await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                last_error = e.to_string();
+                continue;
+            }
+        };
+
+        let tmp_path = cache_dir.join(format!(
+            "{}.{}.tmp",
+            url_hash,
+            MEDIA_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::rename(&tmp_path, &cached_path) {
+            let _ = fs::remove_file(&tmp_path);
+            if !cached_path.exists() {
+                return Err(e.to_string());
+            }
+        }
         return Ok(cached_path.to_string_lossy().to_string());
     }
 
-    let client = reqwest::Client::new();
-    let resp = client
-        .get(&url)
-        .header("User-Agent", "TailBurrow/0.3.3 (media proxy)")
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Failed to fetch media: HTTP {}", resp.status()));
-    }
-
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    fs::write(&cached_path, &bytes).map_err(|e| e.to_string())?;
-
-    Ok(cached_path.to_string_lossy().to_string())
+    Err(format!("Failed to fetch media: {}", last_error))
 }
 
 fn insert_tags_for_item(conn: &Connection, item_id: i64, tags: &E621Tags) -> Result<(), String> {
@@ -1978,7 +2182,10 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
     }
 
     let (username, api_key) = load_e621_creds()?;
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
 
     let mut result: Vec<PoolInfo> = vec![];
 
@@ -2003,75 +2210,97 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
         let pools_json: Vec<serde_json::Value> = resp.json().await.unwrap_or_default();
 
         let mut batch_pools: Vec<PoolInfo> = Vec::new();
-        let mut need_remote: Vec<(usize, i64)> = Vec::new();
+        let mut batch_candidates: Vec<Vec<i64>> = Vec::new();
+        let mut resolved_covers: Vec<Option<PoolPostMeta>> = Vec::new();
 
         for pj in &pools_json {
             let pool_id = pj.get("id").and_then(|i| i.as_i64()).unwrap_or(0);
             let name = pj.get("name").and_then(|n| n.as_str()).unwrap_or("Unknown").replace('_', " ");
-            let post_ids_arr = pj.get("post_ids").and_then(|p| p.as_array()).cloned().unwrap_or_default();
-            let post_count = post_ids_arr.len() as i32;
+            let post_ids = pj.get("post_ids").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+            let candidates: Vec<i64> = post_ids.iter().filter_map(|v| v.as_i64()).filter(|id| *id > 0).collect();
 
-                        let cover_url = String::new();
-            let cover_ext = String::new();
+            let cached = POOL_POST_CACHE.lock().ok().and_then(|cache| cache.get(&pool_id).cloned());
+            let exact = cached.is_some();
+            let first_cached = cached.as_ref().and_then(|entries| entries.first()).cloned();
 
-            let idx = batch_pools.len();
-
-            // Always fetch cover from e621 API
-            if let Some(first_id) = post_ids_arr.first().and_then(|v| v.as_i64()).filter(|id| *id > 0) {
-                need_remote.push((idx, first_id));
-            }
-
-            batch_pools.push(PoolInfo { pool_id, name, post_count, cover_url, cover_ext });
+            batch_pools.push(PoolInfo {
+                pool_id,
+                name,
+                post_count: cached.as_ref().map_or(candidates.len() as i32, |entries| entries.len() as i32),
+                post_count_exact: exact,
+                cover_url: first_cached.as_ref().map(|meta| meta.cover_url.clone()).unwrap_or_default(),
+                cover_ext: first_cached.as_ref().map(|meta| meta.ext.clone()).unwrap_or_default(),
+            });
+            batch_candidates.push(candidates);
+            resolved_covers.push(first_cached);
         }
 
-        // 2. Batch-fetch remote covers
-        if !need_remote.is_empty() {
-            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-            let cover_ids = need_remote.iter().map(|(_, pid)| pid.to_string()).collect::<Vec<_>>().join(",");
-
-            let cover_resp = client
-                .get("https://e621.net/posts.json")
-                .basic_auth(&username, Some(&api_key))
-                .header("User-Agent", "TailBurrow/0.3.3 (pools)")
-                .query(&[("tags", format!("id:{}", cover_ids)), ("limit", "320".to_string())])
-                .send()
-                .await;
-
-            if let Ok(resp) = cover_resp {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    let posts = crate::e621::normalized_posts(&json);
-
-                    let post_map: std::collections::HashMap<i64, &serde_json::Value> = posts.iter()
-                        .filter_map(|p| p.get("id").and_then(|i| i.as_i64()).map(|id| (id, p)))
-                        .collect();
-
-                    for (pool_idx, post_id) in &need_remote {
-                        if let Some(post) = post_map.get(post_id) {
-                            let file_ext = post.get("file").and_then(|f| f.get("ext")).and_then(|e| e.as_str()).unwrap_or("jpg");
-                            let is_video = file_ext == "mp4" || file_ext == "webm";
-
-                            let (url, cover_ext) = if is_video {
-                                // For video posts, always use preview image as cover
-                                let u = post.get("preview").and_then(|p| p.get("url")).and_then(|u| u.as_str())
-                                    .or_else(|| post.get("sample").and_then(|s| s.get("url")).and_then(|u| u.as_str()))
-                                    .unwrap_or("");
-                                (u, "jpg")
-                            } else {
-                                let u = post.get("sample").and_then(|s| s.get("url")).and_then(|u| u.as_str())
-                                    .or_else(|| post.get("preview").and_then(|p| p.get("url")).and_then(|u| u.as_str()))
-                                    .or_else(|| post.get("file").and_then(|f| f.get("url")).and_then(|u| u.as_str()))
-                                    .unwrap_or("");
-                                (u, file_ext)
-                            };
-
-                            if !url.is_empty() {
-                                batch_pools[*pool_idx].cover_url = url.to_string();
-                                batch_pools[*pool_idx].cover_ext = cover_ext.to_string();
-                            }
-                        }
-                    }
+        // 2. Find the first live post per pool. Deleted posts are absent from this response.
+        let mut needs_exact_count = vec![false; batch_pools.len()];
+        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        for offset in (0..200).step_by(20) {
+            if offset > 0 {
+                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+            }
+            let mut ids = Vec::new();
+            for (index, candidates) in batch_candidates.iter().enumerate() {
+                if resolved_covers[index].is_none() {
+                    ids.extend(candidates.iter().skip(offset).take(20));
                 }
+            }
+            if ids.is_empty() {
+                break;
+            }
+            ids.sort_unstable();
+            ids.dedup();
+
+            let existing = match fetch_posts_by_ids(&client, &username, &api_key, &ids).await {
+                Ok(existing) => existing,
+                Err(_) => break,
+            };
+            for (index, candidates) in batch_candidates.iter().enumerate() {
+                if resolved_covers[index].is_none() {
+                    if offset == 0 {
+                        needs_exact_count[index] = candidates.iter()
+                            .take(20)
+                            .any(|id| !existing.contains_key(id));
+                    }
+                    resolved_covers[index] = candidates.iter()
+                        .skip(offset)
+                        .take(20)
+                        .filter_map(|id| existing.get(id))
+                        .filter_map(pool_post_meta)
+                        .next();
+                }
+            }
+        }
+
+        // Pools with deleted leading entries get an exact count while the scan is already running.
+        for (index, candidates) in batch_candidates.iter().enumerate() {
+            if !needs_exact_count[index] || batch_pools[index].post_count_exact || candidates.is_empty() || candidates.len() > 300 {
+                continue;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+            if let Ok(existing) = fetch_posts_by_ids(&client, &username, &api_key, candidates).await {
+                let entries: Vec<PoolPostMeta> = candidates.iter()
+                    .filter_map(|id| existing.get(id))
+                    .filter_map(pool_post_meta)
+                    .collect();
+                batch_pools[index].post_count = entries.len() as i32;
+                batch_pools[index].post_count_exact = true;
+                if let Some(first) = entries.first() {
+                    resolved_covers[index] = Some(first.clone());
+                }
+                if let Ok(mut cache) = POOL_POST_CACHE.lock() {
+                    cache.insert(batch_pools[index].pool_id, entries);
+                }
+            }
+        }
+
+        for (index, cover) in resolved_covers.iter().enumerate() {
+            if let Some(meta) = cover {
+                batch_pools[index].cover_url = meta.cover_url.clone();
+                batch_pools[index].cover_ext = meta.ext.clone();
             }
         }
 
@@ -2083,128 +2312,79 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
 }
 
 #[tauri::command]
-pub async fn get_pool_posts(app: AppHandle, pool_id: i64, limit: Option<usize>, offset: Option<usize>) -> Result<Vec<PoolPost>, String> {
-    let (username, api_key) = load_e621_creds()?;
+pub async fn get_pool_posts(app: AppHandle, pool_id: i64, limit: Option<usize>, offset: Option<usize>) -> Result<PoolPostsPage, String> {
     let root = get_root(&app)?;
 
-    let client = reqwest::Client::new();
+    let entries = {
+        let cached = POOL_POST_CACHE.lock().ok().and_then(|cache| cache.get(&pool_id).cloned());
+        match cached {
+            Some(entries) => entries,
+            None => {
+                let (username, api_key) = load_e621_creds()?;
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new());
 
-    // Fetch pool info from e621
-    let resp = client
-        .get(format!("https://e621.net/pools/{}.json", pool_id))
-        .basic_auth(&username, Some(&api_key))
-        .header("User-Agent", "TailBurrow/0.3.3 (pools)")
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+                let resp = client
+                    .get(format!("https://e621.net/pools/{}.json", pool_id))
+                    .basic_auth(&username, Some(&api_key))
+                    .header("User-Agent", "TailBurrow/0.3.3 (pools)")
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
 
-    if !resp.status().is_success() {
-        return Err(format!("Failed to fetch pool: HTTP {}", resp.status()));
-    }
+                if !resp.status().is_success() {
+                    return Err(format!("Failed to fetch pool: HTTP {}", resp.status()));
+                }
 
-    let pool_json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let post_ids = pool_json.get("post_ids").and_then(|p| p.as_array()).cloned().unwrap_or_default();
-    let total = post_ids.len();
+                let pool_json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+                let post_ids = pool_json.get("post_ids").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+                let ids: Vec<i64> = post_ids.iter().filter_map(|v| v.as_i64()).filter(|id| *id > 0).collect();
 
-    // Apply pagination — slice the relevant range
-    let offset = offset.unwrap_or(0);
+                let existing = if ids.is_empty() {
+                    HashMap::new()
+                } else {
+                    fetch_posts_by_ids(&client, &username, &api_key, &ids).await?
+                };
+                let entries = collect_pool_entries(&post_ids, &existing);
+
+                if let Ok(mut cache) = POOL_POST_CACHE.lock() {
+                    cache.insert(pool_id, entries.clone());
+                }
+                entries
+            }
+        }
+    };
+
+    let total = entries.len();
+    let offset = offset.unwrap_or(0).min(total);
     let limit = limit.unwrap_or(total);
-    let paginated_ids: Vec<_> = post_ids.iter().skip(offset).take(limit).collect();
-
     let conn = db::open(&library::db_path(&root))?;
     let mut posts: Vec<PoolPost> = vec![];
 
-    // Fetch missing posts in batches of 100 from e621
-    let mut missing_ids = vec![];
-    let mut local_map = std::collections::HashMap::new();
-
-    for post_id_val in &paginated_ids {
-        let post_id = post_id_val.as_i64().unwrap_or(0);
-        if post_id == 0 { continue; }
-
+    for (index, meta) in entries.iter().skip(offset).take(limit).enumerate() {
         let local: Option<(i64, String, String)> = conn.query_row(
             "SELECT item_id, file_rel, COALESCE(ext, '') FROM items WHERE source = 'e621' AND source_id = ? AND trashed_at IS NULL",
-            params![post_id.to_string()],
+            params![meta.source_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         ).ok();
 
-        if let Some((item_id, file_rel, ext)) = local {
-            local_map.insert(post_id, (item_id, root.join(&file_rel).to_string_lossy().to_string(), ext));
-        } else {
-            missing_ids.push(post_id);
-        }
+        let (item_id, file_abs, ext) = match local {
+            Some((item_id, file_rel, ext)) => (item_id, root.join(&file_rel).to_string_lossy().to_string(), ext),
+            None => (0, meta.file_url.clone(), meta.ext.clone()),
+        };
+
+        posts.push(PoolPost {
+            item_id,
+            source_id: meta.source_id.clone(),
+            file_abs,
+            ext,
+            position: (offset + index) as i32,
+        });
     }
 
-    let mut remote_map = std::collections::HashMap::new();
-    
-    for chunk in missing_ids.chunks(100) {
-        let ids_param = chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
-        
-        let resp = client
-            .get("https://e621.net/posts.json")
-            .basic_auth(&username, Some(&api_key))
-            .header("User-Agent", "TailBurrow/0.3.3 (pools)")
-            .query(&[("tags", format!("id:{}", ids_param)), ("limit", "100".to_string())])
-            .send()
-            .await;
-
-        if let Ok(resp) = resp {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    let remote_posts = crate::e621::normalized_posts(&json);
-                    for rp in remote_posts {
-                        let id = rp.get("id").and_then(|i| i.as_i64()).unwrap_or(0);
-                        let ext = rp.get("file").and_then(|f| f.get("ext")).and_then(|e| e.as_str()).unwrap_or("jpg").to_string();
-                        let is_video = ext == "mp4" || ext == "webm";
-
-                        let url = if is_video {
-                            // For videos, prefer file URL (sample may be null)
-                            rp.get("file").and_then(|f| f.get("url")).and_then(|u| u.as_str())
-                                .or_else(|| rp.get("sample").and_then(|s| s.get("url")).and_then(|u| u.as_str()))
-                                .unwrap_or("").to_string()
-                        } else {
-                            rp.get("sample").and_then(|s| s.get("url")).and_then(|u| u.as_str())
-                                .or_else(|| rp.get("file").and_then(|f| f.get("url")).and_then(|u| u.as_str()))
-                                .or_else(|| rp.get("preview").and_then(|p| p.get("url")).and_then(|u| u.as_str()))
-                                .unwrap_or("").to_string()
-                        };
-                        
-                        if id > 0 && !url.is_empty() {
-                            remote_map.insert(id, (url, ext));
-                        }
-                    }
-                }
-            }
-        }
-        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-    }
-
-    // Assemble final list in correct pool order (positions relative to the full pool)
-    for (slice_idx, post_id_val) in paginated_ids.iter().enumerate() {
-        let post_id = post_id_val.as_i64().unwrap_or(0);
-        let position = offset + slice_idx;
-        if post_id == 0 { continue; }
-
-        if let Some((item_id, file_abs, ext)) = local_map.get(&post_id) {
-            posts.push(PoolPost {
-                item_id: *item_id,
-                source_id: post_id.to_string(),
-                file_abs: file_abs.clone(),
-                ext: ext.clone(),
-                position: position as i32,
-            });
-        } else if let Some((url, ext)) = remote_map.get(&post_id) {
-            posts.push(PoolPost {
-                item_id: 0, // 0 indicates it's not downloaded
-                source_id: post_id.to_string(),
-                file_abs: url.clone(), // We reuse file_abs to store the remote URL
-                ext: ext.clone(),
-                position: position as i32,
-            });
-        }
-    }
-
-    Ok(posts)
+    Ok(PoolPostsPage { posts, total })
 }
 
 #[tauri::command]
@@ -2240,12 +2420,16 @@ pub fn load_pools_cache(app: AppHandle) -> Result<Vec<PoolInfo>, String> {
 #[tauri::command]
 pub fn clear_pools_cache(app: AppHandle) -> Result<(), String> {
     let root = get_root(&app)?;
-    let cache_file = root.join(".cache").join("pools_cache.json");
-    
-    if cache_file.exists() {
-        std::fs::remove_file(cache_file).map_err(|e| e.to_string())?;
+    for name in ["pools_cache.json", "pools_cache_v2.json"] {
+        let cache_file = root.join(".cache").join(name);
+        if cache_file.exists() {
+            std::fs::remove_file(cache_file).map_err(|e| e.to_string())?;
+        }
     }
-    
+    if let Ok(mut cache) = POOL_POST_CACHE.lock() {
+        cache.clear();
+    }
+
     Ok(())
 }
 

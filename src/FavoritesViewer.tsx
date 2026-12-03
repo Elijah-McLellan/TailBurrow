@@ -5,11 +5,11 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Search, Upload, Rss, BookOpen, Database, Settings, X, Star,
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock,
-  Trash2, Pencil, Loader2, Maximize,
+  Trash2, Pencil, Loader2, Maximize, RefreshCw,
 } from "lucide-react";
 import Masonry from "react-masonry-css";
 import type {
-  AppConfig, ItemDto, LibraryItem, E621Post, PoolInfo, PoolPost,
+  AppConfig, ItemDto, LibraryItem, E621Post, PoolInfo, PoolPost, PoolPostsPage,
   Feed, FeedPagingState, SyncStatus, DeletedPostInfo,
   MaintenanceProgress,
 } from "./types";
@@ -36,6 +36,8 @@ import { EditModal } from "./components/EditModal";
 import { ImportModal } from "./components/ImportModal";
 import { ConfirmModal } from "./components/ConfirmModal";
 import type { ConfirmOpts } from "./components/ConfirmModal";
+import { ImageContextMenu } from "./components/ImageContextMenu";
+import type { ImageMenuState } from "./components/ImageContextMenu";
 
 type SettingsTab = 'general' | 'credentials' | 'security' | 'maintenance';
 
@@ -58,6 +60,8 @@ function FavoritesViewerInner() {
   // ─── Tab state ───
   const [activeTab, setActiveTab] = useState('viewer');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [imageMenu, setImageMenu] = useState<ImageMenuState>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
 
   // ─── Feeds ───
   const [feeds, setFeeds] = useState<Feed[]>([]);
@@ -348,7 +352,10 @@ function FavoritesViewerInner() {
 
   // ─── Pools / Comics ───
   const [pools, setPools] = useState<PoolInfo[]>([]);
+  const poolsRef = useRef<PoolInfo[]>([]);
+  useEffect(() => { poolsRef.current = pools; }, [pools]);
   const [poolsLoading, setPoolsLoading] = useState(false);
+  const [comicVisibleCount, setComicVisibleCount] = useState(lib.itemsPerPage);
   const [comicSearchInput, setComicSearchInput] = useState('');
   const [selectedPool, setSelectedPool] = useState<PoolInfo | null>(null);
   const [poolPosts, setPoolPosts] = useState<PoolPost[]>([]);
@@ -372,45 +379,73 @@ function FavoritesViewerInner() {
     return pools.filter(p => p.name.toLowerCase().includes(lower) || p.pool_id.toString() === lower);
   }, [pools, comicSearchInput]);
 
+  const visiblePools = filteredPools.slice(0, comicVisibleCount);
+  const loadMoreComics = useCallback(() => {
+    setComicVisibleCount(prev => Math.min(prev + lib.itemsPerPage, filteredPools.length));
+  }, [lib.itemsPerPage, filteredPools.length]);
+
+  useEffect(() => {
+    setComicVisibleCount(lib.itemsPerPage);
+  }, [comicSearchInput, pools, lib.itemsPerPage]);
+
+  const mergePoolInfos = useCallback((infos: PoolInfo[]) => {
+    const poolMap = new Map(poolsRef.current.map(p => [p.pool_id, p]));
+    for (const info of infos) {
+      const existing = poolMap.get(info.pool_id);
+      if (existing?.post_count_exact && !info.post_count_exact) {
+        poolMap.set(info.pool_id, { ...info, post_count: existing.post_count, post_count_exact: true });
+      } else {
+        poolMap.set(info.pool_id, info);
+      }
+    }
+    const next = Array.from(poolMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    poolsRef.current = next;
+    setPools(next);
+    invoke("save_pools_cache", { pools: next }).catch(console.error);
+    return next;
+  }, []);
+
   const loadPools = useCallback(async () => {
     if (!sync.e621CredInfo.username || !sync.e621CredInfo.has_api_key) { toast("Set e621 credentials in Settings first.", "error"); return; }
     setPoolsLoading(true);
     setPoolScanProgress({ current: 0, total: 0 });
     try {
       const knownPoolIds: number[] = await invoke("get_known_pool_ids");
-      const existingSet = new Set(knownPoolIds);
-      setPools(prev => { prev.forEach(p => existingSet.add(p.pool_id)); return prev; });
-      const newDbPoolIds = knownPoolIds.filter(id => !existingSet.has(id));
-      if (newDbPoolIds.length > 0) {
-        const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: newDbPoolIds });
-        if (infos.length > 0) {
-          setPools(prev => { const poolMap = new Map(prev.map(p => [p.pool_id, p])); infos.forEach(p => poolMap.set(p.pool_id, p)); const next = Array.from(poolMap.values()); next.sort((a, b) => a.name.localeCompare(b.name)); return next; });
-          const next = await new Promise<PoolInfo[]>(resolve => setPools(prev => { resolve(prev); return prev; }));
-          invoke("save_pools_cache", { pools: next }).catch(console.error);
-          infos.forEach(p => existingSet.add(p.pool_id));
+
+      // Refresh metadata/covers for known pools so older cached entries are repaired.
+      if (knownPoolIds.length > 0) {
+        try {
+          const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: knownPoolIds });
+          if (infos.length > 0) mergePoolInfos(infos);
+        } catch (err) {
+          console.warn("Failed to refresh pool metadata:", err);
         }
       }
+
       const localIds: number[] = await invoke("get_unscanned_e621_ids");
       if (localIds.length === 0) return;
       setPoolScanProgress({ current: 0, total: localIds.length });
       const discoveredPoolIds = new Set<number>();
       for (let i = 0; i < localIds.length; i += 100) {
         const chunk = localIds.slice(i, i + 100);
-        try { const foundPoolIds = await invoke<number[]>("check_posts_for_pools", { ids: chunk }); foundPoolIds.forEach(pid => { if (!existingSet.has(pid)) discoveredPoolIds.add(pid); }); } catch (err) { console.warn("Chunk scan error", err); }
+        try {
+          const foundPoolIds = await invoke<number[]>("check_posts_for_pools", { ids: chunk });
+          foundPoolIds.forEach(pid => {
+            if (!poolsRef.current.some(p => p.pool_id === pid)) discoveredPoolIds.add(pid);
+          });
+        } catch (err) {
+          console.warn("Chunk scan error", err);
+        }
         setPoolScanProgress({ current: Math.min(i + 100, localIds.length), total: localIds.length });
       }
       const newPoolIds = Array.from(discoveredPoolIds);
       if (newPoolIds.length > 0) {
         const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: newPoolIds });
-        if (infos.length > 0) {
-          setPools(prev => { const poolMap = new Map(prev.map(p => [p.pool_id, p])); infos.forEach(p => poolMap.set(p.pool_id, p)); const next = Array.from(poolMap.values()); next.sort((a, b) => a.name.localeCompare(b.name)); return next; });
-          const next = await new Promise<PoolInfo[]>(resolve => setPools(prev => { resolve(prev); return prev; }));
-          invoke("save_pools_cache", { pools: next }).catch(console.error);
-        }
+        if (infos.length > 0) mergePoolInfos(infos);
       }
     } catch (e) { toast("Failed to scan pools: " + String(e), "error"); }
     finally { setPoolsLoading(false); setPoolScanProgress(null); }
-  }, [sync.e621CredInfo, toast]);
+  }, [sync.e621CredInfo, toast, mergePoolInfos]);
 
   const POOL_PAGE_SIZE = 50;
 
@@ -426,11 +461,18 @@ function FavoritesViewerInner() {
     }
     setPoolPostsLoading(true);
     try {
-      const posts = await invoke<PoolPost[]>("get_pool_posts", { poolId: pool.pool_id, limit: POOL_PAGE_SIZE, offset: 0 });
-      const total = pool.post_count;
+      const page = await invoke<PoolPostsPage>("get_pool_posts", { poolId: pool.pool_id, limit: POOL_PAGE_SIZE, offset: 0 });
+      const { posts, total } = page;
       setPoolPosts(posts);
       setPoolPostsTotal(total);
       setPoolPostsCache(prev => ({ ...prev, [pool.pool_id]: { posts, total } }));
+      if (total !== pool.post_count || !pool.post_count_exact) {
+        const next = poolsRef.current.map(p => p.pool_id === pool.pool_id ? { ...p, post_count: total, post_count_exact: true } : p);
+        poolsRef.current = next;
+        setPools(next);
+        invoke("save_pools_cache", { pools: next }).catch(console.error);
+        setSelectedPool(prev => prev && prev.pool_id === pool.pool_id ? { ...prev, post_count: total, post_count_exact: true } : prev);
+      }
       requestAnimationFrame(() => { const saved = poolScrollPositions.current.get(pool.pool_id); if (saved && comicContainerRef.current) comicContainerRef.current.scrollTop = saved; });
     } catch (e) { toast("Failed to load pool posts: " + String(e), "error"); }
     finally { setPoolPostsLoading(false); }
@@ -444,11 +486,11 @@ function FavoritesViewerInner() {
     if (loadedCount >= cached.total) return;
     setPoolPostsLoadingMore(true);
     try {
-      const more = await invoke<PoolPost[]>("get_pool_posts", { poolId: selectedPool.pool_id, limit: POOL_PAGE_SIZE, offset: loadedCount });
-      if (more.length === 0) return;
-      const newCache = { posts: [...cached.posts, ...more], total: cached.total };
+      const page = await invoke<PoolPostsPage>("get_pool_posts", { poolId: selectedPool.pool_id, limit: POOL_PAGE_SIZE, offset: loadedCount });
+      const newCache = { posts: [...cached.posts, ...page.posts], total: page.total };
       setPoolPostsCache(prev => ({ ...prev, [selectedPool.pool_id]: newCache }));
       setPoolPosts(newCache.posts);
+      setPoolPostsTotal(page.total);
     } catch { /* ignore */ }
     finally { setPoolPostsLoadingMore(false); }
   }, [selectedPool, poolPostsCache, poolPostsLoadingMore]);
@@ -846,6 +888,46 @@ function FavoritesViewerInner() {
     try { await openUrl(url); } catch (e) { console.error("Failed to open URL:", url, e); toast("Failed to open link: " + (e instanceof Error ? e.message : String(e)), "error"); }
   }, [toast]);
 
+  const openImageMenu = useCallback((item: LibraryItem, e: React.MouseEvent) => {
+    setImageMenu({ x: e.clientX, y: e.clientY, itemId: item.item_id });
+  }, []);
+
+  const closeImageMenu = useCallback(() => setImageMenu(null), []);
+
+  const copyImage = useCallback(async (itemId: number) => {
+    setImageMenu(null);
+    try {
+      await invoke("copy_library_image", { itemId });
+      toast("Image copied to clipboard.", "success");
+    } catch (e) {
+      toast("Failed to copy image: " + (e instanceof Error ? e.message : String(e)), "error");
+    }
+  }, [toast]);
+
+  const handleSyncAll = useCallback(async () => {
+    if (syncingAll) return;
+    setSyncingAll(true);
+    try {
+      const result = await sync.syncAll();
+      if (result.sources.length === 0) {
+        toast("No accounts configured. Add credentials in Settings to sync.", "info");
+        return;
+      }
+      const added = (result.e621?.added ?? 0) + (result.fa?.imported ?? 0) + (result.twitter?.imported ?? 0);
+      const details: string[] = [];
+      if (result.e621) details.push(`e621: ${result.e621.added} added, ${result.e621.skipped} skipped, ${result.e621.failed} failed`);
+      if (result.fa) details.push(`FurAffinity: ${result.fa.imported} added, ${result.fa.upgraded} upgraded`);
+      if (result.twitter) details.push(`Twitter: ${result.twitter.imported} added`);
+      const prefix = result.errors.length > 0 ? "Sync completed with errors" : "Sync complete";
+      const errorSuffix = result.errors.length > 0 ? ` ${result.errors[0]}` : "";
+      toast(`${prefix} — ${added} added. ${details.join(" • ")}${errorSuffix}`, result.errors.length > 0 ? "error" : "success");
+    } catch (e) {
+      toast("Sync failed: " + (e instanceof Error ? e.message : String(e)), "error");
+    } finally {
+      setSyncingAll(false);
+    }
+  }, [syncingAll, sync, toast]);
+
   // Change library root (extended version with more cleanup)
   const changeLibraryRootFull = useCallback(async () => {
     const dir = await openDialog({ directory: true, multiple: false });
@@ -992,6 +1074,14 @@ function FavoritesViewerInner() {
                 </div>
               )}
             </div>
+            <button
+              onClick={handleSyncAll}
+              disabled={syncingAll || !!sync.syncStatus?.running || !!sync.faStatus?.running || !!sync.twitterStatus?.running}
+              className="p-1.5 flex-shrink-0 text-[#9e98aa] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
+              title="Sync all configured accounts"
+            >
+              {syncingAll ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+            </button>
             <button onClick={openImportModal} className="p-1.5 flex-shrink-0 text-[#9e98aa] hover:text-white" title="Import Files"><Upload className="w-4 h-4" /></button>
             <button onClick={() => setShowSettings(true)} className="p-1.5 flex-shrink-0 text-[#9e98aa] hover:text-white" title="Settings"><Settings className="w-4 h-4" /></button>
           </div>
@@ -1124,6 +1214,7 @@ function FavoritesViewerInner() {
           setViewerOverlay={setViewerOverlay}
           setActiveTab={setActiveTab}
           setConfirmModal={setConfirmModal as (v: unknown) => void}
+          onImageContextMenu={openImageMenu}
           loadMoreItems={lib.loadMoreItems}
           goToPrev={goToPrev}
           goToNext={goToNext}
@@ -1236,6 +1327,7 @@ function FavoritesViewerInner() {
           poolPostsTotal={poolPostsTotal}
           poolPostsLoadingMore={poolPostsLoadingMore}
           filteredPools={filteredPools}
+          visiblePools={visiblePools}
           comicScale={comicScale}
           comicAutoscroll={comicAutoscroll}
           comicAutoscrollSpeed={comicAutoscrollSpeed}
@@ -1244,6 +1336,7 @@ function FavoritesViewerInner() {
           setComicAutoscroll={setComicAutoscroll}
           setComicAutoscrollSpeed={setComicAutoscrollSpeed}
           loadPools={loadPools}
+          loadMoreComics={loadMoreComics}
           openPool={openPool}
           closePool={closePool}
           loadMorePoolPosts={loadMorePoolPosts}
@@ -1469,10 +1562,18 @@ function FavoritesViewerInner() {
       {/* Confirm Modal */}
       <ConfirmModal confirmModal={confirmModal} setConfirmModal={setConfirmModal as (v: ConfirmOpts | null) => void} />
 
+      <ImageContextMenu menu={imageMenu} onClose={closeImageMenu} onCopy={copyImage} />
+
       {/* Footer */}
       <div className="flex items-center justify-between px-4 py-2 text-xs border-t flex-shrink-0 bg-[#161621] border-[#1d1b2d] text-[#4c4b5a]">
         <span>TailBurrow v{APP_VERSION}</span>
-        <span>{lib.itemCount} loaded • {lib.totalDatabaseItems} total</span>
+        <span>
+          {activeTab === 'comics'
+            ? selectedPool
+              ? `${poolPosts.length} / ${poolPostsTotal} pages loaded`
+              : `${visiblePools.length} loaded • ${filteredPools.length} total`
+            : `${lib.itemCount} loaded • ${lib.totalDatabaseItems} total`}
+        </span>
         <button onClick={loadTrash} className="flex items-center gap-1.5 transition-colors hover:text-[#967abc]"><Trash2 className="w-3.5 h-3.5" />Trash ({trashCount})</button>
       </div>
 

@@ -139,6 +139,7 @@ pub fn run() {
       commands::twitter_sync_status,
       commands::twitter_cancel_sync,
       commands::save_app_settings,
+      commands::copy_library_image,
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

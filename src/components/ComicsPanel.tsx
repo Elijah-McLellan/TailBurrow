@@ -19,6 +19,7 @@ interface ComicsPanelProps {
   poolPostsTotal: number;
   poolPostsLoadingMore: boolean;
   filteredPools: PoolInfo[];
+  visiblePools: PoolInfo[];
   comicScale: number;
   comicAutoscroll: boolean;
   comicAutoscrollSpeed: number;
@@ -29,6 +30,7 @@ interface ComicsPanelProps {
   setComicAutoscrollSpeed: (v: number) => void;
 
   loadPools: () => Promise<void>;
+  loadMoreComics: () => void;
   openPool: (pool: PoolInfo) => Promise<void>;
   closePool: () => void;
   loadMorePoolPosts: () => Promise<void>;
@@ -40,9 +42,9 @@ interface ComicsPanelProps {
 export function ComicsPanel({
   activeTab, selectedPool, pools, poolsLoading, poolPosts, poolPostsLoading,
   poolPostsTotal, poolPostsLoadingMore,
-  filteredPools, comicScale, comicAutoscroll, comicAutoscrollSpeed, poolScanProgress,
+  filteredPools, visiblePools, comicScale, comicAutoscroll, comicAutoscrollSpeed, poolScanProgress,
   setComicScale, setComicAutoscroll, setComicAutoscrollSpeed,
-  loadPools, openPool, closePool, loadMorePoolPosts, handleClearPoolsCache,
+  loadPools, loadMoreComics, openPool, closePool, loadMorePoolPosts, handleClearPoolsCache,
   comicContainerRef,
 }: ComicsPanelProps) {
   if (activeTab !== 'comics') return null;
@@ -150,17 +152,20 @@ export function ComicsPanel({
               <p>Looking for comics...</p>
             </div>
           ) : (
-            <Masonry breakpointCols={{ default: 5, 1400: 4, 1000: 3, 700: 2, 500: 1 }} className="flex w-auto gap-3" columnClassName="flex flex-col gap-3">
-              {filteredPools.map((pool) => (
-                <div key={pool.pool_id} onClick={() => openPool(pool)} className="group cursor-pointer rounded-lg overflow-hidden border transition-all bg-[#161621] border-[#1d1b2d] hover:border-[#967abc]">
-                  <PoolCover pool={pool} />
-                  <div className="p-3 bg-[#161621]">
-                    <h3 className="font-medium text-sm truncate">{pool.name}</h3>
-                    <p className="text-xs mt-1 text-[#4c4b5a]">{pool.post_count} pages</p>
+            <>
+              <Masonry breakpointCols={{ default: 5, 1400: 4, 1000: 3, 700: 2, 500: 1 }} className="flex w-auto gap-3" columnClassName="flex flex-col gap-3">
+                {visiblePools.map((pool) => (
+                  <div key={pool.pool_id} onClick={() => openPool(pool)} className="group cursor-pointer rounded-lg overflow-hidden border transition-all bg-[#161621] border-[#1d1b2d] hover:border-[#967abc]">
+                    <PoolCover pool={pool} />
+                    <div className="p-3 bg-[#161621]">
+                      <h3 className="font-medium text-sm truncate">{pool.name}</h3>
+                      <p className="text-xs mt-1 text-[#4c4b5a]">{pool.post_count} pages</p>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </Masonry>
+                ))}
+              </Masonry>
+              {visiblePools.length < filteredPools.length && <InfiniteSentinel onVisible={loadMoreComics} />}
+            </>
           )}
         </div>
       )}

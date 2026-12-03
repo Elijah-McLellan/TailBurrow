@@ -55,6 +55,7 @@ interface LibraryPanelProps {
   setViewerOverlay: (v: boolean) => void;
   setActiveTab: (v: string) => void;
   setConfirmModal: (v: unknown) => void;
+  onImageContextMenu: (item: LibraryItem, e: React.MouseEvent) => void;
 
   loadMoreItems: () => Promise<void>;
   goToPrev: (manual: boolean) => void;
@@ -96,7 +97,7 @@ export function LibraryPanel({
   setShowSettings, setImageLoading,
   setIsSlideshow, setSlideshowSpeed, setAutoMuteVideos, setWaitForVideoEnd,
   setShowSpeedSlider, setViewerOverlay, setActiveTab,
-  setConfirmModal,
+  setConfirmModal, onImageContextMenu,
   loadMoreItems, goToPrev, goToNext,
   handleItemSelect, handleGridClick, handleLibraryDetailResize,
   selectAll, deselectAll,
@@ -143,6 +144,7 @@ export function LibraryPanel({
                     isSelected={libraryDetailOpen && index === currentIndex}
                     isMultiSelected={selectedItemIds.has(item.item_id)}
                     onMultiClick={handleGridClick}
+                    onImageContextMenu={onImageContextMenu}
                   />
                 ))}
                 {isLoadingMore && Array.from({ length: (libraryDetailOpen ? Math.max(2, gridColumns - 2) : gridColumns) * 2 }).map((_, i) => (
@@ -207,6 +209,7 @@ export function LibraryPanel({
                 ) : (
                   <img key={currentItem.url} src={currentItem.url} alt=""
                     className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${fadeIn ? "opacity-100" : "opacity-0"}`}
+                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onImageContextMenu(currentItem, e); }}
                     onLoad={() => setImageLoading(false)}
                     onError={(e) => { setImageLoading(false); (e.target as HTMLImageElement).src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='300'%3E%3Crect fill='%23374151' width='400' height='300'/%3E%3Ctext x='50%25' y='50%25' text-anchor='middle' fill='%239CA3AF' font-size='20'%3EImage not found%3C/text%3E%3C/svg%3E"; }}
                   />

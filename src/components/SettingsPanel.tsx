@@ -177,8 +177,8 @@ export function SettingsPanel({
                   <div className="text-xs text-gray-200 break-all rounded-xl p-2.5 bg-[#0f0f17] border border-[#1d1b2d] mb-3">{libraryRoot || "(not set)"}</div>
                   <div className="flex gap-2 flex-wrap">
                     <button onClick={changeLibraryRoot} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80">Change Library</button>
-                    <button onClick={() => { setShowSettings(false); loadTrash(); }} className="px-4 py-2 rounded-xl text-sm flex items-center gap-2 bg-[#1d1b2d] hover:bg-[#4c4b5a]"><Trash2 className="w-3.5 h-3.5" />Trash ({trashCount})</button>
                     <button onClick={() => setConfirmModal({ title: "Unload Library", message: "Unload the current library?", okLabel: "Yes, unload", onConfirm: async () => { try { await invoke("clear_library_root"); /* parent handles reset */ setShowSettings(false); } catch (e) { toast("Failed to unload: " + String(e), "error"); } } })} className="px-4 py-2 rounded-xl text-sm bg-red-900/50 hover:bg-red-600 text-red-200 hover:text-white">Unload</button>
+                    <button onClick={() => { setShowSettings(false); loadTrash(); }} className="px-4 py-2 rounded-xl text-sm flex items-center gap-2 bg-[#1d1b2d] hover:bg-[#4c4b5a]"><Trash2 className="w-3.5 h-3.5" />Trash ({trashCount})</button>
                   </div>
                 </div>
                 <div className="border-t border-[#1d1b2d] pt-5">
@@ -225,7 +225,7 @@ export function SettingsPanel({
                 <div>
                   <div className="flex items-center mb-3">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">e621</h3>
-                    <HelpTooltip text={<div>1. Go to e621.net<br />2. Click <b>Settings</b> (top right)<br />3. Go to <b>Basic &gt; Account &gt; API Keys</b><br />4. Generate/Copy your API Key</div>} />
+                    <HelpTooltip text={<div>1. Go to e621.net<br />2. Click <b>Settings</b> (top right)<br />3. Go to <b>Developer &gt; API Keys</b><br />4. Click <b>Manage API Keys</b><br />5. Generate/Copy your API Key</div>} />
                   </div>
                   {e621CredInfo.has_api_key && !isEditingE621 ? (
                     <div className="flex items-center justify-between p-3 rounded-xl mb-3 bg-[#0f0f17] border border-green-900/50">
@@ -249,6 +249,7 @@ export function SettingsPanel({
                   )}
                 </div>
 
+                {devToolsEnabled && (
                 <div className="border-t border-[#1d1b2d] pt-5">
                   <div className="flex items-center mb-3">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">FurAffinity</h3>
@@ -275,8 +276,10 @@ export function SettingsPanel({
                     </div>
                   )}
                 </div>
+                )}
 
                 {/* Twitter */}
+                {devToolsEnabled && (
                 <div className="border-t border-[#1d1b2d] pt-5 mt-5">
                   <div className="flex items-center mb-3">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">Twitter / X</h3>
@@ -303,6 +306,7 @@ export function SettingsPanel({
                     </div>
                   )}
                 </div>
+                )}
               </>
             )}
 

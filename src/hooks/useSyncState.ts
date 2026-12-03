@@ -87,6 +87,7 @@ export interface UseSyncStateReturn {
   refreshTwitterCreds: () => Promise<void>;
   startTwitterSync: () => Promise<void>;
   cancelTwitterSync: () => Promise<void>;
+  syncAll: () => Promise<SyncAllResult>;
   startDeletedCheck: () => Promise<void>;
   startMetadataUpdate: () => Promise<void>;
   startFaUpgrade: () => Promise<void>;
@@ -99,6 +100,29 @@ export interface UseSyncStateReturn {
 export interface FACreds {
   a: string;
   b: string;
+}
+
+export type SyncAllResult = {
+  sources: string[];
+  e621?: { added: number; skipped: number; failed: number; unavailable: number };
+  fa?: { imported: number; upgraded: number; errors: number };
+  twitter?: { imported: number; errors: number };
+  errors: string[];
+};
+
+async function waitForSync<T extends { running: boolean }>(get: () => Promise<T>, label: string): Promise<T> {
+  const started = Date.now();
+  let sawRunning = false;
+  while (Date.now() - started < 8 * 60 * 60 * 1000) {
+    const status = await get();
+    if (status.running) {
+      sawRunning = true;
+    } else if (sawRunning || Date.now() - started >= 5000) {
+      return status;
+    }
+    await new Promise<void>(resolve => { setTimeout(resolve, 500); });
+  }
+  throw new Error(`${label} sync timed out`);
 }
 
 export function useSyncState(loadData: (append: boolean) => Promise<void>): UseSyncStateReturn {
@@ -134,6 +158,7 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
   const [twitterStatus, setTwitterStatus] = useState<TwitterSyncStatus | null>(null);
   const [twitterLimit, setTwitterLimit] = useState('');
   const twitterSyncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const syncAllRunningRef = useRef(false);
 
   // Maintenance
   const [deletedCheckStatus, setDeletedCheckStatus] = useState<MaintenanceProgress | null>(null);
@@ -302,6 +327,69 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     await invoke("twitter_cancel_sync");
   }, []);
 
+  const syncAll = useCallback(async (): Promise<SyncAllResult> => {
+    if (syncAllRunningRef.current) throw new Error("A sync is already running.");
+    syncAllRunningRef.current = true;
+    const result: SyncAllResult = { sources: [], errors: [] };
+
+    try {
+      const [e621Info, faInfo, twitterInfo] = await Promise.all([
+        invoke<E621CredInfo>("e621_get_cred_info").catch(() => null),
+        invoke<{ has_creds: boolean }>("fa_get_cred_info").catch(() => null),
+        invoke<{ has_creds: boolean }>("twitter_get_cred_info").catch(() => null),
+      ]);
+
+      if (e621Info?.has_api_key) {
+        try {
+          await invoke("e621_sync_start", { maxNewDownloads: null, forceFullSync: false });
+          const status = await waitForSync(() => invoke<SyncStatus>("e621_sync_status"), "e621");
+          setSyncStatus(status);
+          result.sources.push("e621");
+          result.e621 = {
+            added: status.downloaded_ok,
+            skipped: status.skipped_existing,
+            failed: status.failed_downloads,
+            unavailable: status.unavailable,
+          };
+          if (status.last_error) result.errors.push(`e621: ${status.last_error}`);
+        } catch (e) {
+          result.errors.push(`e621: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+
+      if (faInfo?.has_creds) {
+        try {
+          await invoke("fa_start_sync", { limit: null });
+          const status = await waitForSync(() => invoke<FASyncStatus>("fa_sync_status"), "FurAffinity");
+          setFaStatus(status);
+          result.sources.push("FurAffinity");
+          result.fa = { imported: status.imported, upgraded: status.upgraded, errors: status.errors };
+          if (status.last_error) result.errors.push(`FurAffinity: ${status.last_error}`);
+        } catch (e) {
+          result.errors.push(`FurAffinity: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+
+      if (twitterInfo?.has_creds) {
+        try {
+          await invoke("twitter_start_sync", { limit: null });
+          const status = await waitForSync(() => invoke<TwitterSyncStatus>("twitter_sync_status"), "Twitter");
+          setTwitterStatus(status);
+          result.sources.push("Twitter");
+          result.twitter = { imported: status.imported, errors: status.errors };
+          if (status.last_error) result.errors.push(`Twitter: ${status.last_error}`);
+        } catch (e) {
+          result.errors.push(`Twitter: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+
+      if (result.sources.length > 0) await loadData(false);
+      return result;
+    } finally {
+      syncAllRunningRef.current = false;
+    }
+  }, [loadData]);
+
 
   const startDeletedCheck = useCallback(async () => {
     try {
@@ -406,6 +494,7 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     refreshTwitterCreds,
     startTwitterSync,
     cancelTwitterSync,
+    syncAll,
     startDeletedCheck,
     startMetadataUpdate,
     startFaUpgrade,

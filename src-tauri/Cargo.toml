@@ -29,7 +29,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json", "cookies", "multipart"] }
 md5 = "0.7"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "sync"] }
 image = { version = "0.24", features = ["default", "webp"] }
 keyring = "3"
 sha2 = "0.10"
@@ -41,3 +41,4 @@ base64 = "0.22"
 parking_lot = "0.12"
 chromiumoxide = "0.9"
 futures = "0.3"
+arboard = { version = "3", features = ["image-data"] }
