@@ -119,13 +119,20 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           TAG_MSG=$(git tag -l --format='%(contents)' "${TAG}")
-          if [ -n "${TAG_MSG}" ]; then
-            gh release create "${TAG}" release-assets/* \
+          mapfile -t ASSETS < <(find release-assets -type f | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets found!"
+            exit 1
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          elif [ -n "${TAG_MSG}" ]; then
+            gh release create "${TAG}" "${ASSETS[@]}" \
               --title "${TAG} Release" \
               --notes "${TAG_MSG}" \
               --latest
           else
-            gh release create "${TAG}" release-assets/* \
+            gh release create "${TAG}" "${ASSETS[@]}" \
               --title "${TAG} Release" \
               --generate-notes \
               --latest
