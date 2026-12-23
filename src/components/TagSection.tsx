@@ -7,7 +7,7 @@ export const TagSection = ({ title, tags, color, onTagClick }: { title: string; 
     <div className="mb-3">
       <div className={`text-[10px] uppercase font-bold tracking-wider mb-1.5 ${styles.heading}`}>{title}</div>
       <div className="flex flex-wrap gap-1.5">
-        {tags.sort().map(tag => (
+        {[...tags].sort().map(tag => (
           <button key={tag} onClick={() => onTagClick(tag)} className={`px-2.5 py-1 rounded-full text-xs text-white transition-colors ${styles.bg}`}>
             {tag}
           </button>

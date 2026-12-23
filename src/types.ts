@@ -13,6 +13,8 @@ export type ItemDto = {
   remote_url?: string | null;
   file_abs: string;
   file_rel: string;
+  thumb_abs?: string | null;
+  media_url?: string | null;
   ext?: string | null;
   sources: string[];
   rating?: string | null;
@@ -35,6 +37,7 @@ export type LibraryItem = {
   source_id: string;
   remote_url?: string | null;
   url: string;
+  thumbUrl?: string;
   ext?: string | null;
   tags: string[];
   artist: string[];

@@ -65,6 +65,8 @@ pub struct ItemDto {
   pub remote_url: Option<String>,
   pub file_rel: String,
   pub file_abs: String,
+  pub thumb_abs: Option<String>,
+  pub media_url: Option<String>,
   pub ext: Option<String>,
   pub sources: Vec<String>,
   pub rating: Option<String>,
@@ -514,10 +516,11 @@ pub fn set_library_root(app: AppHandle, library_root: String) -> Result<Status, 
   if let Err(e) = app.fs_scope().allow_directory(&root, true) {
     return Err(format!("Failed to allow directory in fs scope: {e}"));
   }
-  // allow asset:// serving for convertFileSrc(...)
-  if let Err(e) = app.asset_protocol_scope().allow_directory(&root, true) {
+  // allow asset:// serving for convertFileSrc(...) including media cache subdirs
+  if let Err(e) = library::allow_asset_dirs(&app, &root) {
     return Err(format!("Failed to allow directory in asset protocol scope: {e}"));
   }
+  app.state::<crate::media_server::MediaServer>().set_root(Some(root.clone()));
 
   let mut cfg = config::load_config(&app)?;
   cfg.library_root = Some(library_root);
@@ -1274,9 +1277,14 @@ pub fn get_trashed_items(app: tauri::AppHandle) -> Result<Vec<ItemDto>, String> 
           "#
       ).map_err(|e| e.to_string())?;
 
+      let media_server = app.state::<crate::media_server::MediaServer>().inner().clone();
+      let thumb_cache_dir = root.join(".cache").join("thumbs");
       let rows = stmt.query_map([], |r| {
           let file_rel: String = r.get(4)?;
           let file_abs = root.join(&file_rel);
+          let ext: Option<String> = r.get(5)?;
+          let thumb_abs = existing_thumb_abs(&thumb_cache_dir, &file_rel);
+          let media_url = video_url_for(&media_server, &root, &file_abs, ext.as_deref());
           
           Ok(ItemDto {
               item_id: r.get(0)?,
@@ -1285,7 +1293,9 @@ pub fn get_trashed_items(app: tauri::AppHandle) -> Result<Vec<ItemDto>, String> 
               remote_url: r.get(3)?,
               file_rel: file_rel,
               file_abs: file_abs.to_string_lossy().to_string(),
-              ext: r.get(5)?,
+              thumb_abs,
+              media_url,
+              ext,
               rating: r.get(6)?,
               fav_count: r.get(7)?,
               score_total: r.get(8)?,
@@ -1457,6 +1467,7 @@ pub fn clear_library_root(app: tauri::AppHandle) -> Result<(), String> {
 
     let pool = app.state::<db::DbPool>();
     pool.clear();
+    app.state::<crate::media_server::MediaServer>().set_root(None);
 
     Ok(())
 }
@@ -1746,11 +1757,14 @@ pub fn list_items(
 
       // --- 4. ORDERING ---
       let order_clause = match sort_order.as_str() {
-          "score" => "ORDER BY i.score_total DESC",
-          "favs" | "favcount" => "ORDER BY i.fav_count DESC",
-          "random" => "ORDER BY RANDOM()",
-          "oldest" => "ORDER BY i.added_at ASC",
-          _ => "ORDER BY i.added_at DESC", // Default 'newest'
+          "score" => "ORDER BY i.score_total DESC, i.item_id DESC".to_string(),
+          "favs" | "favcount" => "ORDER BY i.fav_count DESC, i.item_id DESC".to_string(),
+          "random" => {
+              let (mul, add) = random_shuffle_seed(offset == 0);
+              format!("ORDER BY ((i.item_id * {} + {}) % 2147483647), i.item_id ASC", mul, add)
+          }
+          "oldest" => "ORDER BY i.added_at ASC, i.item_id ASC".to_string(),
+          _ => "ORDER BY i.added_at DESC, i.item_id DESC".to_string(), // Default 'newest'
       };
 
       sql.push_str(&format!(" {} LIMIT {} OFFSET {}", order_clause, limit, offset));
@@ -1759,9 +1773,14 @@ pub fn list_items(
       let db_params: Vec<&dyn rusqlite::ToSql> = params_store.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
       let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
 
+      let media_server = app.state::<crate::media_server::MediaServer>().inner().clone();
+      let thumb_cache_dir = root.join(".cache").join("thumbs");
       let rows = stmt.query_map(&*db_params, |r| {
           let file_rel: String = r.get(4)?;
           let file_abs = root.join(&file_rel);
+          let ext: Option<String> = r.get(5)?;
+          let thumb_abs = existing_thumb_abs(&thumb_cache_dir, &file_rel);
+          let media_url = video_url_for(&media_server, &root, &file_abs, ext.as_deref());
           
           // Parse the raw tag string "name$$type\tname2$$type2"
           let raw_tags: Option<String> = r.get(11)?;
@@ -1801,7 +1820,9 @@ pub fn list_items(
               remote_url: r.get(3)?,
               file_rel: file_rel,
               file_abs: file_abs.to_string_lossy().to_string(),
-              ext: r.get(5)?,
+              thumb_abs,
+              media_url,
+              ext,
               rating: r.get(6)?,
               fav_count: r.get(7)?,
               score_total: r.get(8)?,
@@ -1851,51 +1872,168 @@ pub fn generate_and_save_thumb(root: &std::path::Path, file_rel: &str) {
     }
 }
 
+static RANDOM_SHUFFLE_SEED: LazyLock<Mutex<(i64, i64)>> = LazyLock::new(|| {
+    let mut rng = rand::thread_rng();
+    let mul: i64 = (rand::Rng::gen_range(&mut rng, 50_000..500_000_000) * 2) + 1;
+    let add: i64 = rand::Rng::gen_range(&mut rng, 0..2_147_483_647);
+    Mutex::new((mul, add))
+});
+
+fn random_shuffle_seed(refresh: bool) -> (i64, i64) {
+    let mut guard = RANDOM_SHUFFLE_SEED.lock().unwrap_or_else(|e| e.into_inner());
+    if refresh {
+        let mut rng = rand::thread_rng();
+        let mul: i64 = (rand::Rng::gen_range(&mut rng, 50_000..500_000_000) * 2) + 1;
+        let add: i64 = rand::Rng::gen_range(&mut rng, 0..2_147_483_647);
+        *guard = (mul, add);
+    }
+    *guard
+}
+
+static THUMB_GEN_LIMIT: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(4));
+static THUMB_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn existing_thumb_abs(cache_dir: &std::path::Path, file_rel: &str) -> Option<String> {
+    let name_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
+    let thumb_path = cache_dir.join(format!("{}.jpg", name_hash));
+    if thumb_path.is_file() {
+        Some(thumb_path.to_string_lossy().to_string())
+    } else {
+        None
+    }
+}
+
+fn generate_video_thumbnail(
+    src_path: &std::path::Path,
+    thumb_path: &std::path::Path,
+    tmp_path: &std::path::Path,
+) -> Result<bool, String> {
+    // First pass: pick a representative non-black frame from the first 30 frames (avoids black fade-in intros).
+    // Fallback passes: direct single-frame seeks for ultra-short or unusual clips.
+    let attempts: &[&[&str]] = &[
+        &["-vf", "thumbnail=30,scale='min(400,iw)':-2"],
+        &["-ss", "0.1", "-vf", "scale='min(400,iw)':-2"],
+        &["-ss", "0", "-vf", "scale='min(400,iw)':-2"],
+    ];
+
+    for extra_args in attempts {
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-loglevel", "error", "-y"]);
+        if extra_args.first() == Some(&"-ss") {
+            cmd.args(&extra_args[..2]);
+        }
+        cmd.arg("-i").arg(src_path);
+        if extra_args.first() == Some(&"-ss") {
+            cmd.args(&extra_args[2..]);
+        } else {
+            cmd.args(*extra_args);
+        }
+        cmd.args([
+            "-frames:v",
+            "1",
+            "-q:v",
+            "5",
+            "-f",
+            "image2",
+        ])
+        .arg(tmp_path);
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+
+        match cmd.status() {
+            Ok(status) if status.success() => {
+                if let Ok(meta) = std::fs::metadata(tmp_path) {
+                    if meta.len() > 0 {
+                        if let Err(e) = std::fs::rename(tmp_path, thumb_path) {
+                            let _ = std::fs::remove_file(tmp_path);
+                            return Err(e.to_string());
+                        }
+                        return Ok(true);
+                    }
+                }
+                let _ = std::fs::remove_file(tmp_path);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(tmp_path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = std::fs::remove_file(tmp_path);
+                return Ok(false);
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(tmp_path);
+            }
+        }
+    }
+    Ok(false)
+}
+
 #[tauri::command]
 pub async fn ensure_thumbnail(app: tauri::AppHandle, file_rel: String) -> Result<String, String> {
-    // Offload to a blocking thread to prevent freezing the UI
+    let root = get_root(&app)?;
+    let cache_dir = root.join(".cache").join("thumbs");
+    let name_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
+    let thumb_path = cache_dir.join(format!("{}.jpg", name_hash));
+
+    // Fast path: already cached on disk
+    if thumb_path.is_file() {
+        return Ok(thumb_path.to_string_lossy().to_string());
+    }
+
+    // Throttle concurrent thumbnail generation so loading a grid never saturates CPU/RAM
+    let _permit = THUMB_GEN_LIMIT.acquire().await.map_err(|e| e.to_string())?;
+
+    // Re-check after acquiring permit in case another task generated it
+    if thumb_path.is_file() {
+        return Ok(thumb_path.to_string_lossy().to_string());
+    }
+
+    let path = root.join(&file_rel);
     tauri::async_runtime::spawn_blocking(move || {
-        let root = get_root(&app)?;
-        let path = root.join(&file_rel);
-        
-        // Cache location: library_root/.cache/thumbs/
-        let cache_dir = root.join(".cache").join("thumbs");
         if !cache_dir.exists() {
             std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
         }
-        
-        // Use MD5 of the relative path as filename
-        let name_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
-        let thumb_filename = format!("{}.jpg", name_hash);
-        let thumb_path = cache_dir.join(&thumb_filename);
-        
-        // 1. If thumbnail exists, return it immediately
-        if thumb_path.exists() {
+
+        if thumb_path.is_file() {
             return Ok(thumb_path.to_string_lossy().to_string());
-        }
-        
-        // 2. Skip videos/gifs for now (return empty string -> frontend uses fallback)
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-        if ["mp4", "webm", "gif"].contains(&ext.as_str()) {
-            return Ok("".to_string());
         }
 
         if !path.exists() {
             return Err(format!("Source file not found: {:?}", path));
         }
 
-        // 3. Generate Thumbnail
-        // This is the slow part!
+        let seq = THUMB_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = cache_dir.join(format!("{}.{}.tmp.jpg", name_hash, seq));
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+
+        // Video poster frame via ffmpeg (falls back gracefully if ffmpeg is unavailable)
+        if ["mp4", "webm"].contains(&ext.as_str()) {
+            return match generate_video_thumbnail(&path, &thumb_path, &tmp_path)? {
+                true => Ok(thumb_path.to_string_lossy().to_string()),
+                false => Ok(String::new()),
+            };
+        }
+
+        // Static images & GIFs (first frame) via image crate
         let img = image::open(&path).map_err(|e| format!("Failed to open image: {}", e))?;
-        let thumb = img.resize(400, u32::MAX, image::imageops::FilterType::Lanczos3); // Resize
+        let thumb = img.resize(400, u32::MAX, image::imageops::FilterType::Triangle);
+        let rgb = image::DynamicImage::ImageRgb8(thumb.to_rgb8());
 
         let mut bytes: Vec<u8> = Vec::new();
-        // Encode as JPEG (quality 70 is good enough for thumbs)
-        thumb.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageOutputFormat::Jpeg(70))
+        rgb.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageOutputFormat::Jpeg(75))
             .map_err(|e| e.to_string())?;
-            
-        std::fs::write(&thumb_path, &bytes).map_err(|e| e.to_string())?;
-        
+
+        std::fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::rename(&tmp_path, &thumb_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e.to_string());
+        }
+
         Ok(thumb_path.to_string_lossy().to_string())
     }).await.map_err(|e| e.to_string())?
 }
@@ -3867,4 +4005,25 @@ pub fn save_app_settings(app: AppHandle, json: String) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("settings.json");
     std::fs::write(&path, json).map_err(|e| e.to_string())
+}
+
+fn video_url_for(
+    media_server: &crate::media_server::MediaServer,
+    root: &std::path::Path,
+    file_abs: &std::path::Path,
+    ext: Option<&str>,
+) -> Option<String> {
+    let ext = ext.unwrap_or("").to_ascii_lowercase();
+    if ext == "mp4" || ext == "webm" {
+        media_server.url_for_file(root, file_abs)
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+pub fn get_media_url(app: AppHandle, path: String) -> Result<Option<String>, String> {
+    let root = get_root(&app)?;
+    let media_server = app.state::<crate::media_server::MediaServer>();
+    Ok(media_server.url_for_file(&root, std::path::Path::new(&path)))
 }

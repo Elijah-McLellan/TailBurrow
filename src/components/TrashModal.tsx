@@ -1,13 +1,7 @@
-import { Trash2, X, Undo } from 'lucide-react';
+import { Trash2, X, Undo, Play } from 'lucide-react';
 import Masonry from 'react-masonry-css';
-
-type TrashedItem = {
-  item_id: number;
-  url: string;
-  ext?: string | null;
-  source: string;
-  source_id: string;
-};
+import type { LibraryItem } from '../types';
+import { Thumbnail } from './Thumbnail';
 
 export const TrashModal = ({
   isOpen,
@@ -18,7 +12,7 @@ export const TrashModal = ({
 }: {
   isOpen: boolean;
   onClose: () => void;
-  trashedItems: TrashedItem[];
+  trashedItems: LibraryItem[];
   onEmptyTrash: () => void;
   onRestore: (id: number) => void;
 }) => {
@@ -60,16 +54,14 @@ export const TrashModal = ({
                     key={item.item_id}
                     className="relative group rounded-lg overflow-hidden border bg-[#1c1b26] border-[#1d1b2d]"
                   >
-                    {isVid ? (
-                      <video src={item.url} className="w-full h-auto object-cover opacity-60" />
-                    ) : (
-                      <img
-                        src={item.url}
-                        className="w-full h-auto object-cover opacity-60"
-                        loading="lazy"
-                        alt=""
-                      />
-                    )}
+                    <div className="relative opacity-60">
+                      <Thumbnail item={item} className="w-full h-auto object-cover" />
+                      {isVid && (
+                        <div className="absolute top-2 right-2 bg-black/50 p-1 rounded-full pointer-events-none">
+                          <Play className="w-3 h-3 text-white" />
+                        </div>
+                      )}
+                    </div>
                     <div className="absolute inset-0 flex items-center justify-center gap-2 opacity-0 group-hover:opacity-100 bg-black/50 transition-opacity">
                       <button
                         onClick={() => onRestore(item.item_id)}

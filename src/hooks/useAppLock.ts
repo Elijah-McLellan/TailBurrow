@@ -115,6 +115,12 @@ export function useAppLock(): UseAppLockReturn {
     setPinError('');
   }, []);
 
+  // Keep globalMute aligned with lock state once lock check completes
+  useEffect(() => {
+    if (!lockChecked) return;
+    setGlobalMute(isLocked);
+  }, [lockChecked, isLocked]);
+
   // Auto-lock on visibility change (screen lock / sleep)
   useEffect(() => {
     if (!hasLock) return;

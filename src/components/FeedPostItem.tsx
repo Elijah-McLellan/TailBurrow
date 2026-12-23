@@ -23,11 +23,13 @@ export const FeedPostItem = React.memo(({ post, feedId, downloaded, busy, onFavo
   useEffect(() => {
     if (!thumbUrl) return;
     let active = true;
+    setSrc("");
     // Proxy through Rust backend to avoid CDN 403
     invoke<string>("proxy_remote_media", { url: thumbUrl })
-      .then(localPath => { if (active) { const src = convertFileSrc(localPath); if (src) setSrc(src); } })
-      .catch(() => { if (active && imageUrl) setSrc(imageUrl); }); // fallback to direct URL
-  }, [thumbUrl, imageUrl]);
+      .then(localPath => { if (active) { const localSrc = convertFileSrc(localPath); if (localSrc) setSrc(localSrc); } })
+      .catch(() => { if (active && thumbUrl) setSrc(thumbUrl); }); // fallback to preview URL (not full-res file)
+    return () => { active = false; };
+  }, [thumbUrl]);
 
   return (
     <div
@@ -36,14 +38,18 @@ export const FeedPostItem = React.memo(({ post, feedId, downloaded, busy, onFavo
     >
       {imageUrl ? (
         <>
-          <img
-            src={src || imageUrl}
-            alt=""
-            className="w-full object-cover"
-            style={{ aspectRatio: `${w} / ${h}` }}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-          />
+          <div className="w-full bg-[#1d1b2d]" style={{ aspectRatio: `${w} / ${h}` }}>
+            {src && (
+              <img
+                src={src}
+                alt=""
+                className="w-full h-full object-cover"
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+              />
+            )}
+          </div>
           <button
             onClick={(e) => { e.stopPropagation(); onFavorite(feedId, post); }}
             disabled={busy}

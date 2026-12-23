@@ -1,57 +1,124 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { Film } from "lucide-react";
 import type { LibraryItem } from "../types";
-import { ANIMATED_EXTENSIONS } from "../constants";
+import { VIDEO_EXTENSIONS } from "../constants";
 
 export const Thumbnail = ({ item, className, onLoad }: { item: LibraryItem; className?: string; onLoad?: () => void }) => {
-  const [src, setSrc] = useState<string>("");
-  const [loaded, setLoaded] = useState(false);
+  const ext = (item.ext || "").toLowerCase();
+  const isVideo = VIDEO_EXTENSIONS.includes(ext);
   const fileRel = item.file_rel;
   const fallbackUrl = item.url;
-  const ext = (item.ext || "").toLowerCase();
+  const cachedThumbUrl = item.thumbUrl;
+
+  const [src, setSrc] = useState<string>(() => cachedThumbUrl || "");
+  const [loaded, setLoaded] = useState(false);
+  const [triedFallback, setTriedFallback] = useState(false);
+  const [videoPosterMissing, setVideoPosterMissing] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const loadedSrcRef = useRef<string>("");
 
   useEffect(() => {
     let active = true;
-    setSrc("");
-    setLoaded(false);
+    setTriedFallback(false);
+    setVideoPosterMissing(false);
 
-    if (ANIMATED_EXTENSIONS.includes(ext)) {
-      setSrc(fallbackUrl);
+    if (cachedThumbUrl) {
+      setSrc(prev => {
+        if (prev !== cachedThumbUrl) {
+          setLoaded(false);
+        }
+        return cachedThumbUrl;
+      });
       return;
     }
+
+    setSrc("");
+    setLoaded(false);
 
     const fetchThumb = async () => {
       try {
         const thumbPath = await invoke<string>("ensure_thumbnail", { fileRel });
-        if (active) {
-          setSrc(thumbPath ? convertFileSrc(thumbPath) : fallbackUrl);
+        if (!active) return;
+        if (thumbPath) {
+          setSrc(convertFileSrc(thumbPath));
+        } else if (isVideo) {
+          setVideoPosterMissing(true);
+          setLoaded(true);
+        } else {
+          setTriedFallback(true);
+          setSrc(fallbackUrl);
         }
       } catch {
-        if (active) setSrc(fallbackUrl);
+        if (!active) return;
+        if (isVideo) {
+          setVideoPosterMissing(true);
+          setLoaded(true);
+        } else {
+          setTriedFallback(true);
+          setSrc(fallbackUrl);
+        }
       }
     };
     fetchThumb();
     return () => { active = false; };
-  }, [fileRel, fallbackUrl, ext]);
+  }, [fileRel, fallbackUrl, cachedThumbUrl, isVideo]);
+
+  // If the image already finished loading from cache (e.g. StrictMode remount or cached URL),
+  // mark it loaded immediately so it never stays hidden behind opacity-0.
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (src && img && img.complete && img.naturalWidth > 0) {
+      loadedSrcRef.current = src;
+      setLoaded(true);
+    }
+  }, [src]);
 
   const handleLoad = useCallback(() => {
+    loadedSrcRef.current = src;
     setLoaded(true);
     onLoad?.();
-  }, [onLoad]);
+  }, [onLoad, src]);
+
+  const handleError = useCallback(() => {
+    if (isVideo) {
+      setVideoPosterMissing(true);
+      setLoaded(true);
+      return;
+    }
+    if (!triedFallback && fallbackUrl && src !== fallbackUrl) {
+      setTriedFallback(true);
+      setSrc(fallbackUrl);
+    } else {
+      setLoaded(true);
+    }
+  }, [isVideo, triedFallback, fallbackUrl, src]);
+
+  if (isVideo && videoPosterMissing) {
+    return (
+      <div className={`${className} aspect-video bg-[#161621] flex items-center justify-center text-[#4c4b5a]`}>
+        <Film className="w-8 h-8 opacity-60" />
+      </div>
+    );
+  }
+
+  const isVisible = loaded && loadedSrcRef.current === src;
 
   return (
-    <div className="relative">
-      {/* Skeleton shown until image is fully loaded */}
-      {!loaded && (
-        <div className={`${className} aspect-square animate-pulse bg-gray-700 rounded`} />
+    <div className="relative bg-[#1d1b2d] rounded overflow-hidden">
+      {!isVisible && (
+        <div className={`${className} ${isVideo ? "aspect-video" : "aspect-square"} bg-[#1d1b2d]`} />
       )}
       {src && (
         <img
+          ref={imgRef}
           src={src}
-          className={`${className} ${loaded ? "" : "absolute inset-0 opacity-0"}`}
+          className={isVisible ? className : "absolute inset-0 w-full h-full object-cover opacity-0"}
           loading="lazy"
+          decoding="async"
           alt=""
           onLoad={handleLoad}
+          onError={handleError}
         />
       )}
     </div>

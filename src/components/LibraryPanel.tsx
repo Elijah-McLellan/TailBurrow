@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   X, Upload, Tag, Trash2, BookOpen, Pencil,
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock, Maximize,
@@ -60,7 +60,7 @@ interface LibraryPanelProps {
   loadMoreItems: () => Promise<void>;
   goToPrev: (manual: boolean) => void;
   goToNext: (manual: boolean) => void;
-  handleItemSelect: (index: number) => void;
+  handleItemSelect: (index: number, itemId?: number) => void;
   handleGridClick: (index: number, e: React.MouseEvent) => void;
   handleLibraryDetailResize: (clientX: number) => void;
   selectAll: () => void;
@@ -108,6 +108,47 @@ export function LibraryPanel({
   isVideo,
 }: LibraryPanelProps) {
 
+  const hasSelectionRef = useRef(selectedItemIds.size > 0);
+  hasSelectionRef.current = selectedItemIds.size > 0;
+
+  const handleGridItemSelect = useCallback((i: number, itemId: number) => {
+    if (hasSelectionRef.current) {
+      setSelectedItemIds(new Set());
+    }
+    handleItemSelect(i, itemId);
+  }, [setSelectedItemIds, handleItemSelect]);
+
+  const effectiveCols = libraryDetailOpen ? Math.max(2, gridColumns - 2) : gridColumns;
+  const masonryBreakpoints = useMemo(
+    () => ({ default: effectiveCols, 700: 2, 500: 1 }),
+    [effectiveCols]
+  );
+
+  const shouldMuteDetailVideo = globalMute || autoMuteVideos || viewerOverlay;
+
+  useEffect(() => {
+    const video = detailVideoRef.current;
+    if (!video) return;
+    video.muted = shouldMuteDetailVideo;
+    if (viewerOverlay) {
+      if (!video.paused) video.pause();
+    } else if (!shouldMuteDetailVideo && video.volume === 0) {
+      video.volume = 1.0;
+    }
+  }, [shouldMuteDetailVideo, viewerOverlay, currentItem?.url, detailVideoRef]);
+
+  // Explicitly tear down the GStreamer pipeline in WebKitGTK when switching videos or closing the detail pane
+  useEffect(() => {
+    const video = detailVideoRef.current;
+    return () => {
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+    };
+  }, [currentItem?.url, libraryDetailOpen, isVideo, detailVideoRef]);
+
   return (
     <div className="flex-1 flex overflow-hidden bg-[#0f0f17]">
       {/* Grid */}
@@ -115,18 +156,18 @@ export function LibraryPanel({
         <div className="p-4">
           {(initialLoading || isSearching) ? (
             <Masonry
-              breakpointCols={{ default: libraryDetailOpen ? Math.max(2, gridColumns - 2) : gridColumns, 700: 2, 500: 1 }}
+              breakpointCols={masonryBreakpoints}
               className="flex w-auto gap-3"
               columnClassName="flex flex-col gap-3"
             >
-              {Array.from({ length: (libraryDetailOpen ? Math.max(2, gridColumns - 2) : gridColumns) * 3 }).map((_, i) => (
+              {Array.from({ length: effectiveCols * 3 }).map((_, i) => (
                 <SkeletonGridItem key={`init-skeleton-${i}`} index={i} dark />
               ))}
             </Masonry>
           ) : itemCount > 0 ? (
             <>
               <Masonry
-                breakpointCols={{ default: libraryDetailOpen ? Math.max(2, gridColumns - 2) : gridColumns, 700: 2, 500: 1 }}
+                breakpointCols={masonryBreakpoints}
                 className="flex w-auto gap-3"
                 columnClassName="flex flex-col gap-3"
               >
@@ -135,19 +176,14 @@ export function LibraryPanel({
                     key={item.item_id}
                     item={item}
                     index={index}
-                    onSelect={(i) => {
-                      if (selectedItemIds.size > 0) {
-                        setSelectedItemIds(new Set());
-                      }
-                      handleItemSelect(i);
-                    }}
+                    onSelect={handleGridItemSelect}
                     isSelected={libraryDetailOpen && index === currentIndex}
                     isMultiSelected={selectedItemIds.has(item.item_id)}
                     onMultiClick={handleGridClick}
                     onImageContextMenu={onImageContextMenu}
                   />
                 ))}
-                {isLoadingMore && Array.from({ length: (libraryDetailOpen ? Math.max(2, gridColumns - 2) : gridColumns) * 2 }).map((_, i) => (
+                {isLoadingMore && Array.from({ length: effectiveCols * 2 }).map((_, i) => (
                   <SkeletonGridItem key={`skeleton-${i}`} index={i} dark />
                 ))}
               </Masonry>
@@ -193,16 +229,16 @@ export function LibraryPanel({
               {/* Media */}
               <div className="relative bg-[#0a0a12] flex items-center justify-center overflow-hidden" style={{ height: 'calc(100vh - 120px)', minHeight: '300px' }}>
                 {currentItem && !isVideo && (
-                  <div className="absolute inset-0 scale-110 blur-3xl opacity-20" style={{ backgroundImage: `url(${currentItem.url})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
+                  <div className="absolute inset-0 scale-110 blur-2xl opacity-20" style={{ backgroundImage: `url(${currentItem.thumbUrl || currentItem.url})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
                 )}
                 <button onClick={() => setLibraryDetailOpen(false)} className="absolute top-2 right-2 z-20 p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-colors"><X className="w-4 h-4" /></button>
                 {imageLoading && (
                   <div className="absolute inset-0 flex items-center justify-center z-10"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" /></div>
                 )}
                 {isVideo ? (
-                  <video ref={detailVideoRef} key={currentItem.url} src={currentItem.url} controls autoPlay playsInline loop={!waitForVideoEnd || !isSlideshow} muted={globalMute || autoMuteVideos || viewerOverlay}
+                  <video ref={detailVideoRef} key={currentItem.url} src={currentItem.url} controls autoPlay playsInline loop={!waitForVideoEnd || !isSlideshow} muted={shouldMuteDetailVideo}
                     className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${fadeIn ? "opacity-100" : "opacity-0"} ${viewerOverlay ? 'opacity-0 pointer-events-none' : ''}`}
-                    onCanPlay={(e) => { if (viewerOverlay) return; if (!globalMute && !autoMuteVideos) (e.target as HTMLVideoElement).volume = 1.0; if (savedVideoTimeRef.current > 0) { (e.target as HTMLVideoElement).currentTime = savedVideoTimeRef.current; savedVideoTimeRef.current = 0; (e.target as HTMLVideoElement).play().catch(() => {}); } }}
+                    onCanPlay={(e) => { if (viewerOverlay) return; const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteDetailVideo; if (!shouldMuteDetailVideo) vid.volume = 1.0; if (savedVideoTimeRef.current > 0) { vid.currentTime = savedVideoTimeRef.current; savedVideoTimeRef.current = 0; vid.play().catch(() => {}); } }}
                     onLoadedData={() => setImageLoading(false)} onError={() => setImageLoading(false)}
                     onEnded={() => { if (!viewerOverlay && waitForVideoEnd && isSlideshow) goToNext(false); }}
                   />
@@ -231,7 +267,7 @@ export function LibraryPanel({
                 </div>
                 <button onClick={() => setAutoMuteVideos(v => !v)} className={`p-1.5 rounded transition-colors ${autoMuteVideos ? 'bg-[#967abc] hover:bg-[#967abc]/80' : 'bg-[#1d1b2d] hover:bg-[#4c4b5a]'}`}>{autoMuteVideos ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}</button>
                 <button onClick={() => setWaitForVideoEnd(v => !v)} className={`p-1.5 rounded transition-colors ${waitForVideoEnd ? 'bg-[#967abc] hover:bg-[#967abc]/80' : 'bg-[#1d1b2d] hover:bg-[#4c4b5a]'}`}><Clock className="w-4 h-4" /></button>
-                <button onClick={async () => { try { if (!document.fullscreenElement) { if (isVideo && detailVideoRef.current) savedVideoTimeRef.current = detailVideoRef.current.currentTime; await document.documentElement.requestFullscreen(); setViewerOverlay(true); } else { if (isVideo && fullscreenVideoRef.current) savedVideoTimeRef.current = fullscreenVideoRef.current.currentTime; await document.exitFullscreen(); setViewerOverlay(false); } } catch (err) { console.warn("Fullscreen failed:", err); } }} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded transition-colors"><Maximize className="w-4 h-4" /></button>
+                <button onClick={async () => { try { if (!document.fullscreenElement) { if (isVideo && detailVideoRef.current) { savedVideoTimeRef.current = detailVideoRef.current.currentTime; detailVideoRef.current.pause(); } await document.documentElement.requestFullscreen(); setViewerOverlay(true); } else { if (isVideo && fullscreenVideoRef.current) savedVideoTimeRef.current = fullscreenVideoRef.current.currentTime; await document.exitFullscreen(); setViewerOverlay(false); } } catch (err) { console.warn("Fullscreen failed:", err); } }} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded transition-colors"><Maximize className="w-4 h-4" /></button>
                 <button onClick={deleteCurrentItem} className="p-1.5 bg-[#1d1b2d] hover:bg-red-600 rounded text-[#9e98aa] hover:text-white transition-colors"><Trash2 className="w-4 h-4" /></button>
                 <button onClick={openEditModal} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded text-[#9e98aa] hover:text-white transition-colors"><Pencil className="w-4 h-4" /></button>
                 <button onClick={() => goToNext(true)} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded transition-colors"><ChevronRight className="w-4 h-4" /></button>

@@ -1,10 +1,10 @@
-import React from "react";
+import React, { useEffect } from "react";
 import {
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock, Maximize
 } from "lucide-react";
 
 interface ViewerOverlayProps {
-  currentItem: { url: string; ext?: string } | null;
+  currentItem: { url: string; thumbUrl?: string; ext?: string } | null;
   viewerOverlay: boolean;
   fadeIn: boolean;
   setImageLoading: (v: boolean) => void;
@@ -44,6 +44,28 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
     fullscreenVideoRef, savedVideoTimeRef,
   } = props;
 
+  const shouldMute = globalMute || autoMuteVideos;
+
+  useEffect(() => {
+    const video = fullscreenVideoRef.current;
+    if (!video) return;
+    video.muted = shouldMute;
+    if (!shouldMute && video.volume === 0) {
+      video.volume = 1.0;
+    }
+  }, [shouldMute, viewerOverlay, currentItem?.url, fullscreenVideoRef]);
+
+  useEffect(() => {
+    const video = fullscreenVideoRef.current;
+    return () => {
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+    };
+  }, [currentItem?.url, viewerOverlay, isVideo, fullscreenVideoRef]);
+
   if (!viewerOverlay || !currentItem) return null;
 
   return (
@@ -61,8 +83,8 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
         <div className="w-full h-full flex items-center justify-center relative">
           {!isVideo && currentItem && (
             <div
-              className="absolute inset-0 scale-110 blur-3xl opacity-15"
-              style={{ backgroundImage: `url(${currentItem.url})`, backgroundSize: 'cover', backgroundPosition: 'center' }}
+              className="absolute inset-0 scale-110 blur-2xl opacity-15"
+              style={{ backgroundImage: `url(${currentItem.thumbUrl || currentItem.url})`, backgroundSize: 'cover', backgroundPosition: 'center' }}
             />
           )}
           {isVideo ? (
@@ -73,13 +95,15 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
               controls
               autoPlay
               loop={!waitForVideoEnd || !isSlideshow}
-              muted={globalMute || autoMuteVideos}
+              muted={shouldMute}
               className={`w-full h-full object-contain transition-opacity duration-300 ${fadeIn ? "opacity-100" : "opacity-0"}`}
               style={{ pointerEvents: 'none' }}
               onCanPlay={(e) => {
-                if (!globalMute && !autoMuteVideos) (e.target as HTMLVideoElement).volume = 1.0;
+                const vid = e.target as HTMLVideoElement;
+                vid.muted = shouldMute;
+                if (!shouldMute) vid.volume = 1.0;
                 if (savedVideoTimeRef.current > 0) {
-                  (e.target as HTMLVideoElement).currentTime = savedVideoTimeRef.current;
+                  vid.currentTime = savedVideoTimeRef.current;
                   savedVideoTimeRef.current = 0;
                 }
               }}

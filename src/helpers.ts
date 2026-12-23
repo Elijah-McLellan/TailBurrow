@@ -1,6 +1,6 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { ItemDto, LibraryItem } from "./types";
-import { ARTIST_DENY_LIST } from "./constants";
+import { ARTIST_DENY_LIST, VIDEO_EXTENSIONS } from "./constants";
 
 export function mapItemDto(r: ItemDto): LibraryItem {
   const tagsGeneral = r.tags_general || [];
@@ -11,12 +11,17 @@ export function mapItemDto(r: ItemDto): LibraryItem {
   const tagsMeta = r.tags_meta || [];
   const tagsLore = r.tags_lore || [];
 
+  const isVideo = VIDEO_EXTENSIONS.includes((r.ext || "").toLowerCase());
+  const url = isVideo && r.media_url ? r.media_url : convertFileSrc(r.file_abs);
+  const thumbUrl = r.thumb_abs ? convertFileSrc(r.thumb_abs) : undefined;
+
   return {
     item_id: r.item_id,
     source: r.source,
     source_id: r.source_id,
     remote_url: r.remote_url,
-    url: convertFileSrc(r.file_abs),
+    url,
+    thumbUrl,
     file_rel: r.file_rel,
     ext: r.ext,
     tags: [

@@ -31,6 +31,17 @@
 *::-webkit-scrollbar-corner {
   background: rgb(17, 24, 39);
 }
+:root {
+  color-scheme: dark;
+}
+
+select,
+select option,
+select optgroup {
+  background-color: #1c1b26;
+  color: #f3f4f6;
+}
+
 html, body {
   background-color: rgb(17, 24, 39); /* Matches bg-gray-900 */
   height: 100%;

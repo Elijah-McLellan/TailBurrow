@@ -5,6 +5,7 @@ mod db;
 mod chrome;
 mod e621;
 mod library;
+mod media_server;
 
 pub mod fa; 
 pub mod twitter;
@@ -14,17 +15,92 @@ use tauri::Manager;
 use tauri_plugin_fs::FsExt;
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_os = "linux")]
+fn is_wayland_session() -> bool {
+  if let Ok(gdk_backend) = std::env::var("GDK_BACKEND") {
+    let first = gdk_backend.split(',').next().unwrap_or("").trim();
+    if first.eq_ignore_ascii_case("x11") {
+      return false;
+    }
+  }
+  std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    || std::env::var("XDG_SESSION_TYPE")
+      .map(|v| v.eq_ignore_ascii_case("wayland"))
+      .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_media_env() {
+  // On hybrid iGPU + NVIDIA laptops where the desktop runs on the iGPU,
+  // GStreamer's nvcodec decoders (nvh264dec, nvvp8dec, nvvp9dec) wake the
+  // discrete NVIDIA GPU into P0 (~20W) and allocate persistent CUDA VRAM
+  // inside WebKitWebProcess, ramping up laptop fans even on short previews.
+  // Unless the user explicitly configured GStreamer ranks or PRIME offload,
+  // disable nvcodec decoders so playback stays on iGPU VA-API or CPU decode.
+  if std::env::var_os("GST_PLUGIN_FEATURE_RANK").is_some()
+    || std::env::var_os("__NV_PRIME_RENDER_OFFLOAD").is_some()
+  {
+    return;
+  }
+
+  let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+    return;
+  };
+  let mut has_nvidia = false;
+  let mut has_igpu = false;
+  for entry in entries.flatten() {
+    let name = entry.file_name();
+    let Some(name_str) = name.to_str() else { continue };
+    if !name_str.starts_with("card") || name_str.contains('-') {
+      continue;
+    }
+    let uevent_path = entry.path().join("device").join("uevent");
+    if let Ok(content) = std::fs::read_to_string(uevent_path) {
+      for line in content.lines() {
+        if let Some(driver) = line.strip_prefix("DRIVER=") {
+          match driver {
+            "nvidia" => has_nvidia = true,
+            "i915" | "xe" | "amdgpu" => has_igpu = true,
+            _ => {}
+          }
+        }
+      }
+    }
+  }
+
+  if has_nvidia && has_igpu {
+    std::env::set_var(
+      "GST_PLUGIN_FEATURE_RANK",
+      "nvh264dec:NONE,nvh265dec:NONE,nvvp8dec:NONE,nvvp9dec:NONE,nvav1dec:NONE,nvmpeg2videodec:NONE,nvmpeg4videodec:NONE,nvmpegvideodec:NONE,nvjpegdec:NONE",
+    );
+  }
+}
+
 pub fn run() {
+  #[cfg(target_os = "linux")]
+  configure_linux_media_env();
+
+  let media_server = crate::media_server::MediaServer::start()
+    .expect("failed to start local media server");
+
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_fs::init())
+    .manage(media_server)
     .manage(Arc::new(Mutex::new(commands::SyncState::default())))
     .manage(Arc::new(commands::MaintenanceState::default()))
     .manage(crate::twitter::TwitterState::new())
     .manage(crate::fa::FAState::new())
     .manage(crate::db::DbPool::new())
     .setup(|app| {
+      #[cfg(target_os = "linux")]
+      if is_wayland_session() {
+        if let Some(window) = app.get_webview_window("main") {
+          let _ = window.set_decorations(false);
+        }
+      }
+
       // Load DB if library root is already set
       if let Ok(cfg) = crate::config::load_config(&app.handle()) {
           if let Some(root) = cfg.library_root {
@@ -44,7 +120,8 @@ pub fn run() {
 
                   // Allow filesystem access for existing library
                   let _ = app.fs_scope().allow_directory(&root_path, true);
-                  let _ = app.asset_protocol_scope().allow_directory(&root_path, true);
+                  let _ = crate::library::allow_asset_dirs(&app.handle(), &root_path);
+                  app.state::<crate::media_server::MediaServer>().set_root(Some(root_path));
               }
           }
       }
@@ -140,6 +217,7 @@ pub fn run() {
       commands::twitter_cancel_sync,
       commands::save_app_settings,
       commands::copy_library_image,
+      commands::get_media_url,
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

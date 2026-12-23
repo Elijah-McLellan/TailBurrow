@@ -19,17 +19,32 @@ export const ComicPage = ({ post, comicScale }: {
     setLoading(true);
     setError(false);
 
+    const resolveSrc = async (filePath: string) => {
+      if (isVideo) {
+        try {
+          const mediaUrl = await invoke<string | null>("get_media_url", { path: filePath });
+          if (mediaUrl) return mediaUrl;
+        } catch { /* fall back to convertFileSrc */ }
+      }
+      return convertFileSrc(filePath);
+    };
+
     if (isLocal) {
-      setSrc(convertFileSrc(post.file_abs));
-      setLoading(false);
-      return;
+      resolveSrc(post.file_abs).then(resolved => {
+        if (!cancelled) {
+          setSrc(resolved);
+          setLoading(false);
+        }
+      });
+      return () => { cancelled = true; };
     }
 
     // Remote content — proxy through Rust backend to avoid CDN 403
     invoke<string>("proxy_remote_media", { url: post.file_abs })
-      .then(localPath => {
+      .then(localPath => resolveSrc(localPath))
+      .then(resolved => {
         if (!cancelled) {
-          setSrc(convertFileSrc(localPath));
+          setSrc(resolved);
           setLoading(false);
         }
       })
@@ -81,7 +96,7 @@ export const ComicPage = ({ post, comicScale }: {
           src={src}
           controls
           playsInline
-          preload="auto"
+          preload="metadata"
           className="w-full h-auto max-w-full"
           style={{ backgroundColor: '#0a0a12'}}
         />

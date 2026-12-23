@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.3.3";
+export const APP_VERSION = "0.4.0";
 export const TOAST_DURATION_MS = 4000;
 
 // Video extensions
@@ -8,7 +8,7 @@ export const ANIMATED_EXTENSIONS = ['mp4', 'webm', 'gif'];
 export const HUD_TIMEOUT_MS = 2000;
 export const FADE_DURATION_MS = 300;
 export const TOOLTIP_GRACE_MS = 200;
-export const INFINITE_SCROLL_MARGIN = "2000px 0px";
+export const INFINITE_SCROLL_MARGIN = "800px 0px";
 export const FEED_PAGE_LIMIT = 200;
 
 export const ARTIST_DENY_LIST = ['conditional_dnp', 'sound_warning', 'unknown_artist', 'epilepsy_warning'];

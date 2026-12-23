@@ -115,8 +115,38 @@ export function FeedsPanel({
 
   // Proxy feed detail image through Rust backend to avoid CDN 403
   const [feedDetailSrc, setFeedDetailSrc] = useState("");
+  const isSelectedFeedVideo = !!selectedFeedPost && (selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4');
+  const shouldMuteFeedVideo = globalMute || autoMuteVideos || feedViewerOverlay;
+
+  useEffect(() => {
+    const video = feedDetailVideoRef.current;
+    if (!video) return;
+    video.muted = shouldMuteFeedVideo;
+    if (feedViewerOverlay) {
+      if (!video.paused) video.pause();
+    } else if (!shouldMuteFeedVideo && video.volume === 0) {
+      video.volume = 1.0;
+    }
+  }, [shouldMuteFeedVideo, feedViewerOverlay, selectedFeedPost?.id, feedDetailVideoRef]);
+
+  useEffect(() => {
+    const video = feedDetailVideoRef.current;
+    return () => {
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+    };
+  }, [selectedFeedPost?.id, feedDetailOpen, isSelectedFeedVideo, feedDetailVideoRef]);
+
   useEffect(() => {
     if (!selectedFeedPost) { setFeedDetailSrc(""); setFeedImageLoading(false); return; }
+    if (selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4') {
+      setFeedDetailSrc("");
+      setFeedImageLoading(true);
+      return;
+    }
     const imgUrl = selectedFeedPost.sample.url || selectedFeedPost.file.url || selectedFeedPost.preview.url;
     setFeedDetailSrc("");
     if (!imgUrl) { setFeedImageLoading(false); return; }
@@ -282,16 +312,16 @@ export function FeedsPanel({
           <div style={{ width: feedDetailWidth, maxWidth: '60vw', minWidth: 300 }} className="flex-shrink-0 flex flex-col h-full bg-[#161621] border-l border-[#1d1b2d]">
             <div className="flex-1 min-h-0 overflow-y-auto">
               <div className="relative bg-[#0a0a12] flex items-center justify-center overflow-hidden" style={{ height: 'calc(100vh - 120px)', minHeight: '300px' }}>
-                {feedDetailSrc && selectedFeedPost.file.ext !== 'webm' && selectedFeedPost.file.ext !== 'mp4' && (
-                  <div className="absolute inset-0 scale-110 blur-3xl opacity-20" style={{ backgroundImage: `url(${feedDetailSrc})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
+                {feedDetailSrc && !isSelectedFeedVideo && (
+                  <div className="absolute inset-0 scale-110 blur-2xl opacity-20" style={{ backgroundImage: `url(${feedDetailSrc})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
                 )}
                 <button onClick={() => { setFeedDetailOpen(false); setSelectedFeedPost(null); }} className="absolute top-2 right-2 z-20 p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-colors"><X className="w-4 h-4" /></button>
                 {feedImageLoading && <div className="absolute inset-0 flex items-center justify-center z-10"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" /></div>}
-                {selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4' ? (
+                {isSelectedFeedVideo ? (
                   <video ref={feedDetailVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls autoPlay playsInline loop={!waitForVideoEnd || !feedSlideshow}
-                    muted={globalMute || autoMuteVideos || feedViewerOverlay}
+                    muted={shouldMuteFeedVideo}
                     className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${feedFadeIn ? "opacity-100" : "opacity-0"} ${feedViewerOverlay ? 'opacity-0 pointer-events-none' : ''}`}
-                    onCanPlay={(e) => { if (feedViewerOverlay) return; if (!globalMute && !autoMuteVideos) (e.target as HTMLVideoElement).volume = 1.0; }}
+                    onCanPlay={(e) => { if (feedViewerOverlay) return; const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteFeedVideo; if (!shouldMuteFeedVideo) vid.volume = 1.0; }}
                     onLoadedMetadata={(e) => { if (savedFeedVideoTimeRef.current > 0) { (e.target as HTMLVideoElement).currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
                     onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
                     onEnded={() => { if (!feedViewerOverlay && waitForVideoEnd && feedSlideshow) goToNextFeedPost(); }}

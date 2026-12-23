@@ -9,6 +9,7 @@ import type {
 } from "../types";
 import { APP_VERSION } from "../constants";
 import { HelpTooltip } from "./HelpTooltip";
+import { DarkSelect } from "./DarkSelect";
 import { formatETA } from "../helpers";
 
 interface SettingsPanelProps {
@@ -186,15 +187,33 @@ export function SettingsPanel({
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="text-xs text-[#9e98aa] mb-1 block">Default sort order</label>
-                      <select value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} className="w-full px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]">
-                        <option value="default">Default</option><option value="random">Random</option><option value="score">Score</option><option value="newest">Newest</option><option value="oldest">Oldest</option>
-                      </select>
+                      <DarkSelect
+                        value={sortOrder}
+                        onChange={(v) => setSortOrder(v)}
+                        className="w-full px-3 py-2 text-sm"
+                        options={[
+                          { value: "default", label: "Default" },
+                          { value: "random", label: "Random" },
+                          { value: "score", label: "Score" },
+                          { value: "newest", label: "Newest" },
+                          { value: "oldest", label: "Oldest" },
+                        ]}
+                      />
                     </div>
                     <div>
                       <label className="text-xs text-[#9e98aa] mb-1 block">Items per batch</label>
-                      <select value={itemsPerPage} onChange={(e) => handlePageSizeChange(Number(e.target.value))} className="w-full px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]">
-                        <option value={50}>50</option><option value={100}>100 (Recommended)</option><option value={200}>200</option><option value={500}>500</option><option value={1000}>1000</option>
-                      </select>
+                      <DarkSelect
+                        value={itemsPerPage}
+                        onChange={(v) => handlePageSizeChange(v)}
+                        className="w-full px-3 py-2 text-sm"
+                        options={[
+                          { value: 50, label: "50" },
+                          { value: 100, label: "100 (Recommended)" },
+                          { value: 200, label: "200" },
+                          { value: 500, label: "500" },
+                          { value: 1000, label: "1000" },
+                        ]}
+                      />
                     </div>
                     <div>
                       <label className="text-xs text-[#9e98aa] mb-1 block flex justify-between"><span>Grid Columns</span><span className="font-mono text-[#967abc]">{gridColumns}</span></label>

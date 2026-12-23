@@ -38,6 +38,8 @@ import { ConfirmModal } from "./components/ConfirmModal";
 import type { ConfirmOpts } from "./components/ConfirmModal";
 import { ImageContextMenu } from "./components/ImageContextMenu";
 import type { ImageMenuState } from "./components/ImageContextMenu";
+import { DarkSelect } from "./components/DarkSelect";
+import { Thumbnail } from "./components/Thumbnail";
 
 type SettingsTab = 'general' | 'credentials' | 'security' | 'maintenance';
 
@@ -47,15 +49,20 @@ function FavoritesViewerInner() {
   const lib = useLibraryData();
   const sync = useSyncState(lib.loadData);
 
-  // Persist settings to backend
-  const persistSettings = useCallback(async () => {
-    try {
-      const settings: Record<string, string> = {};
-      const keys = ["grid_columns", "preferred_sort_order", "items_per_page", "blacklist_tags", "feed_detail_width", "library_detail_width", "e621_feeds"];
-      keys.forEach(key => { const val = localStorage.getItem(key); if (val !== null) settings[key] = val; });
-      await invoke("save_app_settings", { json: JSON.stringify(settings) });
-    } catch (e) { console.warn("Failed to persist settings:", e); }
+  // Persist settings to backend (debounced so resize drags / typing don't flood disk writes)
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const persistSettings = useCallback(() => {
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = setTimeout(async () => {
+      try {
+        const settings: Record<string, string> = {};
+        const keys = ["grid_columns", "preferred_sort_order", "items_per_page", "blacklist_tags", "feed_detail_width", "library_detail_width", "e621_feeds"];
+        keys.forEach(key => { const val = localStorage.getItem(key); if (val !== null) settings[key] = val; });
+        await invoke("save_app_settings", { json: JSON.stringify(settings) });
+      } catch (e) { console.warn("Failed to persist settings:", e); }
+    }, 400);
   }, []);
+  useEffect(() => () => { if (persistTimerRef.current) clearTimeout(persistTimerRef.current); }, []);
 
   // ─── Tab state ───
   const [activeTab, setActiveTab] = useState('viewer');
@@ -619,6 +626,27 @@ function FavoritesViewerInner() {
   const feedDetailVideoRef = useRef<HTMLVideoElement | null>(null);
   const feedFullscreenVideoRef = useRef<HTMLVideoElement | null>(null);
 
+  useEffect(() => {
+    const video = feedFullscreenVideoRef.current;
+    if (!video) return;
+    const shouldMute = lock.globalMute || autoMuteVideos;
+    video.muted = shouldMute;
+    if (!shouldMute && video.volume === 0) {
+      video.volume = 1.0;
+    }
+  }, [lock.globalMute, autoMuteVideos, feedViewerOverlay, selectedFeedPost?.id]);
+
+  useEffect(() => {
+    const video = feedFullscreenVideoRef.current;
+    return () => {
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+    };
+  }, [selectedFeedPost?.id, feedViewerOverlay]);
+
   // Auto-load more when near end in single view
   useEffect(() => {
     const threshold = Math.max(0, lib.itemCount - 50);
@@ -627,10 +655,10 @@ function FavoritesViewerInner() {
     }
   }, [lib.currentIndex, lib.itemCount, lib.hasMoreItems, lib.loadMoreItems]);
 
-  // Image preloading
+  // Image preloading (only when viewing an item in detail pane or fullscreen)
   const imageCacheRef = useRef<Record<string, boolean>>({});
   useEffect(() => {
-    if (lib.itemCount === 0) return;
+    if (lib.itemCount === 0 || (!lib.libraryDetailOpen && !viewerOverlay)) return;
     const preloadIndexes = [lib.currentIndex, (lib.currentIndex + 1) % lib.itemCount, (lib.currentIndex + 2) % lib.itemCount, (lib.currentIndex - 1 + lib.itemCount) % lib.itemCount];
     const images: HTMLImageElement[] = [];
     preloadIndexes.forEach(idx => {
@@ -639,7 +667,7 @@ function FavoritesViewerInner() {
       const img = new Image(); img.src = item.url; img.onload = () => { imageCacheRef.current[item.url] = true; }; images.push(img);
     });
     return () => { images.forEach(img => { img.onload = null; img.onerror = null; img.src = "data:,"; }); };
-  }, [lib.currentIndex, lib.itemCount, lib.items]);
+  }, [lib.currentIndex, lib.itemCount, lib.items, lib.libraryDetailOpen, viewerOverlay]);
 
   // Pool pools on item change
   useEffect(() => {
@@ -726,7 +754,19 @@ function FavoritesViewerInner() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      try { const locked = await invoke<boolean>("has_app_lock"); lock.setHasLock(locked); if (!locked) lock.setIsLocked(false); lock.setLockChecked(true); } catch { lock.setIsLocked(false); lock.setLockChecked(true); }
+      try {
+        const locked = await invoke<boolean>("has_app_lock");
+        lock.setHasLock(locked);
+        if (!locked) {
+          lock.setIsLocked(false);
+          lock.setGlobalMute(false);
+        }
+        lock.setLockChecked(true);
+      } catch {
+        lock.setIsLocked(false);
+        lock.setGlobalMute(false);
+        lock.setLockChecked(true);
+      }
       lib.setInitialLoading(true);
       try {
         const cfg = await invoke<AppConfig>("get_config");
@@ -1056,12 +1096,29 @@ function FavoritesViewerInner() {
                   </div>
                   {activeTab === 'viewer' && (
                     <>
-                      <select value={lib.sortOrder} onChange={(e) => { lib.setSortOrder(e.target.value); (e.target as HTMLElement).blur(); }} className="px-3 py-1.5 text-sm rounded-xl focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]">
-                        <option value="default">Default</option><option value="random">Random</option><option value="score">Score</option><option value="newest">Newest</option><option value="oldest">Oldest</option>
-                      </select>
-                      <select value={lib.filterSource} onChange={(e) => { lib.setFilterSource(e.target.value); (e.target as HTMLElement).blur(); }} className="px-3 py-1.5 text-sm rounded-xl focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]">
-                        <option value="all">All</option><option value="e621">e621</option><option value="furaffinity">FurAffinity</option><option value="local">Local Import</option>
-                      </select>
+                      <DarkSelect
+                        value={lib.sortOrder}
+                        onChange={(v) => lib.setSortOrder(v)}
+                        className="px-3 py-1.5 text-sm"
+                        options={[
+                          { value: "default", label: "Default" },
+                          { value: "random", label: "Random" },
+                          { value: "score", label: "Score" },
+                          { value: "newest", label: "Newest" },
+                          { value: "oldest", label: "Oldest" },
+                        ]}
+                      />
+                      <DarkSelect
+                        value={lib.filterSource}
+                        onChange={(v) => lib.setFilterSource(v)}
+                        className="px-3 py-1.5 text-sm"
+                        options={[
+                          { value: "all", label: "All" },
+                          { value: "e621", label: "e621" },
+                          { value: "furaffinity", label: "FurAffinity" },
+                          { value: "local", label: "Local Import" },
+                        ]}
+                      />
                     </>
                   )}
                 </>
@@ -1096,12 +1153,12 @@ function FavoritesViewerInner() {
             <div className="absolute inset-y-0 right-0 w-1/5 z-10 cursor-pointer" onClick={goToNextFeedPost} />
             <div className="w-full h-full flex items-center justify-center relative">
               {selectedFeedPost.file.ext !== 'webm' && selectedFeedPost.file.ext !== 'mp4' && (
-                <div className="absolute inset-0 scale-110 blur-3xl opacity-15" style={{ backgroundImage: `url(${selectedFeedPost.sample.url || selectedFeedPost.file.url || ''})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
+                <div className="absolute inset-0 scale-110 blur-2xl opacity-15" style={{ backgroundImage: `url(${selectedFeedPost.preview.url || selectedFeedPost.sample.url || selectedFeedPost.file.url || ''})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
               )}
               {selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4' ? (
                 <video ref={feedFullscreenVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls autoPlay playsInline loop={!waitForVideoEnd || !feedSlideshow} muted={lock.globalMute || autoMuteVideos}
                   className={`w-full h-full object-contain transition-opacity duration-300 ${feedFadeIn ? "opacity-100" : "opacity-0"}`} style={{ pointerEvents: 'none' }}
-                  onLoadedMetadata={(e) => { if (!lock.globalMute && !autoMuteVideos) (e.target as HTMLVideoElement).volume = 1.0; if (savedFeedVideoTimeRef.current > 0) { (e.target as HTMLVideoElement).currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
+                  onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; const shouldMute = lock.globalMute || autoMuteVideos; vid.muted = shouldMute; if (!shouldMute) vid.volume = 1.0; if (savedFeedVideoTimeRef.current > 0) { vid.currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
                   onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
                   onEnded={() => { if (waitForVideoEnd && feedSlideshow) goToNextFeedPost(); }} />
               ) : (
@@ -1143,7 +1200,7 @@ function FavoritesViewerInner() {
 
       {/* Fullscreen Overlay */}
       <ViewerOverlay
-        currentItem={lib.currentItem as { url: string; ext?: string } | null}
+        currentItem={lib.currentItem as { url: string; thumbUrl?: string; ext?: string } | null}
         viewerOverlay={viewerOverlay}
         fadeIn={fadeIn}
         setImageLoading={setImageLoading}
@@ -1499,7 +1556,14 @@ function FavoritesViewerInner() {
                     const isVid = ["mp4", "webm"].includes((item.ext || "").toLowerCase());
                     return (
                       <div key={item.item_id} className="relative group rounded-lg overflow-hidden border bg-[#1c1b26] border-[#1d1b2d]">
-                        {isVid ? <video src={item.url} className="w-full h-auto object-cover opacity-60" /> : <img src={item.url} className="w-full h-auto object-cover opacity-60" loading="lazy" alt="" />}
+                        <div className="relative opacity-60">
+                          <Thumbnail item={item} className="w-full h-auto object-cover" />
+                          {isVid && (
+                            <div className="absolute top-2 right-2 bg-black/50 p-1 rounded-full pointer-events-none">
+                              <Play className="w-3 h-3 text-white" />
+                            </div>
+                          )}
+                        </div>
                         <div className="absolute inset-0 flex items-center justify-center gap-2 opacity-0 group-hover:opacity-100 bg-black/50 transition-opacity">
                           <button onClick={() => handleRestore(item.item_id)} className="p-2 bg-green-600 hover:bg-green-700 rounded-full text-white" title="Restore"><Pencil className="w-5 h-5 hidden" /><UndoIcon /></button>
                         </div>

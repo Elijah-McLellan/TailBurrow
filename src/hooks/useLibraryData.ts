@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { AppConfig, ItemDto, LibraryItem, PoolInfo } from "../types";
 import { mapItemDto } from "../helpers";
 import { useToast } from "./useToast";
@@ -74,7 +75,7 @@ export interface UseLibraryDataReturn {
   toggleTagAndSearch: (tag: string) => void;
   handlePageSizeChange: (newSize: number) => Promise<void>;
   handleLibraryDetailResize: (clientX: number) => void;
-  handleItemSelect: (index: number) => void;
+  handleItemSelect: (index: number, itemId?: number) => void;
   handleGridClick: (index: number, e: React.MouseEvent) => void;
   selectAll: () => void;
   deselectAll: () => void;
@@ -192,7 +193,13 @@ export function useLibraryData(): UseLibraryDataReturn {
       const mapped = rows.map(mapItemDto);
 
       setItems(prev => {
-        const next = append ? [...prev, ...mapped] : mapped;
+        let next: LibraryItem[];
+        if (append) {
+          const seen = new Set(prev.map(i => i.item_id));
+          next = [...prev, ...mapped.filter(i => !seen.has(i.item_id))];
+        } else {
+          next = mapped;
+        }
         itemsRef.current = next;
         return next;
       });
@@ -243,7 +250,6 @@ export function useLibraryData(): UseLibraryDataReturn {
   }, []);
 
   const changeLibraryRoot = useCallback(async () => {
-    const { open: openDialog } = await import("@tauri-apps/plugin-dialog");
     const dir = await openDialog({ directory: true, multiple: false });
     if (!dir || Array.isArray(dir)) return;
     await invoke("set_library_root", { libraryRoot: dir });
@@ -305,9 +311,17 @@ export function useLibraryData(): UseLibraryDataReturn {
     localStorage.setItem('library_detail_width', String(Math.round(newWidth)));
   }, []);
 
-  // Item selection
-  const handleItemSelect = useCallback((index: number) => {
-    setCurrentIndex(index);
+  // Item selection (verify itemId when provided so index drift can never open the wrong item)
+  const handleItemSelect = useCallback((index: number, itemId?: number) => {
+    let resolvedIndex = index;
+    if (itemId !== undefined) {
+      const current = itemsRef.current;
+      if (current[index]?.item_id !== itemId) {
+        const found = current.findIndex(it => it.item_id === itemId);
+        if (found !== -1) resolvedIndex = found;
+      }
+    }
+    setCurrentIndex(resolvedIndex);
     setLibraryDetailOpen(true);
   }, []);
 
