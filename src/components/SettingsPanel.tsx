@@ -395,8 +395,8 @@ export function SettingsPanel({
                   <div className="space-y-2">
                     <div className="flex gap-2 items-center">
                       <input type="text" placeholder="Limit (optional)" value={syncMaxNew} onChange={(e) => setSyncMaxNew(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
-                      <button onClick={startSync} disabled={!!syncStatus?.running || !e621CredInfo.has_api_key} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{syncStatus?.running ? "Syncing..." : "Start"}</button>
-                      {syncStatus?.running && <button onClick={cancelSync} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Stop</button>}
+                      <button onClick={startSync} disabled={!!syncStatus?.running || !e621CredInfo.has_api_key} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{syncStatus?.running ? (syncStatus.cancelled ? "Stopping..." : "Syncing...") : "Start"}</button>
+                      {syncStatus?.running && <button onClick={cancelSync} disabled={!!syncStatus.cancelled} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed">{syncStatus.cancelled ? "Stopping..." : "Stop"}</button>}
                     </div>
                     <label className="flex items-center gap-2 text-xs text-[#9e98aa] cursor-pointer select-none">
                       <button type="button" onClick={() => setSyncFullMode(!syncFullMode)} className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${syncFullMode ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}>

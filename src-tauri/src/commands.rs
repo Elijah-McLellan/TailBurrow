@@ -8,9 +8,34 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_fs::FsExt;
 use std::io::{Read, Write};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use crate::fa::{FAState, FASyncStatus};
+
+const SYNC_CANCELLED_ERR: &str = "__TAILBURROW_SYNC_CANCELLED__";
+
+fn open_reader_for_app(app: &tauri::AppHandle) -> Result<(PathBuf, Connection), String> {
+    let root = get_root(app)?;
+    let db_path = library::db_path(&root);
+    if !db_path.exists() {
+        return Err("Database not loaded".to_string());
+    }
+    let conn = db::open_reader(&db_path)?;
+    Ok((root, conn))
+}
+
+fn sleep_interruptible(duration: std::time::Duration, cancel: &AtomicBool) -> bool {
+    let start = std::time::Instant::now();
+    let step = std::time::Duration::from_millis(50);
+    while start.elapsed() < duration {
+        if cancel.load(Ordering::Relaxed) {
+            return true;
+        }
+        let remaining = duration.saturating_sub(start.elapsed());
+        std::thread::sleep(remaining.min(step));
+    }
+    cancel.load(Ordering::Relaxed)
+}
 
 
 pub fn get_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -495,6 +520,7 @@ pub fn e621_clear_unavailable(app: AppHandle) -> Result<(), String> {
 pub struct SyncState {
   pub status: SyncStatus,
   pub cancel_requested: bool,
+  pub cancel_flag: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -861,21 +887,28 @@ pub fn e621_sync_cancel(state: tauri::State<'_, Arc<Mutex<SyncState>>>) -> Resul
   let mut st = state.lock().map_err(|_| "Sync state lock poisoned")?;
   st.cancel_requested = true;
   st.status.cancelled = true;
+  st.cancel_flag.store(true, Ordering::SeqCst);
   Ok(Status { ok: true, message: "Cancel requested".into() })
 }
 
 /// Synchronous version of post download + DB insert for use in background threads.
-/// This avoids the block_on(async) pattern which can conflict with the Tokio runtime.
+/// Streams the download in chunks so cancellation interrupts large files immediately.
 fn download_and_insert_e621_post(
     app: &AppHandle,
     client: &reqwest::blocking::Client,
     post: &E621PostInput,
+    cancel_flag: Option<&AtomicBool>,
 ) -> Result<(), String> {
+    let is_cancelled = || cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed));
+    if is_cancelled() {
+        return Err(SYNC_CANCELLED_ERR.into());
+    }
+
     let root = get_root(app)?;
     library::ensure_layout(&root)?;
 
-    // ── Dedup check ──
-    let conn = db::open(&library::db_path(&root))?;
+    // ── Dedup check (read-only connection) ──
+    let conn = db::open_reader(&library::db_path(&root))?;
 
     let exists: i64 = conn
         .query_row(
@@ -925,12 +958,12 @@ fn download_and_insert_e621_post(
         n += 1;
     }
 
-    // ── Download ──
+    // ── Download (streamed in 64KB chunks with immediate cancel checks) ──
     let tmp_dir = root.join(".cache").join("tmp");
     fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
     let tmp_path = tmp_dir.join(format!("{filename}.part"));
 
-    let resp = client
+    let mut resp = client
         .get(&post.file_url)
         .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (local archiver)"))
         .send()
@@ -940,10 +973,32 @@ fn download_and_insert_e621_post(
         return Err(format!("Download failed: HTTP {}", resp.status()));
     }
 
-    let bytes = resp.bytes().map_err(|e| e.to_string())?;
-    let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
-    file.write_all(&bytes).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())?;
+    let write_res: Result<(), String> = (|| {
+        let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            if is_cancelled() {
+                return Err(SYNC_CANCELLED_ERR.into());
+            }
+            let read_n = resp.read(&mut buf).map_err(|e| e.to_string())?;
+            if read_n == 0 {
+                break;
+            }
+            file.write_all(&buf[..read_n]).map_err(|e| e.to_string())?;
+        }
+        file.flush().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    if is_cancelled() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SYNC_CANCELLED_ERR.into());
+    }
 
     fs::rename(&tmp_path, &dest_path).map_err(|e| e.to_string())?;
 
@@ -951,7 +1006,9 @@ fn download_and_insert_e621_post(
     let cleanup_path = dest_path.clone();
     let db_result = (|| -> Result<(), String> {
         let file_rel = format!("media/{}", filename.replace('\\', "/"));
-        generate_and_save_thumb(&root, &file_rel);
+        if !is_cancelled() {
+            generate_and_save_thumb(&root, &file_rel);
+        }
 
         let added_at = Utc::now().to_rfc3339();
 
@@ -1009,12 +1066,13 @@ pub fn e621_sync_start(
   max_new_downloads: Option<u32>,
   force_full_sync: Option<bool>,
 ) -> Result<Status, String> {
-  {
+  let cancel_flag = {
     let mut st = state.lock().map_err(|_| "Sync state lock poisoned")?;
     if st.status.running {
       return Err("Sync already running".into());
     }
     st.cancel_requested = false;
+    st.cancel_flag.store(false, Ordering::SeqCst);
     st.status = SyncStatus {
       running: true,
       cancelled: false,
@@ -1022,7 +1080,8 @@ pub fn e621_sync_start(
       started_at: Some(Utc::now().to_rfc3339()),
       ..Default::default()
     };
-  }
+    st.cancel_flag.clone()
+  };
 
   let app2 = app.clone();
   let state2 = state.inner().clone();
@@ -1030,31 +1089,31 @@ pub fn e621_sync_start(
   std::thread::spawn(move || {
     let result: Result<(), String> = (|| {
       let root = get_root(&app2)?;
-      let conn = db::open(&library::db_path(&root))?;
+      let mut conn = db::open(&library::db_path(&root))?;
       db::init_schema(&conn)?;
 
-      // Load creds from DB settings (you already implemented e621 creds in settings)
-      // This expects keys: e621_username, e621_api_key
+      // Load creds from secrets store
       let (username, api_key) = load_e621_creds()?;
 
-      let client = reqwest::blocking::Client::new();
+      let client = reqwest::blocking::Client::builder()
+          .connect_timeout(std::time::Duration::from_secs(10))
+          .timeout(std::time::Duration::from_secs(30))
+          .build()
+          .unwrap_or_else(|_| reqwest::blocking::Client::new());
       let download_client = reqwest::blocking::Client::builder()
-          .timeout(std::time::Duration::from_secs(120))
+          .connect_timeout(std::time::Duration::from_secs(10))
+          .timeout(std::time::Duration::from_secs(60))
           .build()
           .unwrap_or_else(|_| reqwest::blocking::Client::new());
 
       let mut page: u32 = 1;
       let mut consecutive_existing: u32 = 0;
-      const EARLY_STOP_THRESHOLD: u32 = 320; // Stop after a full page of existing items
+      const EARLY_STOP_THRESHOLD: u32 = 320; // Stop after 4 full pages of existing items
       let mut discovered_pool_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
 
       loop {
-        // cancel check
-        {
-          let st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
-          if st.cancel_requested {
-            break;
-          }
+        if cancel_flag.load(Ordering::Relaxed) {
+          break;
         }
 
         // stop if hit max
@@ -1092,20 +1151,47 @@ pub fn e621_sync_start(
           st.status.scanned_pages += 1;
         }
 
-        // e621 API rules: max 2 requests/second
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        if cancel_flag.load(Ordering::Relaxed) || posts.is_empty() {
+          break;
+        }
 
-        if posts.is_empty() {
+        // Batch all pool associations & scan log writes for this page in a single transaction
+        // instead of 160 individual auto-commit transactions per page.
+        {
+          if let Ok(tx) = conn.transaction() {
+            for p in &posts {
+              let post_id = p.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
+              if post_id == 0 {
+                continue;
+              }
+              if let Some(pools_arr) = p.get("pools").and_then(|v| v.as_array()) {
+                for pv in pools_arr {
+                  if let Some(pid) = pv.as_i64() {
+                    discovered_pool_ids.insert(pid);
+                    tx.execute(
+                      "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?,?)",
+                      params![post_id.to_string(), pid],
+                    ).ok();
+                  }
+                }
+              }
+              tx.execute(
+                "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
+                params![post_id.to_string()],
+              ).ok();
+            }
+            let _ = tx.commit();
+          }
+        }
+
+        // e621 API rules: max 2 requests/second (interruptible on cancel)
+        if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
           break;
         }
 
         for p in posts {
-          // cancel check
-          {
-            let st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
-            if st.cancel_requested {
-              break;
-            }
+          if cancel_flag.load(Ordering::Relaxed) {
+            break;
           }
 
           {
@@ -1118,25 +1204,11 @@ pub fn e621_sync_start(
             continue;
           }
 
-          // ── Store pool associations from this post ──
-          let mut post_pools_vec: Vec<i64> = Vec::new();
-          if let Some(pools_arr) = p.get("pools").and_then(|v| v.as_array()) {
-              for pv in pools_arr {
-                  if let Some(pid) = pv.as_i64() {
-                      post_pools_vec.push(pid);
-                      discovered_pool_ids.insert(pid);
-                      conn.execute(
-                          "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?,?)",
-                          params![post_id.to_string(), pid],
-                      ).ok();
-                  }
-              }
-          }
-          // Mark this post as pool-scanned regardless
-          conn.execute(
-              "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
-              params![post_id.to_string()],
-          ).ok();
+          let post_pools_vec: Vec<i64> = p
+            .get("pools")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|pv| pv.as_i64()).collect())
+            .unwrap_or_default();
 
           // already downloaded check by (source,id)
           let exists: i64 = conn.query_row(
@@ -1194,7 +1266,7 @@ pub fn e621_sync_start(
             continue;
           }
 
-          // convert to your existing E621PostInput and reuse add_e621_post
+          // convert to your existing E621PostInput and reuse download_and_insert_e621_post
           let tags_obj = p.get("tags").cloned().unwrap_or(serde_json::Value::Null);
 
           let vec_from = |k: &str| -> Vec<String> {
@@ -1232,10 +1304,13 @@ pub fn e621_sync_start(
             let mut st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
             st.status.new_attempted += 1;
           }
-        match download_and_insert_e621_post(&app2, &download_client, &post_input) {
+          match download_and_insert_e621_post(&app2, &download_client, &post_input, Some(&cancel_flag)) {
             Ok(_) => {
               let mut st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
               st.status.downloaded_ok += 1;
+            }
+            Err(err) if err == SYNC_CANCELLED_ERR => {
+              break;
             }
             Err(err) => {
               upsert_unavailable(&conn, "e621", &post_id.to_string(), "download_failed", file_url.is_some().then(|| vec![]).unwrap_or_default())?;
@@ -1245,11 +1320,13 @@ pub fn e621_sync_start(
             }
           }
 
-          // e621 API rules: max 2 requests/second
-          std::thread::sleep(std::time::Duration::from_millis(500));
+          // e621 API rules: max 2 requests/second (interruptible on cancel)
+          if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
+            break;
+          }
         }
 
-        // Early stop: if an entire page was all existing, we've caught up (unless force_full_sync)
+        // Early stop: if 4 consecutive pages were all existing, we've caught up (unless force_full_sync)
         if !force_full_sync.unwrap_or(false) && consecutive_existing >= EARLY_STOP_THRESHOLD {
           break;
         }
@@ -1258,11 +1335,7 @@ pub fn e621_sync_start(
       }
 
       // Automatically fetch metadata for any newly discovered pools right after syncing posts
-      let cancelled_now = state2
-        .lock()
-        .map(|s| s.cancel_requested)
-        .unwrap_or(false);
-      if !cancelled_now && !discovered_pool_ids.is_empty() {
+      if !cancel_flag.load(Ordering::Relaxed) && !discovered_pool_ids.is_empty() {
         let mut pool_ids: Vec<i64> = discovered_pool_ids.into_iter().collect();
         pool_ids.sort_unstable();
         let _ = tauri::async_runtime::block_on(sync_new_pools_to_cache(&app2, &pool_ids));
@@ -1342,8 +1415,9 @@ pub fn fa_start_sync(app: tauri::AppHandle, limit: Option<u32>) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn get_trash_count(app: tauri::AppHandle) -> Result<u32, String> {
-    with_db(&app, |conn| {
+pub async fn get_trash_count(app: tauri::AppHandle) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_root, conn) = open_reader_for_app(&app)?;
         let count: u32 = conn.query_row(
             "SELECT COUNT(*) FROM items WHERE trashed_at IS NOT NULL",
             [],
@@ -1351,13 +1425,15 @@ pub fn get_trash_count(app: tauri::AppHandle) -> Result<u32, String> {
         ).unwrap_or(0);
         Ok(count)
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn get_trashed_items(app: tauri::AppHandle, safe_mode: Option<bool>) -> Result<Vec<ItemDto>, String> {
-    let root = get_root(&app)?;
+pub async fn get_trashed_items(app: tauri::AppHandle, safe_mode: Option<bool>) -> Result<Vec<ItemDto>, String> {
     let safe_only = safe_mode.unwrap_or(false);
-    with_db(&app, |conn| {
+    tauri::async_runtime::spawn_blocking(move || {
+      let (root, conn) = open_reader_for_app(&app)?;
       let sql = if safe_only {
           r#"
           SELECT
@@ -1422,6 +1498,8 @@ pub fn get_trashed_items(app: tauri::AppHandle, safe_mode: Option<bool>) -> Resu
       }
       Ok(out)
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1907,43 +1985,85 @@ fn compute_library_detailed_stats(
         created_by_year.reverse();
     }
 
-    // Helper for top tags by type
-    let query_top_by_type = |tag_type: &str, limit: usize, deny: &[&str]| -> Result<(Vec<NamedCount>, u64), String> {
+    // Helper for top tags by type — push LIMIT into SQL so 34k+ libraries don't stream every tag into Rust.
+    let query_top_by_type = |tag_type: &str, limit: usize, deny: &[&str]| -> Result<Vec<NamedCount>, String> {
+        let fetch_limit = (limit + deny.len() + 8) as i64;
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT t.name, COUNT(*) AS c FROM item_tags it JOIN tags t ON t.tag_id = it.tag_id JOIN items i ON i.item_id = it.item_id WHERE i.trashed_at IS NULL AND t.type = ?1{} GROUP BY t.tag_id ORDER BY c DESC, t.name ASC",
+                "SELECT t.name, COUNT(*) AS c FROM item_tags it JOIN tags t ON t.tag_id = it.tag_id JOIN items i ON i.item_id = it.item_id WHERE i.trashed_at IS NULL AND t.type = ?1{} GROUP BY t.tag_id ORDER BY c DESC, t.name ASC LIMIT ?2",
                 safe_filter
             ))
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![tag_type], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))
+            .query_map(params![tag_type, fetch_limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))
             .map_err(|e| e.to_string())?;
         let mut list = Vec::new();
-        let mut distinct = 0u64;
         for (name, count) in rows.flatten() {
             if deny.contains(&name.as_str()) {
                 continue;
             }
-            distinct += 1;
-            if list.len() < limit {
-                list.push(NamedCount { name, count });
+            list.push(NamedCount { name, count });
+            if list.len() >= limit {
+                break;
             }
         }
-        Ok((list, distinct))
+        Ok(list)
     };
 
-    let (top_artists, unique_artists) = query_top_by_type("artist", 10, STATS_ARTIST_DENY)?;
-    let (top_species, _) = query_top_by_type("species", 8, &["mammal", "mammal_(disambiguation)"])?;
-    let (top_characters, _) = query_top_by_type("character", 8, &[])?;
-    let (top_general_tags, _) = query_top_by_type("general", 10, STATS_BOILERPLATE_TAGS)?;
+    let unique_artists: u64 = {
+        let deny_sql = STATS_ARTIST_DENY
+            .iter()
+            .map(|s| format!("'{}'", s))
+            .collect::<Vec<_>>()
+            .join(",");
+        conn.query_row(
+            &format!(
+                "SELECT COUNT(DISTINCT t.tag_id) FROM item_tags it JOIN tags t ON t.tag_id = it.tag_id JOIN items i ON i.item_id = it.item_id WHERE i.trashed_at IS NULL AND t.type = 'artist' AND t.name NOT IN ({}){}",
+                deny_sql, safe_filter
+            ),
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0) as u64
+    };
 
-    // Unusual / niche recurring tags & 1-of-1 deep cuts
-    let mut unusual_tags = Vec::new();
-    let mut one_off_tags = Vec::new();
-    {
+    let top_artists = query_top_by_type("artist", 10, STATS_ARTIST_DENY)?;
+    let top_species = query_top_by_type("species", 8, &["mammal", "mammal_(disambiguation)"])?;
+    let top_characters = query_top_by_type("character", 8, &[])?;
+    let top_general_tags = query_top_by_type("general", 10, STATS_BOILERPLATE_TAGS)?;
+
+    // Unusual / niche recurring tags & 1-of-1 deep cuts — filter with HAVING + LIMIT in SQL
+    // so large libraries never stream tens of thousands of rows into Rust.
+    let max_niche = ((total_items as f64) * 0.06).ceil().max(3.0).min(12.0) as i64;
+    let unusual_tags: Vec<UnusualTagStat> = {
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT t.name, t.type, COUNT(*) AS c FROM item_tags it JOIN tags t ON t.tag_id = it.tag_id JOIN items i ON i.item_id = it.item_id WHERE i.trashed_at IS NULL AND t.type IN ('general', 'lore', 'copyright', 'species'){} GROUP BY t.tag_id ORDER BY c ASC, length(t.name) DESC, t.name ASC",
+                "SELECT t.name, t.type, COUNT(*) AS c FROM item_tags it JOIN tags t ON t.tag_id = it.tag_id JOIN items i ON i.item_id = it.item_id WHERE i.trashed_at IS NULL AND length(t.name) >= 4 AND t.type IN ('general', 'lore', 'copyright', 'species'){} GROUP BY t.tag_id HAVING c BETWEEN 2 AND ?1 ORDER BY c DESC, CASE t.type WHEN 'lore' THEN 3 WHEN 'copyright' THEN 2 WHEN 'species' THEN 2 ELSE 1 END DESC, length(t.name) DESC, t.name ASC LIMIT 80",
+                safe_filter
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![max_niche], |r| {
+                Ok(UnusualTagStat {
+                    name: r.get(0)?,
+                    tag_type: r.get(1)?,
+                    count: r.get::<_, i64>(2)? as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.flatten()
+            .filter(|tag| {
+                !STATS_BOILERPLATE_TAGS.contains(&tag.name.as_str())
+                    && !tag.name.chars().all(|c| c.is_ascii_digit())
+            })
+            .take(14)
+            .collect()
+    };
+
+    let one_off_tags: Vec<UnusualTagStat> = {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT t.name, t.type, COUNT(*) AS c FROM item_tags it JOIN tags t ON t.tag_id = it.tag_id JOIN items i ON i.item_id = it.item_id WHERE i.trashed_at IS NULL AND length(t.name) >= 4 AND t.type IN ('general', 'lore', 'copyright', 'species'){} GROUP BY t.tag_id HAVING c = 1 ORDER BY length(t.name) DESC, t.name ASC LIMIT 40",
                 safe_filter
             ))
             .map_err(|e| e.to_string())?;
@@ -1956,40 +2076,14 @@ fn compute_library_detailed_stats(
                 })
             })
             .map_err(|e| e.to_string())?;
-
-        // Niche recurring ceiling: 2..=max(3, 6% of library), excluding boilerplate & bare year tags
-        let max_niche = ((total_items as f64) * 0.06).ceil().max(3.0).min(12.0) as u64;
-        let mut recurring_candidates = Vec::new();
-        for tag in rows.flatten() {
-            if STATS_BOILERPLATE_TAGS.contains(&tag.name.as_str())
-                || tag.name.len() < 4
-                || tag.name.chars().all(|c| c.is_ascii_digit())
-            {
-                continue;
-            }
-            if tag.count == 1 {
-                if one_off_tags.len() < 12 {
-                    one_off_tags.push(tag);
-                }
-            } else if tag.count <= max_niche {
-                recurring_candidates.push(tag);
-            }
-        }
-        // Prefer richer/specific recurring tags (higher count within the niche window, then lore/copyright, then descriptive length)
-        recurring_candidates.sort_by(|a, b| {
-            let type_weight = |t: &str| match t {
-                "lore" => 3,
-                "copyright" => 2,
-                "species" => 2,
-                _ => 1,
-            };
-            b.count
-                .cmp(&a.count)
-                .then_with(|| type_weight(&b.tag_type).cmp(&type_weight(&a.tag_type)))
-                .then_with(|| b.name.len().cmp(&a.name.len()))
-        });
-        unusual_tags = recurring_candidates.into_iter().take(14).collect();
-    }
+        rows.flatten()
+            .filter(|tag| {
+                !STATS_BOILERPLATE_TAGS.contains(&tag.name.as_str())
+                    && !tag.name.chars().all(|c| c.is_ascii_digit())
+            })
+            .take(12)
+            .collect()
+    };
 
     // Highlights
     let pick_artist_for_item = |item_id: i64| -> String {
@@ -2117,17 +2211,27 @@ pub async fn get_library_detailed_stats(
 ) -> Result<LibraryDetailedStats, String> {
     let safe_only = safe_mode.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        let root = get_root(&app)?;
-        with_db(&app, |conn| compute_library_detailed_stats(conn, Some(&root), safe_only))
+        // Use a dedicated read-only SQLite connection so Stats never locks the shared DbPool
+        // and never blocks UI queries or background sync writers.
+        let (root, conn) = open_reader_for_app(&app)?;
+        let mut stats = compute_library_detailed_stats(&conn, None, safe_only)?;
+        drop(conn);
+
+        // Walk disk usage AFTER closing the SQLite connection.
+        stats.media_bytes = dir_size_bytes(&root.join("media"));
+        stats.thumb_cache_bytes = dir_size_bytes(&root.join(".cache").join("thumbs"));
+        stats.remote_cache_bytes = dir_size_bytes(&root.join(".cache").join("remote_media"));
+        Ok(stats)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn get_library_stats(app: tauri::AppHandle, safe_mode: Option<bool>) -> Result<u32, String> {
+pub async fn get_library_stats(app: tauri::AppHandle, safe_mode: Option<bool>) -> Result<u32, String> {
     let safe_only = safe_mode.unwrap_or(false);
-    with_db(&app, |conn| {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_root, conn) = open_reader_for_app(&app)?;
         let sql = if safe_only {
             "SELECT COUNT(*) FROM items WHERE trashed_at IS NULL AND rating = 's'"
         } else {
@@ -2136,6 +2240,8 @@ pub fn get_library_stats(app: tauri::AppHandle, safe_mode: Option<bool>) -> Resu
         let count: u32 = conn.query_row(sql, [], |row| row.get(0)).map_err(|e| e.to_string())?;
         Ok(count)
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2296,7 +2402,7 @@ fn build_list_items_where_clauses(
 }
 
 #[tauri::command]
-pub fn list_items(
+pub async fn list_items(
     app: tauri::AppHandle,
     limit: Option<u32>,
     offset: Option<u32>,
@@ -2314,10 +2420,8 @@ pub fn list_items(
     let sort_order = order.unwrap_or("newest".to_string());
     let safe_only = safe_mode.unwrap_or(false);
 
-    let root = get_root(&app)?;
-
-    // Base SQL
-    with_db(&app, |conn| {
+    tauri::async_runtime::spawn_blocking(move || {
+      let (root, conn) = open_reader_for_app(&app)?;
       let mut sql = String::from(
           r#"
           SELECT
@@ -2433,6 +2537,8 @@ pub fn list_items(
         }
         Ok(out)
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // Add this helper function
@@ -4340,7 +4446,7 @@ pub fn maintenance_start_fa_upgrade(
                         pools: vec![],
                     };
 
-                    match download_and_insert_e621_post(&app2, &client, &post_input) {
+                    match download_and_insert_e621_post(&app2, &client, &post_input, None) {
                         Ok(_) => {
                             upgraded_file += 1;
                             enriched += 1;
@@ -4645,14 +4751,15 @@ pub struct TagSuggestion {
 }
 
 #[tauri::command]
-pub fn search_tags(app: AppHandle, prefix: String, limit: Option<u32>) -> Result<Vec<TagSuggestion>, String> {
+pub async fn search_tags(app: AppHandle, prefix: String, limit: Option<u32>) -> Result<Vec<TagSuggestion>, String> {
     let limit = limit.unwrap_or(10);
     let prefix = prefix.trim().to_lowercase();
     if prefix.is_empty() {
         return Ok(vec![]);
     }
 
-    with_db(&app, |conn| {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_root, conn) = open_reader_for_app(&app)?;
         let pattern = format!("{}%", prefix);
         let mut stmt = conn.prepare(
             "SELECT t.name, t.type \
@@ -4670,41 +4777,46 @@ pub fn search_tags(app: AppHandle, prefix: String, limit: Option<u32>) -> Result
 
         Ok(rows.filter_map(|r| r.ok()).collect())
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn get_post_pools(app: AppHandle, source_id: String) -> Result<Vec<PoolInfo>, String> {
-    let root = get_root(&app)?;
-    let conn = db::open(&library::db_path(&root))?;
+pub async fn get_post_pools(app: AppHandle, source_id: String) -> Result<Vec<PoolInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (root, conn) = open_reader_for_app(&app)?;
 
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT pool_id FROM post_pools WHERE source_id = ?"
-    ).map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT pool_id FROM post_pools WHERE source_id = ?"
+        ).map_err(|e| e.to_string())?;
 
-    let pool_ids: Vec<i64> = stmt
-        .query_map(params![source_id], |row| row.get::<_, i64>(0))
-        .map_err(|e| e.to_string())?
-        .filter_map(|r| r.ok())
-        .collect();
+        let pool_ids: Vec<i64> = stmt
+            .query_map(params![source_id], |row| row.get::<_, i64>(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
 
-    if pool_ids.is_empty() {
-        return Ok(vec![]);
-    }
+        if pool_ids.is_empty() {
+            return Ok(vec![]);
+        }
 
-    // Try to load from pools cache
-    let cache_file = root.join(".cache").join("pools_cache.json");
-    let cached: Vec<PoolInfo> = if cache_file.exists() {
-        let json = fs::read_to_string(&cache_file).unwrap_or_default();
-        serde_json::from_str(&json).unwrap_or_default()
-    } else {
-        vec![]
-    };
+        // Try to load from pools cache
+        let cache_file = root.join(".cache").join("pools_cache.json");
+        let cached: Vec<PoolInfo> = if cache_file.exists() {
+            let json = fs::read_to_string(&cache_file).unwrap_or_default();
+            serde_json::from_str(&json).unwrap_or_default()
+        } else {
+            vec![]
+        };
 
-    let result: Vec<PoolInfo> = pool_ids.iter()
-        .filter_map(|pid| cached.iter().find(|p| p.pool_id == *pid).cloned())
-        .collect();
+        let result: Vec<PoolInfo> = pool_ids.iter()
+            .filter_map(|pid| cached.iter().find(|p| p.pool_id == *pid).cloned())
+            .collect();
 
-    Ok(result)
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -16,6 +16,18 @@ pub fn open(db_path: &Path) -> Result<Connection, String> {
   Ok(conn)
 }
 
+/// Opens a dedicated read-only SQLite connection that can run concurrently
+/// with writers in WAL mode without contending on the shared DbPool mutex.
+pub fn open_reader(db_path: &Path) -> Result<Connection, String> {
+  let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+  conn.busy_timeout(std::time::Duration::from_secs(15))
+    .map_err(|e| e.to_string())?;
+  conn
+    .pragma_update(None, "query_only", "ON")
+    .map_err(|e| e.to_string())?;
+  Ok(conn)
+}
+
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
   conn.execute_batch(
     r#"
@@ -101,10 +113,15 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
   //Create all indexes AFTER all tables exist
   conn.execute("CREATE INDEX IF NOT EXISTS idx_items_added_at ON items(added_at)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_items_trashed_at ON items(trashed_at)", []).ok();
+  conn.execute("CREATE INDEX IF NOT EXISTS idx_items_active_added ON items(added_at DESC, item_id DESC) WHERE trashed_at IS NULL", []).ok();
+  conn.execute("CREATE INDEX IF NOT EXISTS idx_items_active_rating ON items(rating) WHERE trashed_at IS NULL", []).ok();
+  conn.execute("CREATE INDEX IF NOT EXISTS idx_items_active_score ON items(score_total DESC, item_id DESC) WHERE trashed_at IS NULL", []).ok();
+  conn.execute("CREATE INDEX IF NOT EXISTS idx_items_active_favs ON items(fav_count DESC, item_id DESC) WHERE trashed_at IS NULL", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_items_md5_lookup ON items(md5) WHERE md5 IS NOT NULL", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_tags_type ON tags(type)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_item_tags_tag_id ON item_tags(tag_id)", []).ok();
+  conn.execute("CREATE INDEX IF NOT EXISTS idx_post_pools_pool_id ON post_pools(pool_id)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_unavailable_seen_at ON unavailable_posts(seen_at)", []).ok();
 
   Ok(())
