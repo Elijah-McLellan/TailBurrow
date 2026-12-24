@@ -36,11 +36,18 @@ jobs:
       - name: Build portable Windows executable
         run: npx tauri build --no-bundle
 
+      - name: Stage versioned Windows portable binary
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force -Path release-win | Out-Null
+          Copy-Item "src-tauri/target/release/tail-burrow.exe" "release-win/TailBurrow-$version-windows-x64-portable.exe"
+
       - name: Upload Windows portable binary
         uses: actions/upload-artifact@v4
         with:
           name: windows-portable
-          path: src-tauri/target/release/tail-burrow.exe
+          path: release-win/TailBurrow-*-windows-x64-portable.exe
           if-no-files-found: error
 
   build-linux:
@@ -113,17 +120,22 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Publish GitHub Release
+      - name: Generate SHA256SUMS and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           TAG_MSG=$(git tag -l --format='%(contents)' "${TAG}")
-          mapfile -t ASSETS < <(find release-assets -type f | sort)
-          if [ "${#ASSETS[@]}" -eq 0 ]; then
+          mkdir -p publish-assets
+          find release-assets -type f -exec cp {} publish-assets/ \;
+          mapfile -t RAW_ASSETS < <(find publish-assets -maxdepth 1 -type f | sort)
+          if [ "${#RAW_ASSETS[@]}" -eq 0 ]; then
             echo "No release assets found!"
             exit 1
           fi
+          (cd publish-assets && sha256sum $(ls -1 | sort) > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt publish-assets/SHA256SUMS.txt
+          mapfile -t ASSETS < <(find publish-assets -maxdepth 1 -type f | sort)
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           elif [ -n "${TAG_MSG}" ]; then

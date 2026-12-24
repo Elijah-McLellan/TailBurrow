@@ -22,12 +22,13 @@ Currently supports **e621** syncing and **local file imports**, with more source
 - **ZIP Export** — Export any single item or multi-selected batch directly into a `.zip` archive from the bulk bar or right-click menu.
 - **Right-Click Context Menu** — Copy original full-resolution images to clipboard, open files in your default OS app, reveal them in your file manager, edit metadata, export as ZIP (with live progress), open any linked source (e621, FurAffinity, Twitter, Bluesky, etc.), or move to Trash.
 - **Library Statistics** — Interactive **Settings → Stats** dashboard with storage usage, rating breakdown, artwork era & archiving charts, top artists/species/characters/tags, unusual/niche tags, and Hall of Fame highlights.
-- **Safe Shutdown** — Prompts before closing if a sync, ZIP export, or maintenance job is still running so active tasks can stop cleanly and remove temporary files.
+- **In-App Updates & Checksum Verification** — Checks GitHub Releases for new versions, downloads the matching OS build with live progress, and verifies it against `SHA256SUMS.txt`.
+- **Safe Shutdown** — Prompts before closing if a sync, ZIP export, update download, or maintenance job is still running so active tasks can stop cleanly and remove temporary files.
 - **Trash System** — Deleted items move to Trash first with restore, manual empty, and automatic cleanup on startup.
 
 ### Browsing & Search
 
-- **Advanced Search** — SQL-powered search supports tags, negation (`-tag`), wildcards (`*`), type filters (`type:video`, `ext:png`), and rating filters (`rating:s`).
+- **Advanced Search** — SQL-powered search supports tags, negation (`-tag`), OR groups (`~tag1 ~tag2`), wildcards (`*`), numeric filters (`score:>100`, `score:10..50`, `favs:>20`), typed tags (`artist:`, `species:`, `character:`, `copyright:`, `lore:`, `meta:`), pool filters (`has:pool`, `-has:pool`, `pool:123`), type filters (`type:video`, `ext:png`), and rating filters (`rating:s`).
 - **Masonry Grid & Detail Pane** — Configurable column count (1–8) with infinite scroll and a resizable side detail pane.
 - **Tag Categories** — Color-coded tag sections: Artist, Character, Species, Copyright, General, Meta, Lore.
 - **Sort & Filter** — Sort by default, newest, oldest, score, or deterministic random shuffle. Filter by source.
@@ -84,8 +85,8 @@ Currently supports **e621** syncing and **local file imports**, with more source
 
 ## 🚀 Getting Started
 
-1. Download the latest build from the [Releases](https://github.com/Elijah-McLellan/TailBurrow/releases) page:
-   - **Windows**: `tail-burrow.exe` (standalone portable executable)
+1. Download the latest build from the [Releases](https://github.com/Elijah-McLellan/TailBurrow/releases) page (every release includes `SHA256SUMS.txt` for integrity verification):
+   - **Windows**: `TailBurrow-<version>-windows-x64-portable.exe` (standalone portable executable)
    - **Linux (Portable)**: `.AppImage` (`chmod +x TailBurrow_*.AppImage && ./TailBurrow_*.AppImage`)
    - **Debian / Ubuntu**: `.deb`
    - **Fedora / RHEL**: `.rpm`

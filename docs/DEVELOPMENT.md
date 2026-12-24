@@ -67,7 +67,16 @@ cd src-tauri && cargo test   # Rust unit tests (must have 0 warnings)
 | Path | Responsibility |
 |---|---|
 | `src-tauri/src/lib.rs` | App startup, Linux Wayland & hybrid-GPU setup, Tauri state registration, `CloseRequested` safe-shutdown hook, and `invoke_handler!` command registry. |
-| `src-tauri/src/commands.rs` | Tauri IPC commands: library CRUD, search/pagination, e621 sync & auth verification, auto pool syncing, detailed stats, ZIP export, maintenance jobs, PIN locks, and safe shutdown coordination. |
+| `src-tauri/src/commands/mod.rs` | Shared command helpers (`get_root`, `with_db`, `open_reader_for_app`), re-exports, and unit tests. |
+| `src-tauri/src/commands/library_ops.rs` | Library CRUD, rich SQL search/pagination, trash management, local imports, thumbnails, and `ffmpeg` detection. |
+| `src-tauri/src/commands/sync.rs` | e621 credentials/auth verification, interruptible sync worker, and FA/Twitter command wrappers. |
+| `src-tauri/src/commands/pools.rs` | Comic/pool discovery, auto-sync cache merging, remote media proxy, and pool page pagination. |
+| `src-tauri/src/commands/stats.rs` | Detailed library statistics aggregations (`LibraryDetailedStats`). |
+| `src-tauri/src/commands/export.rs` | Clipboard copy, open/reveal file, and atomic/cancellable ZIP export. |
+| `src-tauri/src/commands/security.rs` | App Lock and Safe Mode Argon2id PIN hashing & legacy migration. |
+| `src-tauri/src/commands/maintenance.rs` | Deleted post checker, metadata updater, and FA/IQDB enrichment. |
+| `src-tauri/src/commands/shutdown.rs` | Active background task tracking (`AtomicCounterGuard`) and safe shutdown coordination. |
+| `src-tauri/src/commands/updater.rs` | GitHub Releases SemVer update checker and SHA-256-verified update downloader. |
 | `src-tauri/src/db.rs` | SQLite schema, indexes, WAL setup, shared `DbPool`, and concurrent read-only `open_reader()`. |
 | `src-tauri/src/config.rs` | Library root pointer persistence (`app_config_dir()/config.json` with portable `tailburrow.config.json` override and legacy temp-file migration). |
 | `src-tauri/src/library.rs` | Library directory initialization and Tauri asset-protocol scope setup. |
@@ -165,6 +174,7 @@ Long-running operations run off the UI thread and coordinate cleanly with app sh
    git push origin vX.Y.Z
    ```
 5. [`.github/workflows/release.yml`](../.github/workflows/release.yml) automatically builds:
-   - **Windows**: portable `tail-burrow.exe` (`npx tauri build --no-bundle`)
+   - **Windows**: versioned portable `TailBurrow-X.Y.Z-windows-x64-portable.exe` (`npx tauri build --no-bundle`)
    - **Linux**: `.AppImage`, `.deb`, and `.rpm` (`npx tauri build --bundles deb,rpm,appimage`)
+   - **Checksums**: `SHA256SUMS.txt` covering all uploaded release assets
    and publishes the GitHub Release using the annotated tag message.
