@@ -729,25 +729,65 @@ pub fn e621_set_credentials(username: String, api_key: String) -> Result<Status,
   Ok(Status { ok: true, message: "Saved e621 credentials".into() })
 }
 
+async fn verify_e621_credentials_impl(username: &str, api_key: &str) -> Result<Status, String> {
+  let u = username.trim();
+  let k = api_key.trim();
+  if u.is_empty() || k.is_empty() {
+    return Err("Username and API key are required.".into());
+  }
+
+  let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(15))
+    .connect_timeout(std::time::Duration::from_secs(10))
+    .build()
+    .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
+
+  let resp = client
+    .get("https://e621.net/favorites.json")
+    .basic_auth(u, Some(k))
+    .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (auth)"))
+    .query(&[("limit", "1")])
+    .send()
+    .await
+    .map_err(|e| {
+      if e.is_timeout() {
+        "Timed out trying to reach e621. Check your internet connection and try again.".to_string()
+      } else if e.is_connect() {
+        "Could not connect to e621. Check your internet connection.".to_string()
+      } else {
+        format!("Network error while verifying credentials: {e}")
+      }
+    })?;
+
+  let status = resp.status();
+  if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+    return Err("Invalid e621 username or API key. Double-check your credentials and try again.".into());
+  }
+  if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+    return Err("Rate limited by e621. Please wait a moment and try again.".into());
+  }
+  if !status.is_success() {
+    return Err(format!("e621 verification failed: HTTP {}", status));
+  }
+
+  // Ensure we actually received valid JSON (not an HTML error/challenge page)
+  let _: serde_json::Value = resp
+    .json()
+    .await
+    .map_err(|_| "Unexpected response from e621 while verifying credentials.".to_string())?;
+
+  Ok(Status { ok: true, message: "Connected to e621 successfully".into() })
+}
+
+#[tauri::command]
+pub async fn e621_verify_credentials(username: String, api_key: String) -> Result<Status, String> {
+  verify_e621_credentials_impl(&username, &api_key).await
+}
+
 #[tauri::command]
 pub async fn e621_test_connection() -> Result<Status, String> {
   let (username, api_key) = load_e621_creds()?;
-
-  let client = reqwest::Client::new();
-  let resp = client
-    .get("https://e621.net/posts.json")
-    .basic_auth(username, Some(api_key))
-    .header("User-Agent", "TailBurrow/0.3.3 (test)")
-    .query(&[("limit", "1"), ("tags", "order:id_desc")])
-    .send()
-    .await
-    .map_err(|e| e.to_string())?;
-
-  if !resp.status().is_success() {
-    return Err(format!("Test failed: HTTP {}", resp.status()));
-  }
-
-  Ok(Status { ok: true, message: "Connected to e621 successfully".into() })
+  verify_e621_credentials_impl(&username, &api_key).await
 }
 
 #[tauri::command]

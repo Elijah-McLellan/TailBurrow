@@ -16,6 +16,9 @@ export interface UseSyncStateReturn {
   setApiUsername: React.Dispatch<React.SetStateAction<string>>;
   apiKey: string;
   setApiKey: React.Dispatch<React.SetStateAction<string>>;
+  verifyingE621: boolean;
+  e621AuthError: string | null;
+  setE621AuthError: React.Dispatch<React.SetStateAction<string | null>>;
   credWarned: boolean;
   setCredWarned: React.Dispatch<React.SetStateAction<boolean>>;
   credScreenDismissed: boolean;
@@ -76,7 +79,8 @@ export interface UseSyncStateReturn {
 
   // Actions
   refreshE621CredInfo: () => Promise<void>;
-  saveE621Credentials: () => Promise<void>;
+  saveE621Credentials: () => Promise<boolean>;
+  testE621Connection: () => Promise<void>;
   startSync: () => Promise<void>;
   cancelSync: () => Promise<void>;
   loadUnavailable: () => Promise<void>;
@@ -132,6 +136,8 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
   const [e621CredInfo, setE621CredInfo] = useState<E621CredInfo>({ username: null, has_api_key: false });
   const [apiUsername, setApiUsername] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [verifyingE621, setVerifyingE621] = useState(false);
+  const [e621AuthError, setE621AuthError] = useState<string | null>(null);
   const [credWarned, setCredWarned] = useState(false);
   const [credScreenDismissed, setCredScreenDismissed] = useState(false);
   const [isEditingE621, setIsEditingE621] = useState(false);
@@ -183,13 +189,48 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     if (info.username) setApiUsername(info.username);
   }, []);
 
-  const saveE621Credentials = useCallback(async () => {
-    await invoke("e621_set_credentials", { username: apiUsername, apiKey });
-    setApiKey("");
-    await refreshE621CredInfo();
-    setCredWarned(false);
-    toast("Saved e621 credentials.", "success");
+  const saveE621Credentials = useCallback(async (): Promise<boolean> => {
+    const username = apiUsername.trim();
+    const key = apiKey.trim();
+    if (!username || !key) {
+      setE621AuthError("Please enter both your e621 username and API key.");
+      return false;
+    }
+
+    setVerifyingE621(true);
+    setE621AuthError(null);
+    try {
+      await invoke("e621_verify_credentials", { username, apiKey: key });
+      await invoke("e621_set_credentials", { username, apiKey: key });
+      setApiKey("");
+      await refreshE621CredInfo();
+      setCredWarned(false);
+      toast("Verified and saved e621 credentials.", "success");
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setE621AuthError(msg);
+      toast(msg, "error");
+      return false;
+    } finally {
+      setVerifyingE621(false);
+    }
   }, [apiUsername, apiKey, refreshE621CredInfo, toast]);
+
+  const testE621Connection = useCallback(async () => {
+    setVerifyingE621(true);
+    setE621AuthError(null);
+    try {
+      await invoke("e621_test_connection");
+      toast("Connected to e621 successfully.", "success");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setE621AuthError(msg);
+      toast(msg, "error");
+    } finally {
+      setVerifyingE621(false);
+    }
+  }, [toast]);
 
   const refreshSyncStatus = useCallback(async () => {
     setSyncStatus(await invoke<SyncStatus>("e621_sync_status"));
@@ -456,6 +497,7 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     e621CredInfo, setE621CredInfo,
     apiUsername, setApiUsername,
     apiKey, setApiKey,
+    verifyingE621, e621AuthError, setE621AuthError,
     credWarned, setCredWarned,
     credScreenDismissed, setCredScreenDismissed,
     isEditingE621, setIsEditingE621,
@@ -484,6 +526,7 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     unfavoriteProgress, setUnfavoriteProgress,
     refreshE621CredInfo,
     saveE621Credentials,
+    testE621Connection,
     startSync,
     cancelSync,
     loadUnavailable,

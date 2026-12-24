@@ -177,6 +177,7 @@ pub fn run() {
       commands::e621_clear_credentials,
       commands::e621_get_cred_info,
       commands::e621_set_credentials,
+      commands::e621_verify_credentials,
       commands::e621_test_connection,
       commands::e621_fetch_posts,
       commands::e621_favorite,

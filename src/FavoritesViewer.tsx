@@ -1058,11 +1058,14 @@ function FavoritesViewerInner() {
         <CredentialsScreen
           apiUsername={sync.apiUsername}
           apiKey={sync.apiKey}
+          verifying={sync.verifyingE621}
+          authError={sync.e621AuthError}
           setApiUsername={sync.setApiUsername}
           setApiKey={sync.setApiKey}
+          clearAuthError={() => sync.setE621AuthError(null)}
           saveE621Credentials={sync.saveE621Credentials}
           openExternalUrl={openExternalUrl}
-          onSkip={() => { sync.setCredScreenDismissed(true); }}
+          onSkip={() => { sync.setE621AuthError(null); sync.setCredScreenDismissed(true); }}
         />
       )}
 
@@ -1463,6 +1466,9 @@ function FavoritesViewerInner() {
         setApiUsername={sync.setApiUsername}
         apiKey={sync.apiKey}
         setApiKey={sync.setApiKey}
+        verifyingE621={sync.verifyingE621}
+        e621AuthError={sync.e621AuthError}
+        setE621AuthError={sync.setE621AuthError}
         isEditingE621={sync.isEditingE621}
         setIsEditingE621={sync.setIsEditingE621}
         faCreds={sync.faCreds}
@@ -1480,6 +1486,7 @@ function FavoritesViewerInner() {
         isEditingTwitter={sync.isEditingTwitter}
         setIsEditingTwitter={sync.setIsEditingTwitter}
         saveE621Credentials={sync.saveE621Credentials}
+        testE621Connection={sync.testE621Connection}
         refreshE621CredInfo={sync.refreshE621CredInfo}
         refreshFaCreds={sync.refreshFaCreds}
         refreshTwitterCreds={sync.refreshTwitterCreds}

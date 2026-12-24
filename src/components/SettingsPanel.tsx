@@ -41,6 +41,9 @@ interface SettingsPanelProps {
   setApiUsername: (v: string) => void;
   apiKey: string;
   setApiKey: (v: string) => void;
+  verifyingE621: boolean;
+  e621AuthError: string | null;
+  setE621AuthError: (v: string | null) => void;
   isEditingE621: boolean;
   setIsEditingE621: (v: boolean) => void;
   faCreds: FACreds;
@@ -57,7 +60,8 @@ interface SettingsPanelProps {
   setTwitterCredsSet: (v: boolean) => void;
   isEditingTwitter: boolean;
   setIsEditingTwitter: (v: boolean) => void;
-  saveE621Credentials: () => Promise<void>;
+  saveE621Credentials: () => Promise<boolean>;
+  testE621Connection: () => Promise<void>;
   refreshE621CredInfo: () => Promise<void>;
   refreshFaCreds: () => Promise<void>;
   refreshTwitterCreds: () => Promise<void>;
@@ -118,11 +122,12 @@ export function SettingsPanel({
   gridColumns, blacklist, setBlacklist, setGridColumns,
   changeLibraryRoot, unloadLibrary, handlePageSizeChange, loadTrash, devToolsEnabled, setDevToolsEnabled,
   e621CredInfo, apiUsername, setApiUsername, apiKey, setApiKey,
+  verifyingE621, e621AuthError, setE621AuthError,
   isEditingE621, setIsEditingE621,
   faCreds, setFaCreds, faCredsSet, setFaCredsSet, isEditingFA, setIsEditingFA,
   twitterUsername, setTwitterUsername, twitterPassword, setTwitterPassword,
   twitterCredsSet, setTwitterCredsSet, isEditingTwitter, setIsEditingTwitter,
-  saveE621Credentials, refreshE621CredInfo, refreshFaCreds, refreshTwitterCreds,
+  saveE621Credentials, testE621Connection, refreshE621CredInfo, refreshFaCreds, refreshTwitterCreds,
   hasLock, lockNewPin, setLockNewPin, lockConfirmPin, setLockConfirmPin,
   lockRemovePin, setLockRemovePin, safePinInput, setSafePinInput,
   handleSetLock, handleRemoveLock,
@@ -248,22 +253,33 @@ export function SettingsPanel({
                     <HelpTooltip text={<div>1. Go to e621.net<br />2. Click <b>Settings</b> (top right)<br />3. Go to <b>Developer &gt; API Keys</b><br />4. Click <b>Manage API Keys</b><br />5. Generate/Copy your API Key</div>} />
                   </div>
                   {e621CredInfo.has_api_key && !isEditingE621 ? (
-                    <div className="flex items-center justify-between p-3 rounded-xl mb-3 bg-[#0f0f17] border border-green-900/50">
-                      <div className="flex items-center gap-2"><div className="w-2 h-2 rounded-full bg-green-500" /><span className="text-sm text-gray-300">Credentials saved ({e621CredInfo.username})</span></div>
-                      <div className="flex gap-2">
-                        <button onClick={() => setIsEditingE621(true)} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded text-[#9e98aa] hover:text-white" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                        <button onClick={() => setConfirmModal({ title: "Clear Credentials", message: "Clear e621 credentials?", okLabel: "Clear", onConfirm: async () => { await invoke("e621_clear_credentials"); setApiUsername(""); setApiKey(""); await refreshE621CredInfo(); } })} className="p-1.5 bg-red-900/50 hover:bg-red-600 rounded text-red-200 hover:text-white" title="Clear"><Trash2 className="w-3.5 h-3.5" /></button>
+                    <div className="mb-3 space-y-2">
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-[#0f0f17] border border-green-900/50">
+                        <div className="flex items-center gap-2"><div className="w-2 h-2 rounded-full bg-green-500" /><span className="text-sm text-gray-300">Credentials saved ({e621CredInfo.username})</span></div>
+                        <div className="flex gap-2">
+                          <button onClick={testE621Connection} disabled={verifyingE621} className="px-2.5 py-1 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded text-xs text-[#9e98aa] hover:text-white disabled:opacity-40 flex items-center gap-1" title="Test connection">
+                            {verifyingE621 && <Loader2 className="w-3 h-3 animate-spin" />}
+                            Test
+                          </button>
+                          <button onClick={() => { setE621AuthError(null); setIsEditingE621(true); }} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded text-[#9e98aa] hover:text-white" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                          <button onClick={() => setConfirmModal({ title: "Clear Credentials", message: "Clear e621 credentials?", okLabel: "Clear", onConfirm: async () => { await invoke("e621_clear_credentials"); setApiUsername(""); setApiKey(""); setE621AuthError(null); await refreshE621CredInfo(); } })} className="p-1.5 bg-red-900/50 hover:bg-red-600 rounded text-red-200 hover:text-white" title="Clear"><Trash2 className="w-3.5 h-3.5" /></button>
+                        </div>
                       </div>
+                      {e621AuthError && <div className="text-xs text-red-300 px-1">{e621AuthError}</div>}
                     </div>
                   ) : (
                     <div className="mb-3 animate-in fade-in slide-in-from-top-2 duration-200">
                       <div className="flex gap-2 mb-2">
-                        <input type="text" placeholder="Username" value={apiUsername} onChange={(e) => setApiUsername(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]" />
-                        <input type="password" placeholder="API Key" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]" />
+                        <input type="text" placeholder="Username" value={apiUsername} disabled={verifyingE621} onChange={(e) => { setApiUsername(e.target.value); if (e621AuthError) setE621AuthError(null); }} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc] disabled:opacity-50" />
+                        <input type="password" placeholder="API Key" value={apiKey} disabled={verifyingE621} onChange={(e) => { setApiKey(e.target.value); if (e621AuthError) setE621AuthError(null); }} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc] disabled:opacity-50" />
                       </div>
+                      {e621AuthError && <div className="text-xs text-red-300 mb-2">{e621AuthError}</div>}
                       <div className="flex gap-2">
-                        <button onClick={async () => { await saveE621Credentials(); setIsEditingE621(false); }} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80">Save</button>
-                        {e621CredInfo.has_api_key && <button onClick={() => setIsEditingE621(false)} className="px-4 py-2 rounded-xl text-sm bg-[#1d1b2d] hover:bg-[#4c4b5a]">Cancel</button>}
+                        <button onClick={async () => { const ok = await saveE621Credentials(); if (ok) setIsEditingE621(false); }} disabled={verifyingE621 || !apiUsername.trim() || !apiKey.trim()} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 flex items-center gap-1.5">
+                          {verifyingE621 && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          {verifyingE621 ? "Verifying..." : "Verify & Save"}
+                        </button>
+                        {e621CredInfo.has_api_key && <button onClick={() => { setE621AuthError(null); setIsEditingE621(false); }} disabled={verifyingE621} className="px-4 py-2 rounded-xl text-sm bg-[#1d1b2d] hover:bg-[#4c4b5a] disabled:opacity-40">Cancel</button>}
                       </div>
                     </div>
                   )}
