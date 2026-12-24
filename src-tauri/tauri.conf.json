@@ -15,7 +15,7 @@
         "title": "TailBurrow",
         "width": 1300,
         "height": 700,
-        "dragDropEnabled": false
+        "dragDropEnabled": true
       }
     ],
     "security": {

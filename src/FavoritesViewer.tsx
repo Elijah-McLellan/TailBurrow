@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -405,6 +406,60 @@ function FavoritesViewerInner() {
   const [importSourceInput, setImportSourceInput] = useState('');
   const [importSources, setImportSources] = useState<string[]>([]);
   const [importLoading, setImportLoading] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+
+  const importModalOpenRef = useRef(false);
+  useEffect(() => { importModalOpenRef.current = showImportModal; }, [showImportModal]);
+
+  useEffect(() => {
+    if (!lib.libraryRoot || lock.isLocked) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    const allowedExts = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "mp4", "webm", "mov"]);
+
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (!active) return;
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setIsDraggingFiles(true);
+        } else if (payload.type === "leave") {
+          setIsDraggingFiles(false);
+        } else if (payload.type === "drop") {
+          setIsDraggingFiles(false);
+          const supported = (payload.paths || []).filter((p) => {
+            const ext = p.split(".").pop()?.toLowerCase() ?? "";
+            return allowedExts.has(ext);
+          });
+          if (supported.length === 0) {
+            toast("No supported image or video files found.", "info");
+            return;
+          }
+          if (importModalOpenRef.current) {
+            setImportFiles((prev) => Array.from(new Set([...prev, ...supported])));
+          } else {
+            setImportFiles(Array.from(new Set(supported)));
+            setImportTags([]);
+            setImportTagInput("");
+            setImportRating("s");
+            setImportSources([]);
+            setImportSourceInput("");
+            setShowImportModal(true);
+          }
+        }
+      })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      setIsDraggingFiles(false);
+      if (unlisten) unlisten();
+    };
+  }, [lib.libraryRoot, lock.isLocked, toast]);
 
   const selectImportFiles = useCallback(async () => {
     const files = await openDialog({ multiple: true, filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif'] }, { name: 'Videos', extensions: ['mp4', 'webm'] }, { name: 'All Files', extensions: ['*'] }] });
@@ -1636,6 +1691,17 @@ function FavoritesViewerInner() {
       <ConfirmModal confirmModal={confirmModal} setConfirmModal={setConfirmModal as (v: ConfirmOpts | null) => void} />
 
       {/* Safe Shutdown & Shortcuts Modals */}
+      {isDraggingFiles && (
+        <div className="fixed inset-0 z-[9996] pointer-events-none flex items-center justify-center bg-[#0f0f17]/80 backdrop-blur-sm p-6">
+          <div className="w-full max-w-lg rounded-2xl border-2 border-dashed border-[#967abc] bg-[#161621]/95 px-8 py-12 text-center shadow-2xl">
+            <Upload className="w-12 h-12 text-[#967abc] mx-auto mb-3" />
+            <p className="text-lg font-semibold text-white">Drop files to import</p>
+            <p className="text-xs text-[#9e98aa] mt-1">
+              Supports PNG, JPG, GIF, WebP, AVIF, MP4, WebM, and MOV
+            </p>
+          </div>
+        </div>
+      )}
       <SafeShutdownModal
         pendingTasks={pendingCloseTasks}
         shuttingDown={shuttingDown}
