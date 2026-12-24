@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   Search, Upload, Rss, BookOpen, Database, Settings, X, Star,
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock,
@@ -12,7 +12,7 @@ import type {
   Feed, FeedPagingState, SyncStatus, DeletedPostInfo,
   MaintenanceProgress,
 } from "./types";
-import { APP_VERSION, FEED_PAGE_LIMIT } from "./constants";
+import { APP_VERSION, FEED_PAGE_LIMIT, VIDEO_EXTENSIONS } from "./constants";
 import { mapItemDto } from "./helpers";
 import { useToast } from "./hooks/useToast";
 import { useAppLock } from "./hooks/useAppLock";
@@ -68,6 +68,7 @@ function FavoritesViewerInner() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [imageMenu, setImageMenu] = useState<ImageMenuState>(null);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [exportingZip, setExportingZip] = useState(false);
 
   // ─── Feeds ───
   const [feeds, setFeeds] = useState<Feed[]>([]);
@@ -932,7 +933,8 @@ function FavoritesViewerInner() {
   }, [toast]);
 
   const openImageMenu = useCallback((item: LibraryItem, e: React.MouseEvent) => {
-    setImageMenu({ x: e.clientX, y: e.clientY, itemId: item.item_id });
+    const isVid = VIDEO_EXTENSIONS.includes((item.ext || "").toLowerCase());
+    setImageMenu({ x: e.clientX, y: e.clientY, item, isVideo: isVid });
   }, []);
 
   const closeImageMenu = useCallback(() => setImageMenu(null), []);
@@ -946,6 +948,87 @@ function FavoritesViewerInner() {
       toast("Failed to copy image: " + (e instanceof Error ? e.message : String(e)), "error");
     }
   }, [toast]);
+
+  const openLibraryFile = useCallback(async (itemId: number) => {
+    setImageMenu(null);
+    try {
+      await invoke("open_library_file", { itemId });
+    } catch (e) {
+      toast("Failed to open file: " + (e instanceof Error ? e.message : String(e)), "error");
+    }
+  }, [toast]);
+
+  const revealLibraryFile = useCallback(async (itemId: number) => {
+    setImageMenu(null);
+    try {
+      await invoke("reveal_library_file", { itemId });
+    } catch (e) {
+      toast("Failed to reveal file: " + (e instanceof Error ? e.message : String(e)), "error");
+    }
+  }, [toast]);
+
+  const exportItemsAsZip = useCallback(async (itemIds: number[]) => {
+    setImageMenu(null);
+    const ids = itemIds.length > 0 ? itemIds : Array.from(lib.selectedItemIds);
+    if (ids.length === 0 || exportingZip) return;
+
+    const defaultName = ids.length === 1 ? "tailburrow-export.zip" : `tailburrow-export-${ids.length}.zip`;
+    const chosen = await saveDialog({
+      title: "Export Selected Files as ZIP",
+      defaultPath: defaultName,
+      filters: [{ name: "ZIP Archive", extensions: ["zip"] }],
+    });
+    if (!chosen) return;
+    const destPath = chosen.toLowerCase().endsWith(".zip") ? chosen : `${chosen}.zip`;
+
+    setExportingZip(true);
+    try {
+      const count = await invoke<number>("export_items_zip", { itemIds: ids, destPath });
+      const fileName = destPath.split(/[/\\]/).pop() || destPath;
+      toast(`Exported ${count} file${count === 1 ? "" : "s"} to ${fileName}.`, "success");
+    } catch (e) {
+      toast("ZIP export failed: " + (e instanceof Error ? e.message : String(e)), "error");
+    } finally {
+      setExportingZip(false);
+    }
+  }, [lib.selectedItemIds, exportingZip, toast]);
+
+  const editItemFromMenu = useCallback((item: LibraryItem) => {
+    setImageMenu(null);
+    const idx = lib.itemsRef.current.findIndex(i => i.item_id === item.item_id);
+    if (idx !== -1) lib.setCurrentIndex(idx);
+    setEditingTags([...(item.tags || [])]);
+    setEditingSources([...(item.sources || [])]);
+    setEditingRating(item.rating || 's');
+    setNewTagInput('');
+    setNewSourceInput('');
+    setShowEditModal(true);
+  }, [lib]);
+
+  const trashItemFromMenu = useCallback(async (item: LibraryItem) => {
+    setImageMenu(null);
+    try {
+      await invoke("trash_item", { itemId: item.item_id });
+      setTrashCount(prev => prev + 1);
+      lib.setSelectedItemIds(prev => {
+        if (!prev.has(item.item_id)) return prev;
+        const next = new Set(prev);
+        next.delete(item.item_id);
+        return next;
+      });
+      lib.setItems(prev => {
+        const next = prev.filter(i => i.item_id !== item.item_id);
+        lib.itemsRef.current = next;
+        return next;
+      });
+      lib.setCurrentIndex(ci => {
+        const len = lib.itemsRef.current.length;
+        return len === 0 ? 0 : Math.min(ci, len - 1);
+      });
+    } catch (e) {
+      toast("Failed to move item to trash: " + (e instanceof Error ? e.message : String(e)), "error");
+    }
+  }, [lib, toast]);
 
   const handleSyncAll = useCallback(async () => {
     if (syncingAll) return;
@@ -1321,6 +1404,8 @@ function FavoritesViewerInner() {
           deselectAll={lib.deselectAll}
           openEditModal={openEditModal}
           bulkTrash={lib.bulkTrash}
+          exportSelectedZip={() => exportItemsAsZip(Array.from(lib.selectedItemIds))}
+          exportingZip={exportingZip}
           deleteCurrentItem={deleteCurrentItem}
           openPool={openPool}
           toggleTagAndSearch={lib.toggleTagAndSearch}
@@ -1636,7 +1721,19 @@ function FavoritesViewerInner() {
       {/* Confirm Modal */}
       <ConfirmModal confirmModal={confirmModal} setConfirmModal={setConfirmModal as (v: ConfirmOpts | null) => void} />
 
-      <ImageContextMenu menu={imageMenu} onClose={closeImageMenu} onCopy={copyImage} />
+      <ImageContextMenu
+        menu={imageMenu}
+        selectedCount={lib.selectedItemIds.size}
+        isInSelection={!!imageMenu && lib.selectedItemIds.has(imageMenu.item.item_id)}
+        onClose={closeImageMenu}
+        onCopy={copyImage}
+        onOpenFile={openLibraryFile}
+        onRevealFile={revealLibraryFile}
+        onEdit={editItemFromMenu}
+        onExportZip={exportItemsAsZip}
+        onOpenExternalUrl={openExternalUrl}
+        onTrash={trashItemFromMenu}
+      />
 
       {/* Footer */}
       <div className="flex items-center justify-between px-4 py-2 text-xs border-t flex-shrink-0 bg-[#161621] border-[#1d1b2d] text-[#4c4b5a]">

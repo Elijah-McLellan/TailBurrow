@@ -4121,6 +4121,185 @@ pub fn get_media_url(app: AppHandle, path: String) -> Result<Option<String>, Str
     Ok(media_server.url_for_file(&root, std::path::Path::new(&path)))
 }
 
+fn resolve_library_item_path(app: &AppHandle, item_id: i64) -> Result<std::path::PathBuf, String> {
+    let root = get_root(app)?;
+    let file_rel: String = with_db(app, |conn| {
+        conn.query_row(
+            "SELECT file_rel FROM items WHERE item_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("Item not found: {e}"))
+    })?;
+
+    let canon_root = root.canonicalize().map_err(|e| format!("Invalid library root: {e}"))?;
+    let candidate = root.join(&file_rel);
+    let canon_target = candidate
+        .canonicalize()
+        .map_err(|e| format!("File not found on disk: {e}"))?;
+
+    if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
+        return Err("Refusing to access file outside library root".into());
+    }
+    Ok(canon_target)
+}
+
+#[tauri::command]
+pub fn open_library_file(app: AppHandle, item_id: i64) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = resolve_library_item_path(&app, item_id)?;
+    app.opener()
+        .open_path(path.to_string_lossy().to_string(), None::<String>)
+        .map_err(|e| format!("Failed to open file: {e}"))
+}
+
+#[tauri::command]
+pub fn reveal_library_file(app: AppHandle, item_id: i64) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = resolve_library_item_path(&app, item_id)?;
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| format!("Failed to reveal file: {e}"))
+}
+
+fn unique_zip_entry_name(file_path: &std::path::Path, used: &mut std::collections::HashSet<String>) -> String {
+    let base_name = file_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("file");
+
+    if used.insert(base_name.to_lowercase()) {
+        return base_name.to_string();
+    }
+
+    let stem = file_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("file");
+    let ext = file_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty());
+
+    let mut counter = 2u32;
+    loop {
+        let candidate = match ext {
+            Some(e) => format!("{stem} ({counter}).{e}"),
+            None => format!("{stem} ({counter})"),
+        };
+        if used.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
+fn write_files_to_zip(files: &[std::path::PathBuf], dest_path: &std::path::Path) -> Result<u32, String> {
+    if files.is_empty() {
+        return Err("No files to export.".into());
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to prepare export directory: {e}"))?;
+        }
+    }
+
+    let seq = MEDIA_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.{}.{}.tmp",
+        dest_path.file_name().and_then(|s| s.to_str()).unwrap_or("export.zip"),
+        std::process::id(),
+        seq
+    );
+    let tmp_path = match dest_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(tmp_name),
+        _ => std::path::PathBuf::from(tmp_name),
+    };
+
+    let result: Result<u32, String> = (|| {
+        let out_file = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("Failed to create ZIP file: {e}"))?;
+        let mut zip_writer = zip::ZipWriter::new(out_file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+
+        let mut used_names = std::collections::HashSet::new();
+        let mut exported = 0u32;
+
+        for src in files {
+            if !src.is_file() {
+                continue;
+            }
+            let entry_name = unique_zip_entry_name(src, &mut used_names);
+            zip_writer
+                .start_file(&entry_name, options)
+                .map_err(|e| format!("Failed to start ZIP entry: {e}"))?;
+            let mut input = std::fs::File::open(src)
+                .map_err(|e| format!("Failed to read {}: {e}", src.display()))?;
+            std::io::copy(&mut input, &mut zip_writer)
+                .map_err(|e| format!("Failed to write {} to ZIP: {e}", entry_name))?;
+            exported += 1;
+        }
+
+        if exported == 0 {
+            return Err("None of the selected files exist on disk.".into());
+        }
+
+        zip_writer
+            .finish()
+            .map_err(|e| format!("Failed to finalize ZIP archive: {e}"))?;
+        Ok(exported)
+    })();
+
+    match result {
+        Ok(count) => {
+            if let Err(e) = std::fs::rename(&tmp_path, dest_path) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!("Failed to save ZIP file: {e}"));
+            }
+            Ok(count)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn export_items_zip(
+    app: AppHandle,
+    item_ids: Vec<i64>,
+    dest_path: String,
+) -> Result<u32, String> {
+    if item_ids.is_empty() {
+        return Err("No items selected to export.".into());
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut files = Vec::with_capacity(item_ids.len());
+    for id in item_ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Ok(path) = resolve_library_item_path(&app, id) {
+            files.push(path);
+        }
+    }
+
+    if files.is_empty() {
+        return Err("None of the selected files could be found in the library.".into());
+    }
+
+    let dest = std::path::PathBuf::from(dest_path);
+    tauri::async_runtime::spawn_blocking(move || write_files_to_zip(&files, &dest))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4267,5 +4446,46 @@ mod tests {
         let legacy_md5 = format!("{:x}", md5::compute(b"tailburrow_lock_5678"));
         assert!(verify_pin_hash("5678", "tailburrow_lock", &legacy_md5));
         assert!(!verify_pin_hash("0000", "tailburrow_lock", &legacy_md5));
+    }
+
+    #[test]
+    fn exports_files_to_zip_and_deduplicates_names() {
+        let base = std::env::temp_dir().join(format!("tailburrow-zip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir_a = base.join("a");
+        let dir_b = base.join("b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        let file1 = dir_a.join("art.png");
+        let file2 = dir_b.join("art.png");
+        let file3 = dir_a.join("clip.mp4");
+        std::fs::write(&file1, b"PNG_BYTES_ONE").unwrap();
+        std::fs::write(&file2, b"PNG_BYTES_TWO").unwrap();
+        std::fs::write(&file3, b"MP4_BYTES").unwrap();
+
+        let out_zip = base.join("out.zip");
+        let count = write_files_to_zip(&[file1, file2, file3], &out_zip).unwrap();
+        assert_eq!(count, 3);
+        assert!(out_zip.is_file());
+
+        let reader = std::fs::File::open(&out_zip).unwrap();
+        let mut archive = zip::ZipArchive::new(reader).unwrap();
+        assert_eq!(archive.len(), 3);
+
+        let mut entries = std::collections::HashMap::new();
+        for i in 0..archive.len() {
+            let mut f = archive.by_index(i).unwrap();
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut data).unwrap();
+            entries.insert(f.name().to_string(), data);
+        }
+
+        assert_eq!(entries.get("art.png").map(|v| v.as_slice()), Some(b"PNG_BYTES_ONE".as_slice()));
+        assert_eq!(entries.get("art (2).png").map(|v| v.as_slice()), Some(b"PNG_BYTES_TWO".as_slice()));
+        assert_eq!(entries.get("clip.mp4").map(|v| v.as_slice()), Some(b"MP4_BYTES".as_slice()));
+
+        assert!(write_files_to_zip(&[], &out_zip).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -68,11 +68,10 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
   }, [index, item.item_id, onSelect, onMultiClick]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
-    if (isVid) return;
     e.preventDefault();
     e.stopPropagation();
     onImageContextMenu?.(item, e);
-  }, [isVid, item, onImageContextMenu]);
+  }, [item, onImageContextMenu]);
 
   return (
     <div

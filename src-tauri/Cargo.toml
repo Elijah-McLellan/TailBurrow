@@ -41,6 +41,7 @@ parking_lot = "0.12"
 chromiumoxide = "0.9"
 futures = "0.3"
 arboard = { version = "3", features = ["image-data"] }
+zip = { version = "2", default-features = false }
 
 [profile.dev.package.image]
 opt-level = 3

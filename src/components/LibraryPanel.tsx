@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import {
-  X, Upload, Tag, Trash2, BookOpen, Pencil,
+  X, Upload, Tag, Trash2, BookOpen, Pencil, Archive, Loader2,
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock, Maximize,
 } from "lucide-react";
 import Masonry from "react-masonry-css";
@@ -67,6 +67,8 @@ interface LibraryPanelProps {
   deselectAll: () => void;
   openEditModal: () => void;
   bulkTrash: () => Promise<void>;
+  exportSelectedZip: () => Promise<void>;
+  exportingZip: boolean;
   deleteCurrentItem: () => Promise<void>;
   openPool: (pool: PoolInfo) => Promise<void>;
   toggleTagAndSearch: (tag: string) => void;
@@ -101,7 +103,7 @@ export function LibraryPanel({
   loadMoreItems, goToPrev, goToNext,
   handleItemSelect, handleGridClick, handleLibraryDetailResize,
   selectAll, deselectAll,
-  openEditModal, bulkTrash, deleteCurrentItem, openPool,
+  openEditModal, bulkTrash, exportSelectedZip, exportingZip, deleteCurrentItem, openPool,
   toggleTagAndSearch,
   detailVideoRef, fullscreenVideoRef, savedVideoTimeRef,
   speedSliderRef, openExternalUrl,
@@ -212,6 +214,10 @@ export function LibraryPanel({
               <button onClick={selectAll} className="px-3 py-1.5 text-xs rounded-lg bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white transition-colors">Select All</button>
               <button onClick={() => { setBulkTagMode('add'); setBulkTagInput(''); setShowBulkTagModal(true); }} className="px-3 py-1.5 text-xs rounded-lg bg-[#967abc] hover:bg-[#967abc]/80 text-white transition-colors flex items-center gap-1.5"><Tag className="w-3.5 h-3.5" />Add Tag</button>
               <button onClick={() => { setBulkTagMode('remove'); setBulkTagInput(''); setShowBulkTagModal(true); }} className="px-3 py-1.5 text-xs rounded-lg bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white transition-colors flex items-center gap-1.5"><Tag className="w-3.5 h-3.5" />Remove Tag</button>
+              <button onClick={exportSelectedZip} disabled={exportingZip} className="px-3 py-1.5 text-xs rounded-lg bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
+                {exportingZip ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Archive className="w-3.5 h-3.5" />}
+                {exportingZip ? "Exporting..." : "Export ZIP"}
+              </button>
               <button onClick={() => setConfirmModal({ title: "Bulk Trash", message: `Move ${selectedItemIds.size} selected items to trash?`, okLabel: "Move to Trash", onConfirm: bulkTrash })} className="px-3 py-1.5 text-xs rounded-lg bg-red-900/50 hover:bg-red-600 text-red-200 hover:text-white transition-colors flex items-center gap-1.5"><Trash2 className="w-3.5 h-3.5" />Trash</button>
               <div className="w-px h-6 bg-[#1d1b2d]" />
               <button onClick={deselectAll} className="p-1.5 rounded-lg hover:bg-[#1d1b2d] text-[#9e98aa] hover:text-white transition-colors" title="Clear selection"><X className="w-4 h-4" /></button>
@@ -238,6 +244,7 @@ export function LibraryPanel({
                 {isVideo ? (
                   <video ref={detailVideoRef} key={currentItem.url} src={currentItem.url} controls autoPlay playsInline loop={!waitForVideoEnd || !isSlideshow} muted={shouldMuteDetailVideo}
                     className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${fadeIn ? "opacity-100" : "opacity-0"} ${viewerOverlay ? 'opacity-0 pointer-events-none' : ''}`}
+                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onImageContextMenu(currentItem, e); }}
                     onCanPlay={(e) => { if (viewerOverlay) return; const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteDetailVideo; if (!shouldMuteDetailVideo) vid.volume = 1.0; if (savedVideoTimeRef.current > 0) { vid.currentTime = savedVideoTimeRef.current; savedVideoTimeRef.current = 0; vid.play().catch(() => {}); } }}
                     onLoadedData={() => setImageLoading(false)} onError={() => setImageLoading(false)}
                     onEnded={() => { if (!viewerOverlay && waitForVideoEnd && isSlideshow) goToNext(false); }}

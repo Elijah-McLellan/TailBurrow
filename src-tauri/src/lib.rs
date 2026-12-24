@@ -226,6 +226,9 @@ pub fn run() {
       commands::twitter_cancel_sync,
       commands::save_app_settings,
       commands::copy_library_image,
+      commands::open_library_file,
+      commands::reveal_library_file,
+      commands::export_items_zip,
       commands::get_media_url,
     ])
     .run(tauri::generate_context!())
