@@ -214,3 +214,9 @@ export type LibraryDetailedStats = {
   most_favorited: HighlightPost | null;
   most_tagged: HighlightPost | null;
 };
+
+export type FfmpegStatus = {
+  available: boolean;
+  version: string | null;
+  platform: string;
+};

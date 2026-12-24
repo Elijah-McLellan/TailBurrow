@@ -712,6 +712,58 @@ static THUMB_GEN_LIMIT: LazyLock<tokio::sync::Semaphore> =
     LazyLock::new(|| tokio::sync::Semaphore::new(4));
 static THUMB_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Debug, Clone, Serialize)]
+pub struct FfmpegStatus {
+    pub available: bool,
+    pub version: Option<String>,
+    pub platform: String,
+}
+
+#[tauri::command]
+pub async fn check_ffmpeg_status() -> FfmpegStatus {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.arg("-version")
+            .stdin(std::process::Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let (available, version) = match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let first_line = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let short_ver = first_line
+                    .split_whitespace()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (true, if short_ver.is_empty() { None } else { Some(short_ver) })
+            }
+            _ => (false, None),
+        };
+
+        FfmpegStatus {
+            available,
+            version,
+            platform: std::env::consts::OS.to_string(),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| FfmpegStatus {
+        available: false,
+        version: None,
+        platform: std::env::consts::OS.to_string(),
+    })
+}
+
 pub(super) fn existing_thumb_abs(cache_dir: &std::path::Path, file_rel: &str) -> Option<String> {
     let name_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
     let thumb_path = cache_dir.join(format!("{}.jpg", name_hash));

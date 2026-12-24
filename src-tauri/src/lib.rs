@@ -165,6 +165,7 @@ pub fn run() {
       commands::update_item_sources,
       commands::get_trash_count,
       commands::ensure_thumbnail,
+      commands::check_ffmpeg_status,
       commands::e621_clear_credentials,
       commands::e621_get_cred_info,
       commands::e621_set_credentials,

@@ -1,11 +1,12 @@
+import { useEffect, useState, useCallback } from "react";
 import {
   Settings, Database, Shield, RefreshCw, BarChart3, X, Trash2, Pencil,
-  Loader2, Search, Star,
+  Loader2, Search, Star, Film,
  } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   E621CredInfo, SyncStatus, FASyncStatus, TwitterSyncStatus,
-  MaintenanceProgress, DeletedPostInfo, FACreds,
+  MaintenanceProgress, DeletedPostInfo, FACreds, FfmpegStatus,
 } from "../types";
 import { APP_VERSION } from "../constants";
 import { HelpTooltip } from "./HelpTooltip";
@@ -146,6 +147,27 @@ export function SettingsPanel({
   startFaSync, cancelFaSync, startTwitterSync, cancelTwitterSync,
   setConfirmModal, toast,
 }: SettingsPanelProps) {
+  const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null);
+  const [checkingFfmpeg, setCheckingFfmpeg] = useState(false);
+
+  const refreshFfmpegStatus = useCallback(async () => {
+    setCheckingFfmpeg(true);
+    try {
+      const status = await invoke<FfmpegStatus>("check_ffmpeg_status");
+      setFfmpegStatus(status);
+    } catch {
+      setFfmpegStatus({ available: false, version: null, platform: "linux" });
+    } finally {
+      setCheckingFfmpeg(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (showSettings && settingsTab === "general" && ffmpegStatus === null) {
+      refreshFfmpegStatus();
+    }
+  }, [showSettings, settingsTab, ffmpegStatus, refreshFfmpegStatus]);
+
   if (!showSettings) return null;
 
   return (
@@ -235,6 +257,57 @@ export function SettingsPanel({
                     </div>
                   </div>
                 </div>
+                <div className="border-t border-[#1d1b2d] pt-5">
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa] flex items-center gap-1.5">
+                      <Film className="w-3.5 h-3.5 text-[#967abc]" />
+                      Video Thumbnails (ffmpeg)
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={refreshFfmpegStatus}
+                      disabled={checkingFfmpeg}
+                      className="px-2.5 py-1 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white disabled:opacity-40 flex items-center gap-1"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${checkingFfmpeg ? "animate-spin" : ""}`} />
+                      Re-check
+                    </button>
+                  </div>
+                  {ffmpegStatus === null ? (
+                    <div className="text-xs text-[#6f6a80]">Checking for ffmpeg…</div>
+                  ) : ffmpegStatus.available ? (
+                    <div className="flex items-center justify-between p-3 rounded-xl bg-[#0f0f17] border border-green-900/50">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-2 h-2 rounded-full bg-green-500 flex-shrink-0" />
+                        <span className="text-xs text-gray-200 truncate">
+                          ffmpeg detected{ffmpegStatus.version ? ` (${ffmpegStatus.version})` : ""}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-[#6f6a80] flex-shrink-0 ml-2">Video posters enabled</span>
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-[#0f0f17] border border-amber-700/40 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full bg-amber-400 flex-shrink-0" />
+                        <span className="text-xs font-medium text-amber-200">ffmpeg not found on PATH</span>
+                      </div>
+                      <p className="text-xs text-[#9e98aa]">
+                        Install <code className="text-gray-200">ffmpeg</code> to generate static poster thumbnails for local MP4/WebM videos in the library grid.
+                      </p>
+                      <div className="text-[11px] font-mono bg-[#161621] border border-[#1d1b2d] rounded-lg px-2.5 py-2 text-gray-200 select-all">
+                        {ffmpegStatus.platform === "windows"
+                          ? "winget install Gyan.FFmpeg"
+                          : ffmpegStatus.platform === "macos"
+                          ? "brew install ffmpeg"
+                          : "sudo pacman -S ffmpeg   # or: sudo apt install ffmpeg"}
+                      </div>
+                      <p className="text-[11px] text-[#6f6a80]">
+                        After installing, click <b>Re-check</b> (on Windows, restart TailBurrow so PATH refreshes).
+                      </p>
+                    </div>
+                  )}
+                </div>
+
                 <div className="border-t border-[#1d1b2d] pt-5">
                   <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa] mb-3">Developer</h3>
                   <label className="flex items-center gap-2 text-sm text-[#9e98aa] cursor-pointer select-none">
