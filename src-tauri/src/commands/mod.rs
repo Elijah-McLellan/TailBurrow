@@ -20,6 +20,7 @@ mod security;
 mod shutdown;
 mod stats;
 mod sync;
+mod updater;
 
 pub use export::*;
 pub use library_ops::*;
@@ -29,6 +30,7 @@ pub use security::*;
 pub use shutdown::*;
 pub use stats::*;
 pub use sync::*;
+pub use updater::*;
 
 fn open_reader_for_app(app: &tauri::AppHandle) -> Result<(PathBuf, Connection), String> {
     let root = get_root(app)?;
@@ -543,5 +545,60 @@ mod tests {
 
         // Safe Mode still cannot be bypassed via ~rating:e
         assert_eq!(query_item_ids(&conn, "all", "all", "~fox ~rating:e", true), vec![1]);
+    }
+
+    #[test]
+    fn updater_semver_assets_and_sha256sums_work() {
+        assert!(is_newer_version("0.5.0", "0.5.1"));
+        assert!(is_newer_version("0.5.0", "v0.6.0"));
+        assert!(is_newer_version("0.5.0", "1.0.0"));
+        assert!(!is_newer_version("0.5.0", "v0.5.0"));
+        assert!(!is_newer_version("0.5.1", "0.5.0"));
+        assert!(!is_newer_version("0.5.0", "not-a-version"));
+
+        let assets = vec![
+            UpdateAssetInfo {
+                name: "TailBurrow-0.6.0-windows-x64-portable.exe".into(),
+                download_url: "https://github.com/Elijah-McLellan/TailBurrow/releases/download/v0.6.0/TailBurrow-0.6.0-windows-x64-portable.exe".into(),
+                size: 12_000_000,
+            },
+            UpdateAssetInfo {
+                name: "TailBurrow_0.6.0_amd64.AppImage".into(),
+                download_url: "https://github.com/Elijah-McLellan/TailBurrow/releases/download/v0.6.0/TailBurrow_0.6.0_amd64.AppImage".into(),
+                size: 80_000_000,
+            },
+            UpdateAssetInfo {
+                name: "TailBurrow_0.6.0_amd64.deb".into(),
+                download_url: "https://github.com/Elijah-McLellan/TailBurrow/releases/download/v0.6.0/TailBurrow_0.6.0_amd64.deb".into(),
+                size: 10_000_000,
+            },
+        ];
+        assert_eq!(
+            pick_recommended_asset(&assets, "windows").unwrap().name,
+            "TailBurrow-0.6.0-windows-x64-portable.exe"
+        );
+        assert_eq!(
+            pick_recommended_asset(&assets, "linux").unwrap().name,
+            "TailBurrow_0.6.0_amd64.AppImage"
+        );
+
+        let sums = parse_sha256sums(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  TailBurrow-0.6.0-windows-x64-portable.exe\n\
+             BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB *release-assets/TailBurrow_0.6.0_amd64.AppImage\n\
+             invalid-line\n",
+        );
+        assert_eq!(
+            sums.get("TailBurrow-0.6.0-windows-x64-portable.exe").map(String::as_str),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(
+            sums.get("TailBurrow_0.6.0_amd64.AppImage").map(String::as_str),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+
+        assert!(is_trusted_release_url(
+            "https://github.com/Elijah-McLellan/TailBurrow/releases/download/v0.6.0/SHA256SUMS.txt"
+        ));
+        assert!(!is_trusted_release_url("https://evil.example.com/payload.exe"));
     }
 }

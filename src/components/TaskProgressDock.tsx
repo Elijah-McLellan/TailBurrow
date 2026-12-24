@@ -1,12 +1,13 @@
 import { createPortal } from "react-dom";
-import { Archive, BookOpen, Loader2 } from "lucide-react";
+import { Archive, BookOpen, Download, Loader2 } from "lucide-react";
 
 export type ActiveProgressTask = {
   id: string;
-  kind: "zip" | "comics";
+  kind: "zip" | "comics" | "update";
   title: string;
   current: number;
   total: number;
+  progressLabel?: string;
   detail?: string;
 };
 
@@ -18,7 +19,8 @@ export function TaskProgressDock({ tasks }: { tasks: ActiveProgressTask[] }) {
       {tasks.map((task) => {
         const hasTotal = task.total > 0;
         const pct = hasTotal ? Math.min(100, Math.round((task.current / task.total) * 100)) : 0;
-        const Icon = task.kind === "zip" ? Archive : BookOpen;
+        const Icon =
+          task.kind === "zip" ? Archive : task.kind === "update" ? Download : BookOpen;
 
         return (
           <div
@@ -32,7 +34,9 @@ export function TaskProgressDock({ tasks }: { tasks: ActiveProgressTask[] }) {
               </div>
               <div className="flex items-center gap-1.5 flex-shrink-0 text-[11px] font-mono text-[#9e98aa]">
                 <Loader2 className="w-3 h-3 animate-spin text-[#967abc]" />
-                {hasTotal ? (
+                {task.progressLabel ? (
+                  <span>{task.progressLabel}</span>
+                ) : hasTotal ? (
                   <span>
                     {task.current}/{task.total} ({pct}%)
                   </span>

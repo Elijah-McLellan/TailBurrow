@@ -12,6 +12,7 @@ import type {
   AppConfig, ItemDto, LibraryItem, E621Post, PoolInfo, PoolPost, PoolPostsPage,
   Feed, FeedPagingState, SyncStatus, DeletedPostInfo,
   MaintenanceProgress, ZipExportProgress, PoolSyncProgress,
+  UpdateCheckResult, UpdateDownloadProgress, UpdateDownloadResult,
 } from "./types";
 import { APP_VERSION, FEED_PAGE_LIMIT, VIDEO_EXTENSIONS } from "./constants";
 import { mapItemDto } from "./helpers";
@@ -379,6 +380,68 @@ function FavoritesViewerInner() {
   const [poolPostsCache, setPoolPostsCache] = useState<Record<number, { posts: PoolPost[]; total: number }>>({});
   const [devToolsEnabled, setDevToolsEnabled] = useState(() => localStorage.getItem('dev_tools_enabled') === 'true');
   useEffect(() => { localStorage.setItem('dev_tools_enabled', String(devToolsEnabled)); }, [devToolsEnabled]);
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState(() => localStorage.getItem('auto_check_updates') !== 'false');
+  useEffect(() => { localStorage.setItem('auto_check_updates', String(autoCheckUpdates)); }, [autoCheckUpdates]);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateDownloadProgress, setUpdateDownloadProgress] = useState<UpdateDownloadProgress | null>(null);
+  const [downloadedUpdate, setDownloadedUpdate] = useState<UpdateDownloadResult | null>(null);
+
+  const checkForUpdates = useCallback(async (manual = false) => {
+    setCheckingUpdate(true);
+    try {
+      const res = await invoke<UpdateCheckResult>("check_for_updates");
+      setUpdateInfo(res);
+      if (manual) {
+        if (res.update_available) {
+          toast(`Update v${res.latest_version} is available!`, "success");
+        } else {
+          toast(`TailBurrow v${res.current_version} is up to date.`, "success");
+        }
+      }
+    } catch (e) {
+      if (manual) {
+        toast("Update check failed: " + (e instanceof Error ? e.message : String(e)), "error");
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [toast]);
+
+  const downloadRecommendedUpdate = useCallback(async () => {
+    const asset = updateInfo?.recommended_asset;
+    if (!asset || downloadingUpdate) return;
+    setDownloadingUpdate(true);
+    setUpdateDownloadProgress({ downloaded_bytes: 0, total_bytes: asset.size, filename: asset.name });
+    try {
+      const res = await invoke<UpdateDownloadResult>("download_update_asset", {
+        downloadUrl: asset.download_url,
+        filename: asset.name,
+        checksumsUrl: updateInfo?.checksums_url ?? null,
+      });
+      setDownloadedUpdate(res);
+      toast(
+        res.verified
+          ? `Downloaded ${asset.name} (SHA-256 verified).`
+          : `Downloaded ${asset.name} to your Downloads folder.`,
+        "success",
+      );
+    } catch (e) {
+      toast("Update download failed: " + (e instanceof Error ? e.message : String(e)), "error");
+    } finally {
+      setDownloadingUpdate(false);
+      setUpdateDownloadProgress(null);
+    }
+  }, [updateInfo, downloadingUpdate, toast]);
+
+  useEffect(() => {
+    if (!autoCheckUpdates) return;
+    const t = setTimeout(() => {
+      checkForUpdates(false);
+    }, 2500);
+    return () => clearTimeout(t);
+  }, []);
   const comicContainerRef = useRef<HTMLDivElement>(null);
   const poolScrollPositions = useRef<Map<number, number>>(new Map());
 
@@ -765,6 +828,10 @@ function FavoritesViewerInner() {
       if (active && Array.isArray(e.payload) && e.payload.length > 0) {
         setPendingCloseTasks(e.payload);
       }
+    }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
+
+    listen<UpdateDownloadProgress>("update-download-progress", (e) => {
+      if (active) setUpdateDownloadProgress(e.payload);
     }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
 
     return () => {
@@ -1613,6 +1680,15 @@ function FavoritesViewerInner() {
         unfavoriteDeletedPosts={sync.unfavoriteDeletedPosts}
         devToolsEnabled={devToolsEnabled}
         setDevToolsEnabled={setDevToolsEnabled}
+        autoCheckUpdates={autoCheckUpdates}
+        setAutoCheckUpdates={setAutoCheckUpdates}
+        updateInfo={updateInfo}
+        checkingUpdate={checkingUpdate}
+        downloadingUpdate={downloadingUpdate}
+        downloadedUpdate={downloadedUpdate}
+        checkForUpdates={checkForUpdates}
+        downloadRecommendedUpdate={downloadRecommendedUpdate}
+        openExternalUrl={openExternalUrl}
         setConfirmModal={setConfirmModal as (v: unknown) => void}
       />
 
@@ -1781,7 +1857,19 @@ function FavoritesViewerInner() {
 
       {/* Footer */}
       <div className="flex items-center justify-between px-4 py-2 text-xs border-t flex-shrink-0 bg-[#161621] border-[#1d1b2d] text-[#4c4b5a]">
-        <span>TailBurrow v{APP_VERSION}</span>
+        <div className="flex items-center gap-2">
+          <span>TailBurrow v{APP_VERSION}</span>
+          {updateInfo?.update_available && (
+            <button
+              type="button"
+              onClick={() => { setSettingsTab("general"); setShowSettings(true); }}
+              className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#967abc]/20 text-[#d4c2ef] border border-[#967abc]/40 hover:bg-[#967abc]/35 transition-colors"
+              title={`Update to v${updateInfo.latest_version}`}
+            >
+              Update v{updateInfo.latest_version} available
+            </button>
+          )}
+        </div>
         <span>
           {activeTab === 'comics'
             ? selectedPool
@@ -1818,6 +1906,20 @@ function FavoritesViewerInner() {
                 current: autoPoolProgress.current,
                 total: autoPoolProgress.total,
                 detail: autoPoolProgress.message,
+              }
+            : null,
+          downloadingUpdate && updateDownloadProgress
+            ? {
+                id: "app-update",
+                kind: "update" as const,
+                title: "Downloading Update",
+                current: updateDownloadProgress.downloaded_bytes,
+                total: updateDownloadProgress.total_bytes,
+                progressLabel:
+                  updateDownloadProgress.total_bytes > 0
+                    ? `${(updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} / ${(updateDownloadProgress.total_bytes / (1024 * 1024)).toFixed(1)} MB`
+                    : `${(updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} MB`,
+                detail: updateDownloadProgress.filename,
               }
             : null,
         ].filter(Boolean) as ActiveProgressTask[])}

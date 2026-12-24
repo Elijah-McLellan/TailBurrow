@@ -222,6 +222,9 @@ pub fn run() {
       commands::reveal_library_file,
       commands::export_items_zip,
       commands::confirm_safe_shutdown,
+      commands::check_for_updates,
+      commands::download_update_asset,
+      commands::reveal_downloaded_update,
       commands::get_media_url,
     ])
     .run(tauri::generate_context!())

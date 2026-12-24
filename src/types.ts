@@ -220,3 +220,33 @@ export type FfmpegStatus = {
   version: string | null;
   platform: string;
 };
+
+export type UpdateAssetInfo = {
+  name: string;
+  download_url: string;
+  size: number;
+};
+
+export type UpdateCheckResult = {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  published_at: string | null;
+  recommended_asset: UpdateAssetInfo | null;
+  checksums_url: string | null;
+  all_assets: UpdateAssetInfo[];
+};
+
+export type UpdateDownloadProgress = {
+  downloaded_bytes: number;
+  total_bytes: number;
+  filename: string;
+};
+
+export type UpdateDownloadResult = {
+  saved_path: string;
+  sha256: string;
+  verified: boolean;
+};

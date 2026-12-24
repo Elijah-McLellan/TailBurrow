@@ -1,12 +1,13 @@
 import { useEffect, useState, useCallback } from "react";
 import {
   Settings, Database, Shield, RefreshCw, BarChart3, X, Trash2, Pencil,
-  Loader2, Search, Star, Film,
+  Loader2, Search, Star, Film, Download, ExternalLink, FolderOpen, CheckCircle2,
  } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   E621CredInfo, SyncStatus, FASyncStatus, TwitterSyncStatus,
   MaintenanceProgress, DeletedPostInfo, FACreds, FfmpegStatus,
+  UpdateCheckResult, UpdateDownloadResult,
 } from "../types";
 import { APP_VERSION } from "../constants";
 import { HelpTooltip } from "./HelpTooltip";
@@ -38,6 +39,15 @@ interface SettingsPanelProps {
   loadTrash: () => Promise<void>;
   devToolsEnabled: boolean;
   setDevToolsEnabled: (v: boolean) => void;
+  autoCheckUpdates: boolean;
+  setAutoCheckUpdates: (v: boolean) => void;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdate: boolean;
+  downloadingUpdate: boolean;
+  downloadedUpdate: UpdateDownloadResult | null;
+  checkForUpdates: (manual?: boolean) => Promise<void>;
+  downloadRecommendedUpdate: () => Promise<void>;
+  openExternalUrl: (url: string) => Promise<void>;
 
   // Credentials
   e621CredInfo: E621CredInfo;
@@ -125,6 +135,8 @@ export function SettingsPanel({
   libraryRoot, trashCount, sortOrder, setSortOrder, itemsPerPage,
   gridColumns, blacklist, setBlacklist, setGridColumns,
   changeLibraryRoot, unloadLibrary, handlePageSizeChange, loadTrash, devToolsEnabled, setDevToolsEnabled,
+  autoCheckUpdates, setAutoCheckUpdates, updateInfo, checkingUpdate,
+  downloadingUpdate, downloadedUpdate, checkForUpdates, downloadRecommendedUpdate, openExternalUrl,
   e621CredInfo, apiUsername, setApiUsername, apiKey, setApiKey,
   verifyingE621, e621AuthError, setE621AuthError,
   isEditingE621, setIsEditingE621,
@@ -306,6 +318,110 @@ export function SettingsPanel({
                       </p>
                     </div>
                   )}
+                </div>
+
+                <div className="border-t border-[#1d1b2d] pt-5">
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa] flex items-center gap-1.5">
+                      <Download className="w-3.5 h-3.5 text-[#967abc]" />
+                      Updates
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => checkForUpdates(true)}
+                      disabled={checkingUpdate || downloadingUpdate}
+                      className="px-2.5 py-1 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white disabled:opacity-40 flex items-center gap-1"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${checkingUpdate ? "animate-spin" : ""}`} />
+                      {checkingUpdate ? "Checking…" : "Check Now"}
+                    </button>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-[#0f0f17] border border-[#1d1b2d] space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-[#9e98aa]">
+                        Current version: <span className="font-mono text-white">v{APP_VERSION}</span>
+                      </span>
+                      {updateInfo && (
+                        updateInfo.update_available ? (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#967abc]/25 text-[#d4c2ef] border border-[#967abc]/40">
+                            v{updateInfo.latest_version} available
+                          </span>
+                        ) : (
+                          <span className="text-green-400 flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Up to date
+                          </span>
+                        )
+                      )}
+                    </div>
+
+                    {updateInfo?.update_available && (
+                      <div className="space-y-2.5 pt-2 border-t border-[#1d1b2d]">
+                        {updateInfo.release_notes && (
+                          <div className="max-h-36 overflow-y-auto rounded-lg bg-[#161621] border border-[#1d1b2d] p-2.5 text-[11px] text-[#c7c2d2] whitespace-pre-wrap leading-relaxed">
+                            {updateInfo.release_notes}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {updateInfo.recommended_asset && (
+                            <button
+                              type="button"
+                              onClick={downloadRecommendedUpdate}
+                              disabled={downloadingUpdate}
+                              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#967abc] hover:bg-[#967abc]/80 text-white disabled:opacity-50 flex items-center gap-1.5"
+                            >
+                              {downloadingUpdate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                              {downloadingUpdate
+                                ? "Downloading…"
+                                : `Download ${updateInfo.recommended_asset.name}`}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openExternalUrl(updateInfo.release_url)}
+                            className="px-3 py-1.5 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white flex items-center gap-1.5"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Release Page
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {downloadedUpdate && (
+                      <div className="p-2.5 rounded-lg bg-green-950/30 border border-green-900/50 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-green-300 font-medium flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Downloaded{downloadedUpdate.verified ? " & SHA-256 verified" : ""}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => invoke("reveal_downloaded_update", { path: downloadedUpdate.saved_path }).catch((e) => toast(String(e), "error"))}
+                            className="px-2 py-1 rounded bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[11px] text-gray-200 flex items-center gap-1"
+                          >
+                            <FolderOpen className="w-3 h-3" />
+                            Reveal in Folder
+                          </button>
+                        </div>
+                        <div className="text-[11px] text-[#9e98aa] break-all font-mono">
+                          {downloadedUpdate.saved_path}
+                        </div>
+                      </div>
+                    )}
+
+                    <label className="flex items-center gap-2 text-xs text-[#9e98aa] cursor-pointer select-none pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setAutoCheckUpdates(!autoCheckUpdates)}
+                        className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${autoCheckUpdates ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}
+                      >
+                        {autoCheckUpdates && <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
+                      </button>
+                      <span>Check for updates on startup</span>
+                    </label>
+                  </div>
                 </div>
 
                 <div className="border-t border-[#1d1b2d] pt-5">

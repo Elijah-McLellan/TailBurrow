@@ -4,6 +4,8 @@ pub(super) static ACTIVE_ZIP_EXPORTS: AtomicUsize = AtomicUsize::new(0);
 pub(super) static ZIP_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_POOL_SYNCS: AtomicUsize = AtomicUsize::new(0);
 pub(super) static POOL_SYNC_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub(super) static ACTIVE_UPDATE_DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
+pub(super) static UPDATE_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 pub static ALLOW_APP_CLOSE: AtomicBool = AtomicBool::new(false);
 
 pub(super) struct AtomicCounterGuard(&'static AtomicUsize);
@@ -64,12 +66,17 @@ pub fn active_background_tasks(app: &tauri::AppHandle) -> Vec<String> {
         active.push("Comic Sync".to_string());
     }
 
+    if ACTIVE_UPDATE_DOWNLOADS.load(Ordering::SeqCst) > 0 {
+        active.push("Update Download".to_string());
+    }
+
     active
 }
 
 pub fn request_cancel_all_background_tasks(app: &tauri::AppHandle) {
     ZIP_CANCEL_REQUESTED.store(true, Ordering::SeqCst);
     POOL_SYNC_CANCEL_REQUESTED.store(true, Ordering::SeqCst);
+    UPDATE_CANCEL_REQUESTED.store(true, Ordering::SeqCst);
 
     if let Some(sync_state) = app.try_state::<Arc<Mutex<SyncState>>>() {
         if let Ok(mut st) = sync_state.lock() {
