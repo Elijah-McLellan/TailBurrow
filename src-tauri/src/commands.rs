@@ -1262,10 +1262,21 @@ pub fn get_trash_count(app: tauri::AppHandle) -> Result<u32, String> {
 }
 
 #[tauri::command]
-pub fn get_trashed_items(app: tauri::AppHandle) -> Result<Vec<ItemDto>, String> {
+pub fn get_trashed_items(app: tauri::AppHandle, safe_mode: Option<bool>) -> Result<Vec<ItemDto>, String> {
     let root = get_root(&app)?;
+    let safe_only = safe_mode.unwrap_or(false);
     with_db(&app, |conn| {
-      let mut stmt = conn.prepare(
+      let sql = if safe_only {
+          r#"
+          SELECT
+            i.item_id, i.source, i.source_id, i.remote_url, i.file_rel, i.ext,
+            i.rating, i.fav_count, i.score_total, i.created_at, i.added_at,
+            '', '', '' -- We don't need tags/sources for the trash view usually
+          FROM items i
+          WHERE i.trashed_at IS NOT NULL AND i.rating = 's'
+          ORDER BY i.trashed_at DESC
+          "#
+      } else {
           r#"
           SELECT
             i.item_id, i.source, i.source_id, i.remote_url, i.file_rel, i.ext,
@@ -1275,7 +1286,8 @@ pub fn get_trashed_items(app: tauri::AppHandle) -> Result<Vec<ItemDto>, String> 
           WHERE i.trashed_at IS NOT NULL
           ORDER BY i.trashed_at DESC
           "#
-      ).map_err(|e| e.to_string())?;
+      };
+      let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
 
       let media_server = app.state::<crate::media_server::MediaServer>().inner().clone();
       let thumb_cache_dir = root.join(".cache").join("thumbs");
@@ -1541,13 +1553,15 @@ pub fn copy_library_image(app: tauri::AppHandle, item_id: i64) -> Result<(), Str
 }
 
 #[tauri::command]
-pub fn get_library_stats(app: tauri::AppHandle) -> Result<u32, String> {
+pub fn get_library_stats(app: tauri::AppHandle, safe_mode: Option<bool>) -> Result<u32, String> {
+    let safe_only = safe_mode.unwrap_or(false);
     with_db(&app, |conn| {
-        let count: u32 = conn.query_row(
-            "SELECT COUNT(*) FROM items WHERE trashed_at IS NULL",
-            [],
-            |row| row.get(0),
-        ).map_err(|e| e.to_string())?;
+        let sql = if safe_only {
+            "SELECT COUNT(*) FROM items WHERE trashed_at IS NULL AND rating = 's'"
+        } else {
+            "SELECT COUNT(*) FROM items WHERE trashed_at IS NULL"
+        };
+        let count: u32 = conn.query_row(sql, [], |row| row.get(0)).map_err(|e| e.to_string())?;
         Ok(count)
     })
 }
@@ -1599,6 +1613,116 @@ pub fn update_item_sources(app: tauri::AppHandle, item_id: i64, sources: Vec<Str
     })
 }
 
+fn build_list_items_where_clauses(
+    rating_filter: &str,
+    source_filter: &str,
+    search_query: &str,
+    safe_mode: bool,
+) -> (Vec<String>, Vec<String>) {
+    let mut params_store: Vec<String> = vec![];
+    let mut where_clauses: Vec<String> = vec![];
+
+    // --- 1. RATING / SAFE MODE FILTER ---
+    if safe_mode {
+        where_clauses.push("i.rating = 's'".to_string());
+    } else if rating_filter != "all" {
+        if rating_filter == "nsfw" {
+            where_clauses.push("(i.rating = 'q' OR i.rating = 'e')".to_string());
+        } else {
+            params_store.push(rating_filter.to_string());
+            where_clauses.push(format!("i.rating = ?{}", params_store.len()));
+        }
+    }
+
+    // --- 2. SOURCE FILTER ---
+    if source_filter != "all" {
+        params_store.push(source_filter.to_string());
+        where_clauses.push(format!("i.source = ?{}", params_store.len()));
+    }
+
+    // --- 3. TAG SEARCH ---
+    for term in search_query.split_whitespace() {
+        if term.starts_with("-type:") {
+            let val = term.replace("-type:", "").to_lowercase();
+            match val.as_str() {
+                "image" | "img" => where_clauses.push("NOT (i.ext IN ('jpg', 'jpeg', 'png', 'webp'))".to_string()),
+                "video" | "vid" => where_clauses.push("NOT (i.ext IN ('mp4', 'webm'))".to_string()),
+                "gif" => where_clauses.push("i.ext != 'gif'".to_string()),
+                _ => {}
+            }
+        } else if term.starts_with("type:") {
+            let val = term.replace("type:", "").to_lowercase();
+            match val.as_str() {
+                "image" | "img" => where_clauses.push("(i.ext IN ('jpg', 'jpeg', 'png', 'webp'))".to_string()),
+                "video" | "vid" => where_clauses.push("(i.ext IN ('mp4', 'webm'))".to_string()),
+                "gif" => where_clauses.push("(i.ext = 'gif')".to_string()),
+                _ => {}
+            }
+        } else if term.starts_with("-ext:") {
+            let val = term.replace("-ext:", "").to_lowercase();
+            params_store.push(val);
+            where_clauses.push(format!("i.ext != ?{}", params_store.len()));
+        } else if term.starts_with("ext:") {
+            let val = term.replace("ext:", "").to_lowercase();
+            params_store.push(val);
+            where_clauses.push(format!("i.ext = ?{}", params_store.len()));
+        } else if term.starts_with("rating:") {
+            if safe_mode {
+                continue;
+            }
+            let val = term.replace("rating:", "").to_lowercase();
+            let r = match val.as_str() {
+                "safe" | "s" => "s",
+                "questionable" | "q" => "q",
+                "explicit" | "e" => "e",
+                _ => "s",
+            };
+            params_store.push(r.to_string());
+            where_clauses.push(format!("i.rating = ?{}", params_store.len()));
+        } else if term.starts_with("-rating:") {
+            if safe_mode {
+                continue;
+            }
+            let val = term.replace("-rating:", "").to_lowercase();
+            let r = match val.as_str() {
+                "safe" | "s" => "s",
+                "questionable" | "q" => "q",
+                "explicit" | "e" => "e",
+                _ => "s",
+            };
+            params_store.push(r.to_string());
+            where_clauses.push(format!("i.rating != ?{}", params_store.len()));
+        } else if term.starts_with("source:") || term.starts_with("order:") {
+            continue;
+        } else if term.starts_with('-') {
+            let tag = term.trim_start_matches('-').to_lowercase();
+            params_store.push(tag);
+            where_clauses.push(format!(
+                "NOT EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name = ?{})",
+                params_store.len()
+            ));
+        } else {
+            let tag = term.to_lowercase();
+            if tag.contains('*') {
+                let like_tag = tag.replace('*', "%");
+                params_store.push(like_tag);
+                where_clauses.push(format!(
+                    "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name LIKE ?{})",
+                    params_store.len()
+                ));
+            } else {
+                params_store.push(tag);
+                where_clauses.push(format!(
+                    "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name = ?{})",
+                    params_store.len()
+                ));
+            }
+        }
+    }
+
+    (where_clauses, params_store)
+}
+
 #[tauri::command]
 pub fn list_items(
     app: tauri::AppHandle,
@@ -1608,6 +1732,7 @@ pub fn list_items(
     rating: Option<String>,
     source: Option<String>,
     order: Option<String>,
+    safe_mode: Option<bool>,
 ) -> Result<Vec<ItemDto>, String> {
     let limit = limit.unwrap_or(100);
     let offset = offset.unwrap_or(0);
@@ -1615,6 +1740,7 @@ pub fn list_items(
     let rating_filter = rating.unwrap_or("all".to_string());
     let source_filter = source.unwrap_or("all".to_string());
     let sort_order = order.unwrap_or("newest".to_string());
+    let safe_only = safe_mode.unwrap_or(false);
 
     let root = get_root(&app)?;
 
@@ -1636,117 +1762,8 @@ pub fn list_items(
           "#
       );
 
-      let mut params_store: Vec<String> = vec![]; 
-      let mut where_clauses: Vec<String> = vec![];
-
-      // --- 1. RATING FILTER ---
-      if rating_filter != "all" {
-          if rating_filter == "nsfw" {
-              where_clauses.push("(i.rating = 'q' OR i.rating = 'e')".to_string());
-          } else {
-              params_store.push(rating_filter);
-              where_clauses.push(format!("i.rating = ?{}", params_store.len()));
-          }
-      }
-
-      // --- 2. SOURCE FILTER ---
-      if source_filter != "all" {
-          params_store.push(source_filter);
-          where_clauses.push(format!("i.source = ?{}", params_store.len()));
-      }
-
-      // --- 3. TAG SEARCH ---
-      let terms: Vec<&str> = search_query.split_whitespace().collect();
-      for term in terms {
-          // --- 1. NEGATED TYPE (-type:image) ---
-          if term.starts_with("-type:") {
-              let val = term.replace("-type:", "").to_lowercase();
-              match val.as_str() {
-                  "image" | "img" => where_clauses.push("NOT (i.ext IN ('jpg', 'jpeg', 'png', 'webp'))".to_string()),
-                  "video" | "vid" => where_clauses.push("NOT (i.ext IN ('mp4', 'webm'))".to_string()),
-                  "gif" => where_clauses.push("i.ext != 'gif'".to_string()),
-                  _ => {}
-              }
-          }
-          // --- 2. POSITIVE TYPE (type:video) ---
-          else if term.starts_with("type:") {
-              let val = term.replace("type:", "").to_lowercase();
-              match val.as_str() {
-                  "image" | "img" => where_clauses.push("(i.ext IN ('jpg', 'jpeg', 'png', 'webp'))".to_string()),
-                  "video" | "vid" => where_clauses.push("(i.ext IN ('mp4', 'webm'))".to_string()),
-                  "gif" => where_clauses.push("(i.ext = 'gif')".to_string()),
-                  _ => {}
-              }
-          }
-          // --- 3. NEGATED EXTENSION (-ext:png) ---
-          else if term.starts_with("-ext:") {
-              let val = term.replace("-ext:", "").to_lowercase();
-              params_store.push(val);
-              where_clauses.push(format!("i.ext != ?{}", params_store.len()));
-          }
-          // --- 4. POSITIVE EXTENSION (ext:png) ---
-          else if term.starts_with("ext:") {
-              let val = term.replace("ext:", "").to_lowercase();
-              params_store.push(val);
-              where_clauses.push(format!("i.ext = ?{}", params_store.len()));
-          }
-          // --- 5. META TAGS (rating, source, order - ignored here, handled by params) ---
-          // We skip these so they don't get treated as generic tags
-          else if term.starts_with("rating:") {
-              let val = term.replace("rating:", "").to_lowercase();
-              // Map common aliases
-              let r = match val.as_str() {
-                  "safe" | "s" => "s",
-                  "questionable" | "q" => "q",
-                  "explicit" | "e" => "e",
-                  _ => "s"
-              };
-              params_store.push(r.to_string());
-              where_clauses.push(format!("i.rating = ?{}", params_store.len()));
-          }
-          else if term.starts_with("-rating:") {
-              let val = term.replace("-rating:", "").to_lowercase();
-              let r = match val.as_str() {
-                  "safe" | "s" => "s",
-                  "questionable" | "q" => "q",
-                  "explicit" | "e" => "e",
-                  _ => "s"
-              };
-              params_store.push(r.to_string());
-              where_clauses.push(format!("i.rating != ?{}", params_store.len()));
-          }
-          else if term.starts_with("source:") || term.starts_with("order:") {
-              continue;
-          }
-          // --- 6. NEGATED TAG (-tag) ---
-          else if term.starts_with("-") {
-              let tag = term.trim_start_matches("-").to_lowercase();
-              params_store.push(tag);
-              where_clauses.push(format!(
-                  "NOT EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name = ?{})", 
-                  params_store.len()
-              ));
-          }
-          // --- 7. REGULAR TAG (tag) ---
-          else {
-              let tag = term.to_lowercase();
-              if tag.contains("*") {
-                  let like_tag = tag.replace("*", "%");
-                  params_store.push(like_tag);
-                  where_clauses.push(format!(
-                      "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name LIKE ?{})", 
-                      params_store.len()
-                  ));
-              } else {
-                  params_store.push(tag);
-                  where_clauses.push(format!(
-                      "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name = ?{})", 
-                      params_store.len()
-                  ));
-              }
-          }
-          
-      }
+      let (where_clauses, params_store) =
+          build_list_items_where_clauses(&rating_filter, &source_filter, &search_query, safe_only);
 
       // --- APPLY WHERE ---
       if !where_clauses.is_empty() {
@@ -4025,4 +4042,129 @@ pub fn get_media_url(app: AppHandle, path: String) -> Result<Option<String>, Str
     let root = get_root(&app)?;
     let media_server = app.state::<crate::media_server::MediaServer>();
     Ok(media_server.url_for_file(&root, std::path::Path::new(&path)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn seed_test_db() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+
+        let samples = [
+            (1, "e621", "101", "media/1.png", "png", "s", "fox"),
+            (2, "e621", "102", "media/2.png", "png", "q", "fox"),
+            (3, "e621", "103", "media/3.mp4", "mp4", "e", "fox"),
+            (4, "furaffinity", "104", "media/4.jpg", "jpg", "s", "wolf"),
+            (5, "local", "105", "media/5.webm", "webm", "e", "wolf"),
+        ];
+
+        for (id, src, sid, rel, ext, rating, tag) in samples {
+            conn.execute(
+                "INSERT INTO items (item_id, source, source_id, file_rel, ext, rating, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '2026-01-01T00:00:00Z')",
+                rusqlite::params![id, src, sid, rel, ext, rating],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT OR IGNORE INTO tags (name, type) VALUES (?1, 'species')",
+                rusqlite::params![tag],
+            )
+            .unwrap();
+            let tag_id: i64 = conn
+                .query_row("SELECT tag_id FROM tags WHERE name = ?1", [tag], |r| r.get(0))
+                .unwrap();
+            conn.execute(
+                "INSERT INTO item_tags (item_id, tag_id) VALUES (?1, ?2)",
+                rusqlite::params![id, tag_id],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    fn query_item_ids(
+        conn: &rusqlite::Connection,
+        rating_filter: &str,
+        source_filter: &str,
+        search_query: &str,
+        safe_mode: bool,
+    ) -> Vec<i64> {
+        let (clauses, params) =
+            build_list_items_where_clauses(rating_filter, source_filter, search_query, safe_mode);
+        let mut sql = String::from("SELECT i.item_id FROM items i WHERE i.trashed_at IS NULL");
+        if !clauses.is_empty() {
+            sql.push_str(" AND ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        sql.push_str(" ORDER BY i.item_id ASC");
+        let db_params: Vec<&dyn rusqlite::ToSql> =
+            params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut stmt = conn.prepare(&sql).unwrap();
+        stmt.query_map(&*db_params, |r| r.get::<_, i64>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn safe_mode_cannot_be_bypassed_by_rating_tokens() {
+        let conn = seed_test_db();
+
+        // Normal mode returns all items
+        assert_eq!(query_item_ids(&conn, "all", "all", "", false), vec![1, 2, 3, 4, 5]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "rating:e", false), vec![3, 5]);
+
+        // Safe mode returns only rating='s' items, even if rating:e / -rating:s / nsfw is requested
+        assert_eq!(query_item_ids(&conn, "all", "all", "", true), vec![1, 4]);
+        assert_eq!(query_item_ids(&conn, "nsfw", "all", "rating:e -rating:s", true), vec![1, 4]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "fox rating:e", true), vec![1]);
+    }
+
+    #[test]
+    fn random_shuffle_pagination_has_no_duplicates_or_gaps() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        for id in 1..=25i64 {
+            conn.execute(
+                "INSERT INTO items (item_id, source, source_id, file_rel, ext, rating, added_at)
+                 VALUES (?1, 'e621', ?2, ?3, 'png', 's', '2026-01-01T00:00:00Z')",
+                rusqlite::params![id, id.to_string(), format!("media/{id}.png")],
+            )
+            .unwrap();
+        }
+
+        let mut expected_seed = None;
+        let mut seen = HashSet::new();
+        let mut total = 0;
+
+        for page in 0..3 {
+            let offset = page * 10;
+            let seed = random_shuffle_seed(offset == 0);
+            if page == 0 {
+                expected_seed = Some(seed);
+            } else {
+                assert_eq!(Some(seed), expected_seed);
+            }
+            let (m, a) = seed;
+            let sql = format!(
+                "SELECT i.item_id FROM items i ORDER BY ((i.item_id * {} + {}) % 2147483647), i.item_id ASC LIMIT 10 OFFSET {}",
+                m, a, offset
+            );
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let ids: Vec<i64> = stmt
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            for id in ids {
+                assert!(seen.insert(id), "duplicate id {id} across random pages");
+                total += 1;
+            }
+        }
+        assert_eq!(total, 25);
+        assert_eq!(seen.len(), 25);
+    }
 }

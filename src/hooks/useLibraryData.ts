@@ -85,7 +85,7 @@ export interface UseLibraryDataReturn {
   filterKeyRef: React.MutableRefObject<string>;
 }
 
-export function useLibraryData(): UseLibraryDataReturn {
+export function useLibraryData(safeMode = false): UseLibraryDataReturn {
   const { toast } = useToast();
 
   // Core data
@@ -136,13 +136,15 @@ export function useLibraryData(): UseLibraryDataReturn {
   const selectedTagsRef = useRef(selectedTags);
   const filterSourceRef = useRef(filterSource);
   const sortOrderRef = useRef(sortOrder);
-  const safeModeRef = useRef(false);
+  const safeModeRef = useRef(safeMode);
+  safeModeRef.current = safeMode;
   const itemsPerPageRef = useRef(itemsPerPage);
 
   useEffect(() => { searchTagsRef.current = searchTags; }, [searchTags]);
   useEffect(() => { selectedTagsRef.current = selectedTags; }, [selectedTags]);
   useEffect(() => { filterSourceRef.current = filterSource; }, [filterSource]);
   useEffect(() => { sortOrderRef.current = sortOrder; }, [sortOrder]);
+  useEffect(() => { safeModeRef.current = safeMode; }, [safeMode]);
   useEffect(() => { itemsPerPageRef.current = itemsPerPage; }, [itemsPerPage]);
   useEffect(() => { currentIndexRef.current = currentIndex; }, [currentIndex]);
   useEffect(() => { hasMoreRef.current = hasMoreItems; }, [hasMoreItems]);
@@ -169,9 +171,13 @@ export function useLibraryData(): UseLibraryDataReturn {
 
     try {
       const offset = append ? itemsRef.current.length : 0;
+      const safeOnly = safeModeRef.current;
       let combinedSearch = [searchTagsRef.current, ...selectedTagsRef.current].join(" ").trim();
-      if (safeModeRef.current && !combinedSearch.includes("rating:")) {
-        combinedSearch = combinedSearch ? `${combinedSearch} rating:s` : "rating:s";
+      if (safeOnly) {
+        combinedSearch = combinedSearch
+          .split(/\s+/)
+          .filter(t => t && !/^-?rating:/i.test(t))
+          .join(" ");
       }
       const rows = await invoke<ItemDto[]>("list_items", {
         limit,
@@ -179,12 +185,13 @@ export function useLibraryData(): UseLibraryDataReturn {
         search: combinedSearch,
         source: filterSourceRef.current,
         order: sortOrderRef.current,
+        safeMode: safeOnly,
       });
 
       if (requestId !== loadRequestIdRef.current) return;
 
       if (!append) {
-        const total = await invoke<number>("get_library_stats");
+        const total = await invoke<number>("get_library_stats", { safeMode: safeOnly });
         if (requestId !== loadRequestIdRef.current) return;
         setTotalDatabaseItems(total);
       }

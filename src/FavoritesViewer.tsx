@@ -46,7 +46,7 @@ type SettingsTab = 'general' | 'credentials' | 'security' | 'maintenance';
 function FavoritesViewerInner() {
   const { toasts, toast, dismissToast } = useToast();
   const lock = useAppLock();
-  const lib = useLibraryData();
+  const lib = useLibraryData(lock.safeMode);
   const sync = useSyncState(lib.loadData);
 
   // Persist settings to backend (debounced so resize drags / typing don't flood disk writes)
@@ -522,10 +522,10 @@ function FavoritesViewerInner() {
   const [trashCount, setTrashCount] = useState(0);
 
   const loadTrash = useCallback(async () => {
-    const rows = await invoke<ItemDto[]>("get_trashed_items");
+    const rows = await invoke<ItemDto[]>("get_trashed_items", { safeMode: lock.safeMode });
     setTrashedItems(rows.map(mapItemDto));
     setShowTrashModal(true);
-  }, []);
+  }, [lock.safeMode]);
 
   const handleRestore = useCallback(async (itemId: number) => {
     await invoke("restore_item", { itemId });
