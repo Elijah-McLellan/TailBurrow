@@ -4,7 +4,7 @@ import {
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock, Maximize,
 } from "lucide-react";
 import Masonry from "react-masonry-css";
-import type { LibraryItem, PoolInfo } from "../types";
+import type { LibraryItem, PoolInfo, ZipExportProgress } from "../types";
 import { getDisplayArtists, getSocialMediaName } from "../helpers";
 import { GridItem } from "./GridItem";
 import { TagSection } from "./TagSection";
@@ -69,6 +69,7 @@ interface LibraryPanelProps {
   bulkTrash: () => Promise<void>;
   exportSelectedZip: () => Promise<void>;
   exportingZip: boolean;
+  zipProgress: ZipExportProgress | null;
   deleteCurrentItem: () => Promise<void>;
   openPool: (pool: PoolInfo) => Promise<void>;
   toggleTagAndSearch: (tag: string) => void;
@@ -103,7 +104,7 @@ export function LibraryPanel({
   loadMoreItems, goToPrev, goToNext,
   handleItemSelect, handleGridClick, handleLibraryDetailResize,
   selectAll, deselectAll,
-  openEditModal, bulkTrash, exportSelectedZip, exportingZip, deleteCurrentItem, openPool,
+  openEditModal, bulkTrash, exportSelectedZip, exportingZip, zipProgress, deleteCurrentItem, openPool,
   toggleTagAndSearch,
   detailVideoRef, fullscreenVideoRef, savedVideoTimeRef,
   speedSliderRef, openExternalUrl,
@@ -216,7 +217,11 @@ export function LibraryPanel({
               <button onClick={() => { setBulkTagMode('remove'); setBulkTagInput(''); setShowBulkTagModal(true); }} className="px-3 py-1.5 text-xs rounded-lg bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white transition-colors flex items-center gap-1.5"><Tag className="w-3.5 h-3.5" />Remove Tag</button>
               <button onClick={exportSelectedZip} disabled={exportingZip} className="px-3 py-1.5 text-xs rounded-lg bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                 {exportingZip ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Archive className="w-3.5 h-3.5" />}
-                {exportingZip ? "Exporting..." : "Export ZIP"}
+                {exportingZip
+                  ? zipProgress && zipProgress.total > 0
+                    ? `Exporting ${zipProgress.current}/${zipProgress.total}`
+                    : "Exporting..."
+                  : "Export ZIP"}
               </button>
               <button onClick={() => setConfirmModal({ title: "Bulk Trash", message: `Move ${selectedItemIds.size} selected items to trash?`, okLabel: "Move to Trash", onConfirm: bulkTrash })} className="px-3 py-1.5 text-xs rounded-lg bg-red-900/50 hover:bg-red-600 text-red-200 hover:text-white transition-colors flex items-center gap-1.5"><Trash2 className="w-3.5 h-3.5" />Trash</button>
               <div className="w-px h-6 bg-[#1d1b2d]" />

@@ -117,6 +117,7 @@ export type E621Post = {
   rating: string;
   created_at: string;
   sources: string[];
+  pools?: number[];
   is_favorited: boolean;
   tags: {
     general: string[];
@@ -143,4 +144,17 @@ export type DeletedPostInfo = {
   item_id: number;
   reason: string;
   tag_applied: string;
+};
+
+export type ZipExportProgress = {
+  current: number;
+  total: number;
+  filename: string;
+};
+
+export type PoolSyncProgress = {
+  running: boolean;
+  current: number;
+  total: number;
+  message: string;
 };

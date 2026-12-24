@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -10,7 +11,7 @@ import {
 import type {
   AppConfig, ItemDto, LibraryItem, E621Post, PoolInfo, PoolPost, PoolPostsPage,
   Feed, FeedPagingState, SyncStatus, DeletedPostInfo,
-  MaintenanceProgress,
+  MaintenanceProgress, ZipExportProgress, PoolSyncProgress,
 } from "./types";
 import { APP_VERSION, FEED_PAGE_LIMIT, VIDEO_EXTENSIONS } from "./constants";
 import { mapItemDto } from "./helpers";
@@ -39,6 +40,8 @@ import { ImageContextMenu } from "./components/ImageContextMenu";
 import type { ImageMenuState } from "./components/ImageContextMenu";
 import { DarkSelect } from "./components/DarkSelect";
 import { TrashModal } from "./components/TrashModal";
+import { TaskProgressDock } from "./components/TaskProgressDock";
+import type { ActiveProgressTask } from "./components/TaskProgressDock";
 
 type SettingsTab = 'general' | 'credentials' | 'security' | 'maintenance';
 
@@ -69,6 +72,8 @@ function FavoritesViewerInner() {
   const [imageMenu, setImageMenu] = useState<ImageMenuState>(null);
   const [syncingAll, setSyncingAll] = useState(false);
   const [exportingZip, setExportingZip] = useState(false);
+  const [zipProgress, setZipProgress] = useState<ZipExportProgress | null>(null);
+  const [autoPoolProgress, setAutoPoolProgress] = useState<PoolSyncProgress | null>(null);
 
   // ─── Feeds ───
   const [feeds, setFeeds] = useState<Feed[]>([]);
@@ -229,7 +234,7 @@ function FavoritesViewerInner() {
           await invoke("add_e621_post", { post: {
             id: post.id, file_url: post.file.url, file_ext: post.file.ext, file_md5: post.file.md5,
             rating: post.rating, fav_count: post.fav_count, score_total: post.score.total,
-            created_at: post.created_at, sources: post.sources || [],
+            created_at: post.created_at, sources: post.sources || [], pools: post.pools || [],
             tags: { general: post.tags.general, species: post.tags.species, character: post.tags.character, artist: post.tags.artist, meta: post.tags.meta, lore: post.tags.lore, copyright: post.tags.copyright },
           }});
           await lib.loadData(false);
@@ -372,7 +377,7 @@ function FavoritesViewerInner() {
   const [comicScale, setComicScale] = useState(100);
   const [comicAutoscroll, setComicAutoscroll] = useState(false);
   const [comicAutoscrollSpeed, setComicAutoscrollSpeed] = useState(1);
-  const [poolScanProgress, setPoolScanProgress] = useState<{ current: number; total: number } | null>(null);
+  const [poolScanProgress, setPoolScanProgress] = useState<{ current: number; total: number; message?: string } | null>(null);
   const [poolPostsCache, setPoolPostsCache] = useState<Record<number, { posts: PoolPost[]; total: number }>>({});
   const [devToolsEnabled, setDevToolsEnabled] = useState(() => localStorage.getItem('dev_tools_enabled') === 'true');
   useEffect(() => { localStorage.setItem('dev_tools_enabled', String(devToolsEnabled)); }, [devToolsEnabled]);
@@ -415,23 +420,33 @@ function FavoritesViewerInner() {
   const loadPools = useCallback(async () => {
     if (!sync.e621CredInfo.username || !sync.e621CredInfo.has_api_key) { toast("Set e621 credentials in Settings first.", "error"); return; }
     setPoolsLoading(true);
-    setPoolScanProgress({ current: 0, total: 0 });
+    setPoolScanProgress({ current: 0, total: 0, message: "Checking known comics…" });
     try {
       const knownPoolIds: number[] = await invoke("get_known_pool_ids");
 
-      // Refresh metadata/covers for known pools so older cached entries are repaired.
+      // Refresh metadata/covers for known pools in chunks so live progress updates smoothly.
       if (knownPoolIds.length > 0) {
-        try {
-          const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: knownPoolIds });
-          if (infos.length > 0) mergePoolInfos(infos);
-        } catch (err) {
-          console.warn("Failed to refresh pool metadata:", err);
+        const refreshChunkSize = 20;
+        setPoolScanProgress({ current: 0, total: knownPoolIds.length, message: `Refreshing ${knownPoolIds.length} known comic${knownPoolIds.length === 1 ? "" : "s"}…` });
+        for (let i = 0; i < knownPoolIds.length; i += refreshChunkSize) {
+          const chunk = knownPoolIds.slice(i, i + refreshChunkSize);
+          try {
+            const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: chunk });
+            if (infos.length > 0) mergePoolInfos(infos);
+          } catch (err) {
+            console.warn("Failed to refresh pool metadata:", err);
+          }
+          setPoolScanProgress({
+            current: Math.min(i + refreshChunkSize, knownPoolIds.length),
+            total: knownPoolIds.length,
+            message: `Refreshing known comics (${Math.min(i + refreshChunkSize, knownPoolIds.length)}/${knownPoolIds.length})…`,
+          });
         }
       }
 
       const localIds: number[] = await invoke("get_unscanned_e621_ids");
       if (localIds.length === 0) return;
-      setPoolScanProgress({ current: 0, total: localIds.length });
+      setPoolScanProgress({ current: 0, total: localIds.length, message: `Scanning ${localIds.length} unscanned posts…` });
       const discoveredPoolIds = new Set<number>();
       for (let i = 0; i < localIds.length; i += 100) {
         const chunk = localIds.slice(i, i + 100);
@@ -443,12 +458,22 @@ function FavoritesViewerInner() {
         } catch (err) {
           console.warn("Chunk scan error", err);
         }
-        setPoolScanProgress({ current: Math.min(i + 100, localIds.length), total: localIds.length });
+        const scanned = Math.min(i + 100, localIds.length);
+        setPoolScanProgress({ current: scanned, total: localIds.length, message: `Scanning posts for comics (${scanned}/${localIds.length})…` });
       }
       const newPoolIds = Array.from(discoveredPoolIds);
       if (newPoolIds.length > 0) {
-        const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: newPoolIds });
-        if (infos.length > 0) mergePoolInfos(infos);
+        setPoolScanProgress({ current: 0, total: newPoolIds.length, message: `Fetching ${newPoolIds.length} new comic${newPoolIds.length === 1 ? "" : "s"}…` });
+        for (let i = 0; i < newPoolIds.length; i += 20) {
+          const chunk = newPoolIds.slice(i, i + 20);
+          const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: chunk });
+          if (infos.length > 0) mergePoolInfos(infos);
+          setPoolScanProgress({
+            current: Math.min(i + 20, newPoolIds.length),
+            total: newPoolIds.length,
+            message: `Fetching new comics (${Math.min(i + 20, newPoolIds.length)}/${newPoolIds.length})…`,
+          });
+        }
       }
     } catch (e) { toast("Failed to scan pools: " + String(e), "error"); }
     finally { setPoolsLoading(false); setPoolScanProgress(null); }
@@ -799,6 +824,32 @@ function FavoritesViewerInner() {
     return () => { cancelled = true; };
   }, []);
 
+  // Backend progress & auto-synced pools events
+  useEffect(() => {
+    let active = true;
+    const unlisteners: (() => void)[] = [];
+
+    listen<ZipExportProgress>("zip-export-progress", (e) => {
+      if (active) setZipProgress(e.payload);
+    }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
+
+    listen<PoolSyncProgress>("pool-sync-progress", (e) => {
+      if (active) setAutoPoolProgress(e.payload.running ? e.payload : null);
+    }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
+
+    listen<PoolInfo[]>("pools-updated", (e) => {
+      if (active && Array.isArray(e.payload)) {
+        poolsRef.current = e.payload;
+        setPools(e.payload);
+      }
+    }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
+
+    return () => {
+      active = false;
+      unlisteners.forEach(fn => fn());
+    };
+  }, []);
+
   // Fullscreen exit handler
   useEffect(() => {
     const handler = () => {
@@ -982,6 +1033,7 @@ function FavoritesViewerInner() {
     const destPath = chosen.toLowerCase().endsWith(".zip") ? chosen : `${chosen}.zip`;
 
     setExportingZip(true);
+    setZipProgress({ current: 0, total: ids.length, filename: "Preparing archive…" });
     try {
       const count = await invoke<number>("export_items_zip", { itemIds: ids, destPath });
       const fileName = destPath.split(/[/\\]/).pop() || destPath;
@@ -990,6 +1042,7 @@ function FavoritesViewerInner() {
       toast("ZIP export failed: " + (e instanceof Error ? e.message : String(e)), "error");
     } finally {
       setExportingZip(false);
+      setZipProgress(null);
     }
   }, [lib.selectedItemIds, exportingZip, toast]);
 
@@ -1406,6 +1459,7 @@ function FavoritesViewerInner() {
           bulkTrash={lib.bulkTrash}
           exportSelectedZip={() => exportItemsAsZip(Array.from(lib.selectedItemIds))}
           exportingZip={exportingZip}
+          zipProgress={zipProgress}
           deleteCurrentItem={deleteCurrentItem}
           openPool={openPool}
           toggleTagAndSearch={lib.toggleTagAndSearch}
@@ -1754,6 +1808,39 @@ function FavoritesViewerInner() {
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      <TaskProgressDock
+        tasks={([
+          exportingZip && zipProgress
+            ? {
+                id: "zip-export",
+                kind: "zip" as const,
+                title: "Exporting ZIP",
+                current: zipProgress.current,
+                total: zipProgress.total,
+                detail: zipProgress.filename,
+              }
+            : null,
+          poolScanProgress
+            ? {
+                id: "comic-scan",
+                kind: "comics" as const,
+                title: "Syncing Comics",
+                current: poolScanProgress.current,
+                total: poolScanProgress.total,
+                detail: poolScanProgress.message,
+              }
+            : autoPoolProgress?.running
+            ? {
+                id: "comic-auto-sync",
+                kind: "comics" as const,
+                title: "Syncing Comics",
+                current: autoPoolProgress.current,
+                total: autoPoolProgress.total,
+                detail: autoPoolProgress.message,
+              }
+            : null,
+        ].filter(Boolean) as ActiveProgressTask[])}
+      />
     </div>
   );
 }

@@ -4,9 +4,8 @@ use chrono::Utc;
 use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_fs::FsExt;
-use tauri::Manager;
 use std::io::{Read, Write};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -106,6 +105,23 @@ pub struct E621PostInput {
   pub created_at: Option<String>,
   pub sources: Vec<String>,
   pub tags: E621Tags,
+  #[serde(default)]
+  pub pools: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ZipExportProgress {
+  pub current: u32,
+  pub total: u32,
+  pub filename: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PoolSyncProgress {
+  pub running: bool,
+  pub current: usize,
+  pub total: usize,
+  pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -657,6 +673,17 @@ pub async fn add_e621_post(app: AppHandle, post: E621PostInput) -> Result<Status
             ).map_err(|e| e.to_string())?;
         }
 
+        for pid in &post.pools {
+            tx.execute(
+                "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?,?)",
+                params![post.id.to_string(), pid],
+            ).ok();
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
+            params![post.id.to_string()],
+        ).ok();
+
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })();
@@ -664,6 +691,15 @@ pub async fn add_e621_post(app: AppHandle, post: E621PostInput) -> Result<Status
     if let Err(e) = db_result {
         let _ = fs::remove_file(&cleanup_path);
         return Err(e);
+    }
+
+    // Automatically sync any newly discovered comic pools in the background
+    if !post.pools.is_empty() {
+        let app_clone = app.clone();
+        let pool_ids = post.pools.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = sync_new_pools_to_cache(&app_clone, &pool_ids).await;
+        });
     }
 
     Ok(Status { ok: true, message: "Downloaded into library".into() })
@@ -1010,6 +1046,7 @@ pub fn e621_sync_start(
       let mut page: u32 = 1;
       let mut consecutive_existing: u32 = 0;
       const EARLY_STOP_THRESHOLD: u32 = 320; // Stop after a full page of existing items
+      let mut discovered_pool_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
 
       loop {
         // cancel check
@@ -1082,9 +1119,12 @@ pub fn e621_sync_start(
           }
 
           // ── Store pool associations from this post ──
+          let mut post_pools_vec: Vec<i64> = Vec::new();
           if let Some(pools_arr) = p.get("pools").and_then(|v| v.as_array()) {
               for pv in pools_arr {
                   if let Some(pid) = pv.as_i64() {
+                      post_pools_vec.push(pid);
+                      discovered_pool_ids.insert(pid);
                       conn.execute(
                           "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?,?)",
                           params![post_id.to_string(), pid],
@@ -1183,6 +1223,7 @@ pub fn e621_sync_start(
               lore: vec_from("lore"),
               copyright: vec_from("copyright"),
             },
+            pools: post_pools_vec,
           };
 
           consecutive_existing = 0; // Reset — we found a new post
@@ -1214,6 +1255,17 @@ pub fn e621_sync_start(
         }
 
         page += 1;
+      }
+
+      // Automatically fetch metadata for any newly discovered pools right after syncing posts
+      let cancelled_now = state2
+        .lock()
+        .map(|s| s.cancel_requested)
+        .unwrap_or(false);
+      if !cancelled_now && !discovered_pool_ids.is_empty() {
+        let mut pool_ids: Vec<i64> = discovered_pool_ids.into_iter().collect();
+        pool_ids.sort_unstable();
+        let _ = tauri::async_runtime::block_on(sync_new_pools_to_cache(&app2, &pool_ids));
       }
 
       Ok(())
@@ -2581,6 +2633,99 @@ pub async fn get_pool_posts(app: AppHandle, pool_id: i64, limit: Option<usize>, 
     Ok(PoolPostsPage { posts, total })
 }
 
+fn merge_pools_preserving_exact_counts(
+    existing: Vec<PoolInfo>,
+    incoming: Vec<PoolInfo>,
+) -> Vec<PoolInfo> {
+    let mut map: HashMap<i64, PoolInfo> = existing.into_iter().map(|p| (p.pool_id, p)).collect();
+    for info in incoming {
+        if let Some(prev) = map.get(&info.pool_id) {
+            if prev.post_count_exact && !info.post_count_exact {
+                map.insert(
+                    info.pool_id,
+                    PoolInfo {
+                        post_count: prev.post_count,
+                        post_count_exact: true,
+                        ..info
+                    },
+                );
+                continue;
+            }
+        }
+        map.insert(info.pool_id, info);
+    }
+    let mut out: Vec<PoolInfo> = map.into_values().collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.pool_id.cmp(&b.pool_id)));
+    out
+}
+
+async fn sync_new_pools_to_cache(app: &AppHandle, candidate_pool_ids: &[i64]) -> Result<usize, String> {
+    if candidate_pool_ids.is_empty() {
+        return Ok(0);
+    }
+    let existing = load_pools_cache(app.clone()).unwrap_or_default();
+    let existing_ids: std::collections::HashSet<i64> = existing.iter().map(|p| p.pool_id).collect();
+    let mut missing: Vec<i64> = candidate_pool_ids
+        .iter()
+        .copied()
+        .filter(|id| *id > 0 && !existing_ids.contains(id))
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+
+    if missing.is_empty() {
+        return Ok(0);
+    }
+
+    let total = missing.len();
+    let _ = app.emit(
+        "pool-sync-progress",
+        PoolSyncProgress {
+            running: true,
+            current: 0,
+            total,
+            message: format!("Syncing {} new comic{}...", total, if total == 1 { "" } else { "s" }),
+        },
+    );
+
+    let mut fetched_all: Vec<PoolInfo> = Vec::new();
+    for (idx, chunk) in missing.chunks(20).enumerate() {
+        match fetch_pool_infos_batch(app.clone(), chunk.to_vec()).await {
+            Ok(mut batch) => fetched_all.append(&mut batch),
+            Err(e) => eprintln!("[warn] auto pool sync chunk failed: {}", e),
+        }
+        let done = ((idx + 1) * 20).min(total);
+        let _ = app.emit(
+            "pool-sync-progress",
+            PoolSyncProgress {
+                running: true,
+                current: done,
+                total,
+                message: format!("Synced {}/{} new comic{}", done, total, if total == 1 { "" } else { "s" }),
+            },
+        );
+    }
+
+    let added_count = fetched_all.len();
+    if added_count > 0 {
+        let merged = merge_pools_preserving_exact_counts(existing, fetched_all);
+        let _ = save_pools_cache(app.clone(), merged.clone());
+        let _ = app.emit("pools-updated", &merged);
+    }
+
+    let _ = app.emit(
+        "pool-sync-progress",
+        PoolSyncProgress {
+            running: false,
+            current: total,
+            total,
+            message: String::new(),
+        },
+    );
+
+    Ok(added_count)
+}
+
 #[tauri::command]
 pub fn save_pools_cache(app: AppHandle, pools: Vec<PoolInfo>) -> Result<(), String> {
     let root = get_root(&app)?;
@@ -3712,6 +3857,7 @@ pub fn maintenance_start_fa_upgrade(
                         created_at: e6_created,
                         sources: e6_sources,
                         tags: e6_tags,
+                        pools: vec![],
                     };
 
                     match download_and_insert_e621_post(&app2, &client, &post_input) {
@@ -4196,7 +4342,14 @@ fn unique_zip_entry_name(file_path: &std::path::Path, used: &mut std::collection
     }
 }
 
-fn write_files_to_zip(files: &[std::path::PathBuf], dest_path: &std::path::Path) -> Result<u32, String> {
+fn write_files_to_zip<F>(
+    files: &[std::path::PathBuf],
+    dest_path: &std::path::Path,
+    mut on_progress: F,
+) -> Result<u32, String>
+where
+    F: FnMut(u32, u32, &str),
+{
     if files.is_empty() {
         return Err("No files to export.".into());
     }
@@ -4219,6 +4372,8 @@ fn write_files_to_zip(files: &[std::path::PathBuf], dest_path: &std::path::Path)
         _ => std::path::PathBuf::from(tmp_name),
     };
 
+    let total = files.iter().filter(|p| p.is_file()).count() as u32;
+
     let result: Result<u32, String> = (|| {
         let out_file = std::fs::File::create(&tmp_path)
             .map_err(|e| format!("Failed to create ZIP file: {e}"))?;
@@ -4234,6 +4389,7 @@ fn write_files_to_zip(files: &[std::path::PathBuf], dest_path: &std::path::Path)
                 continue;
             }
             let entry_name = unique_zip_entry_name(src, &mut used_names);
+            on_progress(exported, total, &entry_name);
             zip_writer
                 .start_file(&entry_name, options)
                 .map_err(|e| format!("Failed to start ZIP entry: {e}"))?;
@@ -4242,6 +4398,7 @@ fn write_files_to_zip(files: &[std::path::PathBuf], dest_path: &std::path::Path)
             std::io::copy(&mut input, &mut zip_writer)
                 .map_err(|e| format!("Failed to write {} to ZIP: {e}", entry_name))?;
             exported += 1;
+            on_progress(exported, total, &entry_name);
         }
 
         if exported == 0 {
@@ -4295,9 +4452,21 @@ pub async fn export_items_zip(
     }
 
     let dest = std::path::PathBuf::from(dest_path);
-    tauri::async_runtime::spawn_blocking(move || write_files_to_zip(&files, &dest))
-        .await
-        .map_err(|e| e.to_string())?
+    let emit_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        write_files_to_zip(&files, &dest, |current, total, filename| {
+            let _ = emit_app.emit(
+                "zip-export-progress",
+                ZipExportProgress {
+                    current,
+                    total,
+                    filename: filename.to_string(),
+                },
+            );
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -4465,9 +4634,13 @@ mod tests {
         std::fs::write(&file3, b"MP4_BYTES").unwrap();
 
         let out_zip = base.join("out.zip");
-        let count = write_files_to_zip(&[file1, file2, file3], &out_zip).unwrap();
+        let mut progress_steps = Vec::new();
+        let count = write_files_to_zip(&[file1, file2, file3], &out_zip, |cur, tot, name| {
+            progress_steps.push((cur, tot, name.to_string()));
+        }).unwrap();
         assert_eq!(count, 3);
         assert!(out_zip.is_file());
+        assert_eq!(progress_steps.last(), Some(&(3, 3, "clip.mp4".to_string())));
 
         let reader = std::fs::File::open(&out_zip).unwrap();
         let mut archive = zip::ZipArchive::new(reader).unwrap();
@@ -4485,7 +4658,44 @@ mod tests {
         assert_eq!(entries.get("art (2).png").map(|v| v.as_slice()), Some(b"PNG_BYTES_TWO".as_slice()));
         assert_eq!(entries.get("clip.mp4").map(|v| v.as_slice()), Some(b"MP4_BYTES".as_slice()));
 
-        assert!(write_files_to_zip(&[], &out_zip).is_err());
+        assert!(write_files_to_zip(&[], &out_zip, |_, _, _| {}).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn merges_pools_preserving_exact_counts() {
+        let existing = vec![PoolInfo {
+            pool_id: 10,
+            name: "Zebra Comic".into(),
+            post_count: 42,
+            post_count_exact: true,
+            cover_url: "old".into(),
+            cover_ext: "jpg".into(),
+        }];
+        let incoming = vec![
+            PoolInfo {
+                pool_id: 10,
+                name: "Zebra Comic".into(),
+                post_count: 45,
+                post_count_exact: false,
+                cover_url: "new".into(),
+                cover_ext: "jpg".into(),
+            },
+            PoolInfo {
+                pool_id: 2,
+                name: "Alpha Comic".into(),
+                post_count: 12,
+                post_count_exact: false,
+                cover_url: "a".into(),
+                cover_ext: "png".into(),
+            },
+        ];
+        let merged = merge_pools_preserving_exact_counts(existing, incoming);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].pool_id, 2);
+        assert_eq!(merged[1].pool_id, 10);
+        assert_eq!(merged[1].post_count, 42);
+        assert!(merged[1].post_count_exact);
+        assert_eq!(merged[1].cover_url, "new");
     }
 }
