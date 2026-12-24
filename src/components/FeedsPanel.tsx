@@ -318,14 +318,15 @@ export function FeedsPanel({
                 <button onClick={() => { setFeedDetailOpen(false); setSelectedFeedPost(null); }} className="absolute top-2 right-2 z-20 p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-colors"><X className="w-4 h-4" /></button>
                 {feedImageLoading && <div className="absolute inset-0 flex items-center justify-center z-10"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" /></div>}
                 {isSelectedFeedVideo ? (
-                  <video ref={feedDetailVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls autoPlay playsInline loop={!waitForVideoEnd || !feedSlideshow}
-                    muted={shouldMuteFeedVideo}
-                    className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${feedFadeIn ? "opacity-100" : "opacity-0"} ${feedViewerOverlay ? 'opacity-0 pointer-events-none' : ''}`}
-                    onCanPlay={(e) => { if (feedViewerOverlay) return; const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteFeedVideo; if (!shouldMuteFeedVideo) vid.volume = 1.0; }}
-                    onLoadedMetadata={(e) => { if (savedFeedVideoTimeRef.current > 0) { (e.target as HTMLVideoElement).currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
-                    onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
-                    onEnded={() => { if (!feedViewerOverlay && waitForVideoEnd && feedSlideshow) goToNextFeedPost(); }}
-                  />
+                  !feedViewerOverlay ? (
+                    <video ref={feedDetailVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls autoPlay playsInline loop={!waitForVideoEnd || !feedSlideshow}
+                      muted={shouldMuteFeedVideo}
+                      className="max-w-full max-h-full object-contain"
+                      onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteFeedVideo; if (!shouldMuteFeedVideo) vid.volume = 1.0; if (savedFeedVideoTimeRef.current > 0) { vid.currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
+                      onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
+                      onEnded={() => { if (waitForVideoEnd && feedSlideshow) goToNextFeedPost(); }}
+                    />
+                  ) : null
                 ) : feedDetailSrc ? (
                   <img key={selectedFeedPost.id} src={feedDetailSrc} alt=""
                     className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${feedFadeIn ? "opacity-100" : "opacity-0"}`}

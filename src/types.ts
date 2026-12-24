@@ -213,6 +213,8 @@ export type LibraryDetailedStats = {
   highest_scored: HighlightPost | null;
   most_favorited: HighlightPost | null;
   most_tagged: HighlightPost | null;
+  cached?: boolean;
+  computed_at?: string | null;
 };
 
 export type FfmpegStatus = {

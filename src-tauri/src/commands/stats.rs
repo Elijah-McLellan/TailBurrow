@@ -1,25 +1,25 @@
 use super::*;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NamedCount {
     pub name: String,
     pub count: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnusualTagStat {
     pub name: String,
     pub tag_type: String,
     pub count: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonthBucket {
     pub label: String,
     pub count: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HighlightPost {
     pub item_id: i64,
     pub source_id: String,
@@ -28,7 +28,7 @@ pub struct HighlightPost {
     pub ext: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibraryDetailedStats {
     pub total_items: u64,
     pub total_images: u64,
@@ -59,6 +59,74 @@ pub struct LibraryDetailedStats {
     pub highest_scored: Option<HighlightPost>,
     pub most_favorited: Option<HighlightPost>,
     pub most_tagged: Option<HighlightPost>,
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub computed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct StatsFingerprint {
+    total_items: u64,
+    trashed_items: u64,
+    max_item_id: i64,
+    pool_count: u64,
+    safe_mode: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedStatsEntry {
+    fingerprint: StatsFingerprint,
+    stats: LibraryDetailedStats,
+}
+
+static STATS_MEM_CACHE: LazyLock<Mutex<HashMap<(PathBuf, bool), CachedStatsEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn compute_stats_fingerprint(conn: &Connection, safe_mode: bool) -> Result<StatsFingerprint, String> {
+    let safe_filter = if safe_mode { " AND rating = 's'" } else { "" };
+    let (total_items, max_item_id): (u64, i64) = conn
+        .query_row(
+            &format!(
+                "SELECT COUNT(*), COALESCE(MAX(item_id), 0) FROM items WHERE trashed_at IS NULL{}",
+                safe_filter
+            ),
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let trashed_items: u64 = conn
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM items WHERE trashed_at IS NOT NULL{}",
+                safe_filter
+            ),
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0) as u64;
+    let pool_count: u64 = conn
+        .query_row("SELECT COUNT(DISTINCT pool_id) FROM post_pools", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0) as u64;
+
+    Ok(StatsFingerprint {
+        total_items,
+        trashed_items,
+        max_item_id,
+        pool_count,
+        safe_mode,
+    })
+}
+
+fn stats_cache_file(root: &std::path::Path, safe_mode: bool) -> PathBuf {
+    let name = if safe_mode {
+        "stats_cache_safe.json"
+    } else {
+        "stats_cache.json"
+    };
+    root.join(".cache").join(name)
 }
 
 pub(super) fn dir_size_bytes(dir: &std::path::Path) -> u64 {
@@ -479,6 +547,8 @@ pub(super) fn compute_library_detailed_stats(
         highest_scored,
         most_favorited,
         most_tagged,
+        cached: false,
+        computed_at: Some(Utc::now().to_rfc3339()),
     })
 }
 
@@ -486,12 +556,44 @@ pub(super) fn compute_library_detailed_stats(
 pub async fn get_library_detailed_stats(
     app: AppHandle,
     safe_mode: Option<bool>,
+    force_refresh: Option<bool>,
 ) -> Result<LibraryDetailedStats, String> {
     let safe_only = safe_mode.unwrap_or(false);
+    let force = force_refresh.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         // Use a dedicated read-only SQLite connection so Stats never locks the shared DbPool
         // and never blocks UI queries or background sync writers.
         let (root, conn) = open_reader_for_app(&app)?;
+        let fp = compute_stats_fingerprint(&conn, safe_only)?;
+
+        if !force {
+            // 1. Check in-memory cache first (< 1ms)
+            if let Ok(cache) = STATS_MEM_CACHE.lock() {
+                if let Some(entry) = cache.get(&(root.clone(), safe_only)) {
+                    if entry.fingerprint == fp {
+                        let mut cached_stats = entry.stats.clone();
+                        cached_stats.cached = true;
+                        return Ok(cached_stats);
+                    }
+                }
+            }
+
+            // 2. Check persisted disk cache (< 2ms across app restarts)
+            let cache_path = stats_cache_file(&root, safe_only);
+            if let Ok(raw) = fs::read_to_string(&cache_path) {
+                if let Ok(entry) = serde_json::from_str::<CachedStatsEntry>(&raw) {
+                    if entry.fingerprint == fp {
+                        let mut cached_stats = entry.stats.clone();
+                        cached_stats.cached = true;
+                        if let Ok(mut cache) = STATS_MEM_CACHE.lock() {
+                            cache.insert((root.clone(), safe_only), entry);
+                        }
+                        return Ok(cached_stats);
+                    }
+                }
+            }
+        }
+
         let mut stats = compute_library_detailed_stats(&conn, None, safe_only)?;
         drop(conn);
 
@@ -499,6 +601,24 @@ pub async fn get_library_detailed_stats(
         stats.media_bytes = dir_size_bytes(&root.join("media"));
         stats.thumb_cache_bytes = dir_size_bytes(&root.join(".cache").join("thumbs"));
         stats.remote_cache_bytes = dir_size_bytes(&root.join(".cache").join("remote_media"));
+        stats.cached = false;
+        stats.computed_at = Some(Utc::now().to_rfc3339());
+
+        let entry = CachedStatsEntry {
+            fingerprint: fp,
+            stats: stats.clone(),
+        };
+        if let Ok(mut cache) = STATS_MEM_CACHE.lock() {
+            cache.insert((root.clone(), safe_only), entry.clone());
+        }
+        let cache_path = stats_cache_file(&root, safe_only);
+        if let Some(parent) = cache_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(&entry) {
+            let _ = fs::write(&cache_path, json);
+        }
+
         Ok(stats)
     })
     .await

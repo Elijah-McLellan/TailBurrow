@@ -775,11 +775,23 @@ pub(super) fn existing_thumb_abs(cache_dir: &std::path::Path, file_rel: &str) ->
     }
 }
 
+pub(super) enum ThumbGenOutcome {
+    Generated(String),
+    FfmpegMissing,
+    Unsupported(String),
+}
+
+enum VideoThumbResult {
+    Created,
+    FfmpegMissing,
+    DecodeFailed,
+}
+
 fn generate_video_thumbnail(
     src_path: &std::path::Path,
     thumb_path: &std::path::Path,
     tmp_path: &std::path::Path,
-) -> Result<bool, String> {
+) -> Result<VideoThumbResult, String> {
     // First pass: pick a representative non-black frame from the first 30 frames (avoids black fade-in intros).
     // Fallback passes: direct single-frame seeks for ultra-short or unusual clips.
     let attempts: &[&[&str]] = &[
@@ -824,7 +836,7 @@ fn generate_video_thumbnail(
                             let _ = std::fs::remove_file(tmp_path);
                             return Err(e.to_string());
                         }
-                        return Ok(true);
+                        return Ok(VideoThumbResult::Created);
                     }
                 }
                 let _ = std::fs::remove_file(tmp_path);
@@ -834,20 +846,20 @@ fn generate_video_thumbnail(
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let _ = std::fs::remove_file(tmp_path);
-                return Ok(false);
+                return Ok(VideoThumbResult::FfmpegMissing);
             }
             Err(_) => {
                 let _ = std::fs::remove_file(tmp_path);
             }
         }
     }
-    Ok(false)
+    Ok(VideoThumbResult::DecodeFailed)
 }
 
 pub(super) fn generate_thumbnail_sync(
     root: &std::path::Path,
     file_rel: &str,
-) -> Result<Option<String>, String> {
+) -> Result<ThumbGenOutcome, String> {
     let cache_dir = root.join(".cache").join("thumbs");
     if !cache_dir.exists() {
         std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
@@ -856,7 +868,7 @@ pub(super) fn generate_thumbnail_sync(
     let name_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
     let thumb_path = cache_dir.join(format!("{}.jpg", name_hash));
     if thumb_path.is_file() {
-        return Ok(Some(thumb_path.to_string_lossy().to_string()));
+        return Ok(ThumbGenOutcome::Generated(thumb_path.to_string_lossy().to_string()));
     }
 
     let path = root.join(file_rel);
@@ -872,30 +884,53 @@ pub(super) fn generate_thumbnail_sync(
         .unwrap_or("")
         .to_lowercase();
 
-    // Video poster frame via ffmpeg (falls back gracefully if ffmpeg is unavailable)
-    if ["mp4", "webm", "mov"].contains(&ext.as_str()) {
+    // Flash / non-raster formats cannot be thumbnailed
+    if ["swf", "zip", "rar", "7z"].contains(&ext.as_str()) {
+        return Ok(ThumbGenOutcome::Unsupported(ext));
+    }
+
+    // Video poster frame via ffmpeg
+    if ["mp4", "webm", "mov", "mkv", "m4v"].contains(&ext.as_str()) {
         return match generate_video_thumbnail(&path, &thumb_path, &tmp_path)? {
-            true => Ok(Some(thumb_path.to_string_lossy().to_string())),
-            false => Ok(None),
+            VideoThumbResult::Created => Ok(ThumbGenOutcome::Generated(
+                thumb_path.to_string_lossy().to_string(),
+            )),
+            VideoThumbResult::FfmpegMissing => Ok(ThumbGenOutcome::FfmpegMissing),
+            VideoThumbResult::DecodeFailed => Ok(ThumbGenOutcome::Unsupported(ext)),
         };
     }
 
-    // Static images & GIFs (first frame) via image crate
-    let img = image::open(&path).map_err(|e| format!("Failed to open image: {}", e))?;
-    let thumb = img.resize(400, u32::MAX, image::imageops::FilterType::Triangle);
-    let rgb = image::DynamicImage::ImageRgb8(thumb.to_rgb8());
+    // Static images & GIFs via image crate; fall back to ffmpeg for animated WebP / AVIF / edge-case files
+    if let Ok(img) = image::open(&path) {
+        let thumb = img.resize(400, u32::MAX, image::imageops::FilterType::Triangle);
+        let rgb = image::DynamicImage::ImageRgb8(thumb.to_rgb8());
 
-    let mut bytes: Vec<u8> = Vec::new();
-    rgb.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageOutputFormat::Jpeg(75))
-        .map_err(|e| e.to_string())?;
-
-    std::fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
-    if let Err(e) = std::fs::rename(&tmp_path, &thumb_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e.to_string());
+        let mut bytes: Vec<u8> = Vec::new();
+        if rgb
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageOutputFormat::Jpeg(75))
+            .is_ok()
+        {
+            std::fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
+            if let Err(e) = std::fs::rename(&tmp_path, &thumb_path) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(e.to_string());
+            }
+            return Ok(ThumbGenOutcome::Generated(
+                thumb_path.to_string_lossy().to_string(),
+            ));
+        }
     }
 
-    Ok(Some(thumb_path.to_string_lossy().to_string()))
+    // Fallback: try ffmpeg single-frame extraction (handles animated WebP, AVIF, unusual GIF/PNGs)
+    match generate_video_thumbnail(&path, &thumb_path, &tmp_path)? {
+        VideoThumbResult::Created => Ok(ThumbGenOutcome::Generated(
+            thumb_path.to_string_lossy().to_string(),
+        )),
+        VideoThumbResult::FfmpegMissing => Ok(ThumbGenOutcome::FfmpegMissing),
+        VideoThumbResult::DecodeFailed => Ok(ThumbGenOutcome::Unsupported(
+            if ext.is_empty() { "unknown".to_string() } else { ext },
+        )),
+    }
 }
 
 #[tauri::command]
@@ -913,8 +948,9 @@ pub async fn ensure_thumbnail(app: tauri::AppHandle, file_rel: String) -> Result
         return Ok(existing);
     }
 
-    tauri::async_runtime::spawn_blocking(move || {
-        Ok(generate_thumbnail_sync(&root, &file_rel)?.unwrap_or_default())
+    tauri::async_runtime::spawn_blocking(move || match generate_thumbnail_sync(&root, &file_rel)? {
+        ThumbGenOutcome::Generated(p) => Ok(p),
+        ThumbGenOutcome::FfmpegMissing | ThumbGenOutcome::Unsupported(_) => Ok(String::new()),
     })
     .await
     .map_err(|e| e.to_string())?

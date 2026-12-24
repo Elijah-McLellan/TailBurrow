@@ -194,12 +194,13 @@ export function StatsTab({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadStats = useCallback(async () => {
+  const loadStats = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
       const data = await invoke<LibraryDetailedStats>("get_library_detailed_stats", {
         safeMode,
+        forceRefresh,
       });
       setStats(data);
     } catch (e) {
@@ -210,7 +211,7 @@ export function StatsTab({
   }, [safeMode]);
 
   useEffect(() => {
-    loadStats();
+    loadStats(false);
   }, [loadStats]);
 
   if (loading && !stats) {
@@ -248,15 +249,20 @@ export function StatsTab({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <p className="text-xs text-[#9e98aa]">
-          Click any artist or tag below to jump straight to it in your library.
-        </p>
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-xs text-[#9e98aa] flex items-center gap-2 flex-wrap">
+          <span>Click any artist or tag below to jump straight to it in your library.</span>
+          {stats.cached && (
+            <span className="px-1.5 py-0.5 rounded bg-[#1d1b2d] text-[10px] font-mono text-[#9e98aa]">
+              Cached
+            </span>
+          )}
+        </div>
         <button
           type="button"
-          onClick={loadStats}
+          onClick={() => loadStats(true)}
           disabled={loading}
-          className="px-2.5 py-1.5 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white flex items-center gap-1.5 disabled:opacity-40"
+          className="px-2.5 py-1.5 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white flex items-center gap-1.5 disabled:opacity-40 flex-shrink-0"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           Refresh
