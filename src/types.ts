@@ -250,3 +250,25 @@ export type UpdateDownloadResult = {
   sha256: string;
   verified: boolean;
 };
+
+export type MissingFileInfo = {
+  item_id: number;
+  source_id: string;
+  file_rel: string;
+};
+
+export type LibraryHealthReport = {
+  db_integrity_ok: boolean;
+  db_integrity_message: string;
+  total_items: number;
+  trashed_items: number;
+  missing_files_count: number;
+  missing_files_sample: MissingFileInfo[];
+  orphaned_files_count: number;
+  orphaned_bytes: number;
+  missing_thumbs_count: number;
+  duplicate_md5_groups: number;
+  duplicate_extra_files: number;
+  thumb_cache_bytes: number;
+  remote_cache_bytes: number;
+};

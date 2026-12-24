@@ -601,4 +601,46 @@ mod tests {
         ));
         assert!(!is_trusted_release_url("https://evil.example.com/payload.exe"));
     }
+
+    #[test]
+    fn library_health_check_detects_missing_orphans_duplicates_and_thumbs() {
+        let base = std::env::temp_dir().join(format!("tailburrow-health-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let media_dir = base.join("media");
+        let thumb_dir = base.join(".cache").join("thumbs");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        std::fs::create_dir_all(&thumb_dir).unwrap();
+
+        std::fs::write(media_dir.join("present1.png"), b"DATA1").unwrap();
+        std::fs::write(media_dir.join("present2.png"), b"DATA1").unwrap();
+        std::fs::write(media_dir.join("orphan.png"), b"ORPHAN_BYTES").unwrap();
+
+        // Pre-cache thumbnail for present1.png only
+        let hash1 = format!("{:x}", md5::compute(b"media/present1.png"));
+        std::fs::write(thumb_dir.join(format!("{hash1}.jpg")), b"JPG").unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO items (item_id, source, source_id, md5, file_rel, ext, rating, added_at)
+             VALUES (1, 'e621', '1', 'dup_md5', 'media/present1.png', 'png', 's', '2026-01-01T00:00:00Z'),
+                    (2, 'e621', '2', 'dup_md5', 'media/present2.png', 'png', 's', '2026-01-01T00:00:00Z'),
+                    (3, 'e621', '3', 'missing_md5', 'media/gone.png', 'png', 's', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let report = compute_library_health(&conn, &base).unwrap();
+        assert!(report.db_integrity_ok);
+        assert_eq!(report.total_items, 3);
+        assert_eq!(report.missing_files_count, 1);
+        assert_eq!(report.missing_files_sample[0].file_rel, "media/gone.png");
+        assert_eq!(report.orphaned_files_count, 1);
+        assert_eq!(report.orphaned_bytes, 12);
+        assert_eq!(report.missing_thumbs_count, 1);
+        assert_eq!(report.duplicate_md5_groups, 1);
+        assert_eq!(report.duplicate_extra_files, 1);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

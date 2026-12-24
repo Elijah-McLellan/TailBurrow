@@ -844,69 +844,80 @@ fn generate_video_thumbnail(
     Ok(false)
 }
 
+pub(super) fn generate_thumbnail_sync(
+    root: &std::path::Path,
+    file_rel: &str,
+) -> Result<Option<String>, String> {
+    let cache_dir = root.join(".cache").join("thumbs");
+    if !cache_dir.exists() {
+        std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+    }
+
+    let name_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
+    let thumb_path = cache_dir.join(format!("{}.jpg", name_hash));
+    if thumb_path.is_file() {
+        return Ok(Some(thumb_path.to_string_lossy().to_string()));
+    }
+
+    let path = root.join(file_rel);
+    if !path.exists() {
+        return Err(format!("Source file not found: {:?}", path));
+    }
+
+    let seq = THUMB_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = cache_dir.join(format!("{}.{}.tmp.jpg", name_hash, seq));
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    // Video poster frame via ffmpeg (falls back gracefully if ffmpeg is unavailable)
+    if ["mp4", "webm", "mov"].contains(&ext.as_str()) {
+        return match generate_video_thumbnail(&path, &thumb_path, &tmp_path)? {
+            true => Ok(Some(thumb_path.to_string_lossy().to_string())),
+            false => Ok(None),
+        };
+    }
+
+    // Static images & GIFs (first frame) via image crate
+    let img = image::open(&path).map_err(|e| format!("Failed to open image: {}", e))?;
+    let thumb = img.resize(400, u32::MAX, image::imageops::FilterType::Triangle);
+    let rgb = image::DynamicImage::ImageRgb8(thumb.to_rgb8());
+
+    let mut bytes: Vec<u8> = Vec::new();
+    rgb.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageOutputFormat::Jpeg(75))
+        .map_err(|e| e.to_string())?;
+
+    std::fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp_path, &thumb_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.to_string());
+    }
+
+    Ok(Some(thumb_path.to_string_lossy().to_string()))
+}
+
 #[tauri::command]
 pub async fn ensure_thumbnail(app: tauri::AppHandle, file_rel: String) -> Result<String, String> {
     let root = get_root(&app)?;
     let cache_dir = root.join(".cache").join("thumbs");
-    let name_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
-    let thumb_path = cache_dir.join(format!("{}.jpg", name_hash));
-
-    // Fast path: already cached on disk
-    if thumb_path.is_file() {
-        return Ok(thumb_path.to_string_lossy().to_string());
+    if let Some(existing) = existing_thumb_abs(&cache_dir, &file_rel) {
+        return Ok(existing);
     }
 
     // Throttle concurrent thumbnail generation so loading a grid never saturates CPU/RAM
     let _permit = THUMB_GEN_LIMIT.acquire().await.map_err(|e| e.to_string())?;
 
-    // Re-check after acquiring permit in case another task generated it
-    if thumb_path.is_file() {
-        return Ok(thumb_path.to_string_lossy().to_string());
+    if let Some(existing) = existing_thumb_abs(&cache_dir, &file_rel) {
+        return Ok(existing);
     }
 
-    let path = root.join(&file_rel);
     tauri::async_runtime::spawn_blocking(move || {
-        if !cache_dir.exists() {
-            std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-        }
-
-        if thumb_path.is_file() {
-            return Ok(thumb_path.to_string_lossy().to_string());
-        }
-
-        if !path.exists() {
-            return Err(format!("Source file not found: {:?}", path));
-        }
-
-        let seq = THUMB_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = cache_dir.join(format!("{}.{}.tmp.jpg", name_hash, seq));
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-
-        // Video poster frame via ffmpeg (falls back gracefully if ffmpeg is unavailable)
-        if ["mp4", "webm"].contains(&ext.as_str()) {
-            return match generate_video_thumbnail(&path, &thumb_path, &tmp_path)? {
-                true => Ok(thumb_path.to_string_lossy().to_string()),
-                false => Ok(String::new()),
-            };
-        }
-
-        // Static images & GIFs (first frame) via image crate
-        let img = image::open(&path).map_err(|e| format!("Failed to open image: {}", e))?;
-        let thumb = img.resize(400, u32::MAX, image::imageops::FilterType::Triangle);
-        let rgb = image::DynamicImage::ImageRgb8(thumb.to_rgb8());
-
-        let mut bytes: Vec<u8> = Vec::new();
-        rgb.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageOutputFormat::Jpeg(75))
-            .map_err(|e| e.to_string())?;
-
-        std::fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
-        if let Err(e) = std::fs::rename(&tmp_path, &thumb_path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(e.to_string());
-        }
-
-        Ok(thumb_path.to_string_lossy().to_string())
-    }).await.map_err(|e| e.to_string())?
+        Ok(generate_thumbnail_sync(&root, &file_rel)?.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub(super) fn insert_tags_for_item(conn: &Connection, item_id: i64, tags: &E621Tags) -> Result<(), String> {

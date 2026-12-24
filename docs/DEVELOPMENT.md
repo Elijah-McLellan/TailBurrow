@@ -53,6 +53,11 @@ cd src-tauri && cargo test   # Rust unit tests (must have 0 warnings)
 | `src/hooks/useAppLock.ts` | App Lock & Safe Mode PIN state, auto-lock on visibility loss, and global mute coordination. |
 | `src/hooks/useKeyboardShortcuts.ts` | Global keyboard shortcut router (respects open modals, inputs, fullscreen, and active tab). |
 | `src/hooks/useToast.ts` | Toast notification queue. |
+| `src/hooks/useComicsState.ts` | Auto-synced comic/pool browser state, persistent reading progress, Strip vs Single-Page mode, and page bookmarking. |
+| `src/hooks/useUpdater.ts` | Startup & manual GitHub Release update checks, download progress, and SHA-256 verification state. |
+| `src/components/ShortcutsModal.tsx` | `?` overlay showing all keyboard shortcuts and local library search operators. |
+| `src/components/SafeShutdownModal.tsx` | Confirmation dialog when closing while background tasks are active. |
+| `src/components/FooterBar.tsx` | App footer with version, update badge, Shortcuts trigger, item count, and Trash shortcut. |
 | `src/components/LibraryPanel.tsx` | Masonry grid (`GridItem` + `Thumbnail`), tag filter bar, bulk selection bar, and resizable detail pane. |
 | `src/components/Thumbnail.tsx` | Static thumbnail renderer with hover-only GIF/video playback and explicit `<video>` pipeline teardown on unmount. |
 | `src/components/FeedsPanel.tsx` | Discover tab: saved e621 feeds, live search, drag-reorder pills, and one-click favorite + download. |
@@ -83,7 +88,7 @@ cd src-tauri && cargo test   # Rust unit tests (must have 0 warnings)
 | `src-tauri/src/media_server.rs` | Local `127.0.0.1` HTTP server with per-session random token and HTTP `Range` support for local video playback/seeking. |
 | `src-tauri/src/secrets.rs` | Local AES-256-GCM encrypted credential store (`v2:` random 96-bit nonce per write, `0600` atomic writes, legacy migration). |
 | `src-tauri/src/e621.rs` | e621 API v2 response normalization (`normalized_posts`). |
-| `src-tauri/src/fa.rs` / `twitter.rs` / `chrome.rs` | Experimental / unfinished FurAffinity & Twitter scrapers (hidden in UI unless `dev_tools_enabled` is toggled in `localStorage`). |
+| `src-tauri/src/fa.rs` / `twitter.rs` / `chrome.rs` | Experimental FurAffinity & Twitter scrapers, gated behind the optional Cargo feature `--features experimental-scrapers` (disabled by default to keep normal builds smaller and faster). |
 
 ---
 
@@ -161,12 +166,12 @@ Long-running operations run off the UI thread and coordinate cleanly with app sh
 
 ## 8. Versioning & Releases
 
-1. Bump the version consistently across all 4 files (plus lockfiles if updated):
-   - `package.json`
-   - `src/constants.ts` (`APP_VERSION`)
-   - `src-tauri/Cargo.toml`
-   - `src-tauri/tauri.conf.json`
-2. Run the full verification suite (`npm test && npm run build && cd src-tauri && cargo test`).
+1. Bump the version across all project files automatically:
+   ```bash
+   npm run version:bump -- 0.6.0   # or: patch | minor | major
+   ```
+   This updates `package.json`, `package-lock.json`, `src/constants.ts`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.lock`, then runs `npm run version:check` (which also guards against hardcoded `TailBurrow/X.Y.Z` User-Agents).
+2. Run the full verification suite (`npm run version:check && npm test && npm run build && cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test`).
 3. Commit and push to `main`.
 4. Create and push an **annotated tag** `vX.Y.Z` whose tag message contains the structured release notes:
    ```bash

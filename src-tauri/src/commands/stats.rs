@@ -61,7 +61,7 @@ pub struct LibraryDetailedStats {
     pub most_tagged: Option<HighlightPost>,
 }
 
-fn dir_size_bytes(dir: &std::path::Path) -> u64 {
+pub(super) fn dir_size_bytes(dir: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };

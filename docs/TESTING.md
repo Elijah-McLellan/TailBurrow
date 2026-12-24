@@ -11,6 +11,9 @@ For architecture, setup, on-disk layout, and release workflows, see [`docs/DEVEL
 Run all three checks from the repository root before every commit or PR:
 
 ```bash
+# 0. Version alignment & no hardcoded User-Agent versions
+npm run version:check
+
 # 1. Frontend unit tests (Vitest)
 npm test
 
@@ -49,6 +52,7 @@ Powered by **Vitest** (`vitest.config.ts`).
 | `commands::tests` | `safe_mode_cannot_be_bypassed_by_rating_tokens` | Server-side SQL enforcement of Safe Mode even when search contains `rating:e`/`rating:q`. |
 | `commands::tests` | `rich_local_search_operators_and_or_groups_work` | Local search `score:`, `favcount:`/`favs:`, `~or` groups, `has:pool`, `pool:id`, typed tag prefixes, and Safe Mode enforcement inside `~` groups. |
 | `commands::tests` | `updater_semver_assets_and_sha256sums_work` | Update SemVer comparison, OS release asset selection, `SHA256SUMS.txt` parsing, and trusted GitHub URL validation. |
+| `commands::tests` | `library_health_check_detects_missing_orphans_duplicates_and_thumbs` | SQLite integrity check, missing media detection, orphaned file scan, missing thumbnail count, and duplicate MD5 detection. |
 | `commands::tests` | `random_shuffle_pagination_has_no_duplicates_or_gaps` | Deterministic paginated random shuffle without duplicates across pages. |
 | `commands::tests` | `argon2_pin_hashing_and_legacy_migration_work` | Argon2id PIN hashing + cross-prefix isolation + legacy SHA-256/MD5 verification. |
 | `commands::tests` | `exports_files_to_zip_and_deduplicates_names` | Atomic ZIP export, filename deduplication, progress callbacks, empty-input rejection. |

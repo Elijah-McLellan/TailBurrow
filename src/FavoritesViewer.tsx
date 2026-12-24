@@ -80,6 +80,7 @@ function FavoritesViewerInner() {
   const [exportingZip, setExportingZip] = useState(false);
   const [zipProgress, setZipProgress] = useState<ZipExportProgress | null>(null);
   const [autoPoolProgress, setAutoPoolProgress] = useState<PoolSyncProgress | null>(null);
+  const [thumbBackfillProgress, setThumbBackfillProgress] = useState<MaintenanceProgress | null>(null);
 
   // ─── Feeds ───
   const [feeds, setFeeds] = useState<Feed[]>([]);
@@ -723,6 +724,10 @@ function FavoritesViewerInner() {
       if (active && Array.isArray(e.payload) && e.payload.length > 0) {
         setPendingCloseTasks(e.payload);
       }
+    }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
+
+    listen<MaintenanceProgress>("thumb-backfill-progress", (e) => {
+      if (active) setThumbBackfillProgress(e.payload);
     }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
 
     return () => {
@@ -1577,6 +1582,8 @@ function FavoritesViewerInner() {
         cancelMetadataUpdate={sync.cancelMetadataUpdate}
         cancelFaUpgrade={sync.cancelFaUpgrade}
         unfavoriteDeletedPosts={sync.unfavoriteDeletedPosts}
+        thumbBackfillStatus={thumbBackfillProgress}
+        setThumbBackfillStatus={setThumbBackfillProgress}
         devToolsEnabled={devToolsEnabled}
         setDevToolsEnabled={setDevToolsEnabled}
         autoCheckUpdates={updater.autoCheckUpdates}
@@ -1787,6 +1794,16 @@ function FavoritesViewerInner() {
                     ? `${(updater.updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} / ${(updater.updateDownloadProgress.total_bytes / (1024 * 1024)).toFixed(1)} MB`
                     : `${(updater.updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} MB`,
                 detail: updater.updateDownloadProgress.filename,
+              }
+            : null,
+          thumbBackfillProgress?.running
+            ? {
+                id: "thumb-backfill",
+                kind: "thumbs" as const,
+                title: "Generating Thumbnails",
+                current: thumbBackfillProgress.current,
+                total: thumbBackfillProgress.total,
+                detail: thumbBackfillProgress.message,
               }
             : null,
         ].filter(Boolean) as ActiveProgressTask[])}

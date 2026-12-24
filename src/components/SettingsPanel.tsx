@@ -2,12 +2,13 @@ import { useEffect, useState, useCallback } from "react";
 import {
   Settings, Database, Shield, RefreshCw, BarChart3, X, Trash2, Pencil,
   Loader2, Search, Star, Film, Download, ExternalLink, FolderOpen, CheckCircle2,
+  Image as ImageIcon, Activity, AlertTriangle, HardDrive,
  } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   E621CredInfo, SyncStatus, FASyncStatus, TwitterSyncStatus,
   MaintenanceProgress, DeletedPostInfo, FACreds, FfmpegStatus,
-  UpdateCheckResult, UpdateDownloadResult,
+  UpdateCheckResult, UpdateDownloadResult, LibraryHealthReport,
 } from "../types";
 import { APP_VERSION } from "../constants";
 import { HelpTooltip } from "./HelpTooltip";
@@ -125,6 +126,8 @@ interface SettingsPanelProps {
   cancelMetadataUpdate: () => Promise<void>;
   cancelFaUpgrade: () => Promise<void>;
   unfavoriteDeletedPosts: () => Promise<void>;
+  thumbBackfillStatus: MaintenanceProgress | null;
+  setThumbBackfillStatus: (v: MaintenanceProgress | null) => void;
 
   setConfirmModal: (v: unknown) => void;
   toast: (msg: string, type: 'info' | 'error' | 'success') => void;
@@ -156,11 +159,86 @@ export function SettingsPanel({
   startDeletedCheck, startMetadataUpdate, startFaUpgrade,
   cancelDeletedCheck, cancelMetadataUpdate, cancelFaUpgrade,
   unfavoriteDeletedPosts,
+  thumbBackfillStatus, setThumbBackfillStatus,
   startFaSync, cancelFaSync, startTwitterSync, cancelTwitterSync,
   setConfirmModal, toast,
 }: SettingsPanelProps) {
   const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null);
   const [checkingFfmpeg, setCheckingFfmpeg] = useState(false);
+  const [healthReport, setHealthReport] = useState<LibraryHealthReport | null>(null);
+  const [runningHealth, setRunningHealth] = useState(false);
+  const [optimizingDb, setOptimizingDb] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
+
+  const startThumbBackfill = useCallback(async () => {
+    try {
+      await invoke("maintenance_start_thumb_backfill");
+      setThumbBackfillStatus({
+        running: true,
+        current: 0,
+        total: 0,
+        message: "Scanning library for missing thumbnails...",
+      });
+    } catch (e) {
+      toast("Failed to start thumbnail backfill: " + String(e), "error");
+    }
+  }, [setThumbBackfillStatus, toast]);
+
+  const cancelThumbBackfill = useCallback(async () => {
+    try {
+      await invoke("maintenance_cancel_thumb_backfill");
+    } catch (e) {
+      console.error("Failed to cancel thumbnail backfill:", e);
+    }
+  }, []);
+
+  const runHealthCheck = useCallback(async () => {
+    setRunningHealth(true);
+    try {
+      const report = await invoke<LibraryHealthReport>("run_library_health_check");
+      setHealthReport(report);
+    } catch (e) {
+      toast("Health check failed: " + String(e), "error");
+    } finally {
+      setRunningHealth(false);
+    }
+  }, [toast]);
+
+  const handleOptimizeDb = useCallback(async () => {
+    setOptimizingDb(true);
+    try {
+      const msg = await invoke<string>("optimize_library_database");
+      toast(msg, "success");
+    } catch (e) {
+      toast("Database optimize failed: " + String(e), "error");
+    } finally {
+      setOptimizingDb(false);
+    }
+  }, [toast]);
+
+  const handleClearCaches = useCallback(
+    async (clearThumbs: boolean, clearRemote: boolean) => {
+      setClearingCache(true);
+      try {
+        const freed = await invoke<number>("clear_media_caches", { clearThumbs, clearRemote });
+        const mb = (freed / (1024 * 1024)).toFixed(1);
+        toast(`Cleared cache (${mb} MB freed).`, "success");
+        if (healthReport) runHealthCheck();
+      } catch (e) {
+        toast("Failed to clear cache: " + String(e), "error");
+      } finally {
+        setClearingCache(false);
+      }
+    },
+    [toast, healthReport, runHealthCheck],
+  );
+
+  const fmtSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  };
 
   const refreshFfmpegStatus = useCallback(async () => {
     setCheckingFfmpeg(true);
@@ -751,6 +829,193 @@ export function SettingsPanel({
                       {!faUpgradeStatus.running && faUpgradeStatus.message && <div className="text-xs text-[#9e98aa]">{faUpgradeStatus.message}</div>}
                     </div>
                   )}
+                </div>
+
+                {/* Background Thumbnail Backfill */}
+                <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <h4 className="font-medium text-sm flex items-center gap-2">
+                        <ImageIcon className="w-4 h-4 text-sky-400" />
+                        Background Thumbnail Backfill
+                      </h4>
+                      <p className="text-xs text-[#4c4b5a] mt-1">
+                        Pre-generate cached thumbnails for images, GIFs, and videos (with ffmpeg) in a gentle background queue for smooth scrolling.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={startThumbBackfill}
+                        disabled={!!thumbBackfillStatus?.running}
+                        className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white disabled:opacity-40 flex items-center gap-1.5"
+                      >
+                        {thumbBackfillStatus?.running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImageIcon className="w-3.5 h-3.5" />}
+                        {thumbBackfillStatus?.running ? "Running..." : "Start"}
+                      </button>
+                      {thumbBackfillStatus?.running && (
+                        <button
+                          type="button"
+                          onClick={cancelThumbBackfill}
+                          className="px-3 py-1.5 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-700 text-white"
+                        >
+                          Stop
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {thumbBackfillStatus && (
+                    <div className="mt-3">
+                      {thumbBackfillStatus.running && thumbBackfillStatus.total > 0 && (
+                        <div>
+                          <div className="flex justify-between text-[10px] text-[#9e98aa] mb-1">
+                            <span>{thumbBackfillStatus.message}</span>
+                            <span>
+                              {thumbBackfillStatus.current}/{thumbBackfillStatus.total}
+                              {(() => {
+                                const eta = formatETA(
+                                  thumbBackfillStatus.started_at,
+                                  thumbBackfillStatus.current,
+                                  thumbBackfillStatus.total,
+                                );
+                                return eta ? ` • ${eta}` : "";
+                              })()}
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 bg-[#0f0f17] rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-sky-400 transition-all duration-300"
+                              style={{ width: `${(thumbBackfillStatus.current / thumbBackfillStatus.total) * 100}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {(!thumbBackfillStatus.running || thumbBackfillStatus.total === 0) && thumbBackfillStatus.message && (
+                        <div className="text-xs text-[#9e98aa]">{thumbBackfillStatus.message}</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Library Health & Integrity Check */}
+                <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <h4 className="font-medium text-sm flex items-center gap-2">
+                        <Activity className="w-4 h-4 text-emerald-400" />
+                        Library Health & Integrity
+                      </h4>
+                      <p className="text-xs text-[#4c4b5a] mt-1">
+                        Verify SQLite integrity, check for missing or orphaned media files, inspect exact MD5 duplicates, and manage caches.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={runHealthCheck}
+                      disabled={runningHealth}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#967abc] hover:bg-[#967abc]/80 text-white disabled:opacity-40 flex items-center gap-1.5 flex-shrink-0"
+                    >
+                      {runningHealth ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+                      {runningHealth ? "Scanning..." : "Run Check"}
+                    </button>
+                  </div>
+
+                  {healthReport && (
+                    <div className="space-y-2.5 pt-2 border-t border-[#1d1b2d]">
+                      <div className={`flex items-center justify-between p-2.5 rounded-lg border text-xs ${healthReport.db_integrity_ok ? "bg-emerald-950/30 border-emerald-900/50 text-emerald-200" : "bg-red-950/30 border-red-900/50 text-red-200"}`}>
+                        <span className="flex items-center gap-1.5 font-medium">
+                          {healthReport.db_integrity_ok ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <AlertTriangle className="w-4 h-4 text-red-400" />}
+                          SQLite Integrity: {healthReport.db_integrity_ok ? "OK" : healthReport.db_integrity_message}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#9e98aa]">
+                          {healthReport.total_items.toLocaleString()} items • {healthReport.trashed_items} trashed
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                        <div className="rounded-lg bg-[#0f0f17] border border-[#1d1b2d] p-2.5">
+                          <div className="text-[10px] text-[#6f6a80] uppercase">Missing Files</div>
+                          <div className={`text-sm font-mono font-bold mt-0.5 ${healthReport.missing_files_count > 0 ? "text-red-300" : "text-emerald-300"}`}>
+                            {healthReport.missing_files_count.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-[#0f0f17] border border-[#1d1b2d] p-2.5">
+                          <div className="text-[10px] text-[#6f6a80] uppercase">Orphaned Media</div>
+                          <div className={`text-sm font-mono font-bold mt-0.5 ${healthReport.orphaned_files_count > 0 ? "text-amber-300" : "text-emerald-300"}`}>
+                            {healthReport.orphaned_files_count.toLocaleString()}
+                          </div>
+                          {healthReport.orphaned_bytes > 0 && (
+                            <div className="text-[10px] text-[#6f6a80]">{fmtSize(healthReport.orphaned_bytes)}</div>
+                          )}
+                        </div>
+                        <div className="rounded-lg bg-[#0f0f17] border border-[#1d1b2d] p-2.5">
+                          <div className="text-[10px] text-[#6f6a80] uppercase">Missing Thumbs</div>
+                          <div className={`text-sm font-mono font-bold mt-0.5 ${healthReport.missing_thumbs_count > 0 ? "text-sky-300" : "text-emerald-300"}`}>
+                            {healthReport.missing_thumbs_count.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-[#0f0f17] border border-[#1d1b2d] p-2.5">
+                          <div className="text-[10px] text-[#6f6a80] uppercase">MD5 Duplicates</div>
+                          <div className={`text-sm font-mono font-bold mt-0.5 ${healthReport.duplicate_md5_groups > 0 ? "text-amber-300" : "text-emerald-300"}`}>
+                            {healthReport.duplicate_md5_groups.toLocaleString()}
+                          </div>
+                          {healthReport.duplicate_extra_files > 0 && (
+                            <div className="text-[10px] text-[#6f6a80]">{healthReport.duplicate_extra_files} extra</div>
+                          )}
+                        </div>
+                      </div>
+
+                      {healthReport.missing_files_sample.length > 0 && (
+                        <div className="rounded-lg bg-[#0f0f17] border border-red-900/40 p-2.5">
+                          <div className="text-[11px] font-medium text-red-300 mb-1">
+                            Missing files (showing {healthReport.missing_files_sample.length} of {healthReport.missing_files_count}):
+                          </div>
+                          <div className="max-h-28 overflow-y-auto space-y-0.5 font-mono text-[10px] text-[#9e98aa]">
+                            {healthReport.missing_files_sample.map((m) => (
+                              <div key={m.item_id} className="truncate">
+                                #{m.source_id} — {m.file_rel}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between flex-wrap gap-2 text-[11px] text-[#9e98aa] pt-1">
+                        <span className="flex items-center gap-1.5">
+                          <HardDrive className="w-3.5 h-3.5 text-[#967abc]" />
+                          Thumbs: <strong className="text-white font-mono">{fmtSize(healthReport.thumb_cache_bytes)}</strong> • Remote comics: <strong className="text-white font-mono">{fmtSize(healthReport.remote_cache_bytes)}</strong>
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 flex-wrap pt-1">
+                    <button
+                      type="button"
+                      onClick={handleOptimizeDb}
+                      disabled={optimizingDb}
+                      className="px-3 py-1.5 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#c7c2d2] hover:text-white disabled:opacity-40 flex items-center gap-1.5"
+                    >
+                      {optimizingDb ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
+                      {optimizingDb ? "Optimizing..." : "Optimize DB (VACUUM)"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmModal({
+                          title: "Clear Media Caches",
+                          message: "Delete cached thumbnails and cached remote comic pages? Your library media files will not be touched, and thumbnails regenerate automatically.",
+                          okLabel: "Clear Caches",
+                          onConfirm: () => handleClearCaches(true, true),
+                        })
+                      }
+                      disabled={clearingCache}
+                      className="px-3 py-1.5 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#c7c2d2] hover:text-white disabled:opacity-40 flex items-center gap-1.5"
+                    >
+                      {clearingCache ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                      Clear Caches
+                    </button>
+                  </div>
                 </div>
               </>
             )}

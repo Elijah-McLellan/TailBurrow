@@ -56,6 +56,9 @@ pub fn active_background_tasks(app: &tauri::AppHandle) -> Vec<String> {
         if maint_state.fa_upgrade.lock().map(|s| s.running).unwrap_or(false) {
             active.push("FurAffinity Upgrade".to_string());
         }
+        if maint_state.thumb_backfill.lock().map(|s| s.running).unwrap_or(false) {
+            active.push("Thumbnail Backfill".to_string());
+        }
     }
 
     if ACTIVE_ZIP_EXPORTS.load(Ordering::SeqCst) > 0 {
@@ -98,6 +101,7 @@ pub fn request_cancel_all_background_tasks(app: &tauri::AppHandle) {
         if let Ok(mut cancel) = maint_state.cancel_requested.lock() {
             *cancel = true;
         }
+        maint_state.thumb_cancel.store(true, Ordering::SeqCst);
     }
 }
 

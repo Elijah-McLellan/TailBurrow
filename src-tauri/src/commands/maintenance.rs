@@ -21,6 +21,8 @@ pub struct MaintenanceState {
     pub deleted_results: Mutex<Vec<DeletedPostInfo>>,
     pub metadata_update: Mutex<MaintenanceProgress>,
     pub fa_upgrade: Mutex<MaintenanceProgress>,
+    pub thumb_backfill: Mutex<MaintenanceProgress>,
+    pub thumb_cancel: Arc<AtomicBool>,
     pub cancel_requested: Mutex<bool>,
 }
 
@@ -31,6 +33,8 @@ impl Default for MaintenanceState {
             deleted_results: Mutex::new(Vec::new()),
             metadata_update: Mutex::new(MaintenanceProgress::default()),
             fa_upgrade: Mutex::new(MaintenanceProgress::default()),
+            thumb_backfill: Mutex::new(MaintenanceProgress::default()),
+            thumb_cancel: Arc::new(AtomicBool::new(false)),
             cancel_requested: Mutex::new(false),
         }
     }
@@ -1214,5 +1218,331 @@ fn get_image_resolution(path: &std::path::Path) -> i64 {
         Ok((w, h)) => (w as i64) * (h as i64),
         Err(_) => 0,
     }
+}
+
+// ── Background Thumbnail Backfill Worker ──────────────────────
+
+#[tauri::command]
+pub fn maintenance_thumb_backfill_status(
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<MaintenanceProgress, String> {
+    Ok(state.thumb_backfill.lock().map_err(|_| "Lock poisoned")?.clone())
+}
+
+#[tauri::command]
+pub fn maintenance_cancel_thumb_backfill(
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<(), String> {
+    state.thumb_cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn maintenance_start_thumb_backfill(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<(), String> {
+    {
+        let mut prog = state.thumb_backfill.lock().map_err(|_| "Lock poisoned")?;
+        if prog.running {
+            return Err("Thumbnail backfill is already running.".into());
+        }
+        state.thumb_cancel.store(false, Ordering::SeqCst);
+        *prog = MaintenanceProgress {
+            running: true,
+            current: 0,
+            total: 0,
+            message: "Scanning library for missing thumbnails...".into(),
+            started_at: Some(Utc::now().to_rfc3339()),
+        };
+    }
+
+    let app2 = app.clone();
+    let state2 = state.inner().clone();
+    let cancel_flag = state.thumb_cancel.clone();
+
+    std::thread::spawn(move || {
+        let emit_progress = |p: &MaintenanceProgress| {
+            let _ = app2.emit("thumb-backfill-progress", p);
+        };
+
+        let run_result: Result<(u32, u32, u32, bool), String> = (|| {
+            let (root, conn) = open_reader_for_app(&app2)?;
+            let mut stmt = conn
+                .prepare("SELECT file_rel FROM items WHERE trashed_at IS NULL ORDER BY added_at DESC")
+                .map_err(|e| e.to_string())?;
+            let all_rels: Vec<String> = stmt
+                .query_map([], |r| r.get(0))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            drop(stmt);
+            drop(conn);
+
+            let cache_dir = root.join(".cache").join("thumbs");
+            let missing: Vec<String> = all_rels
+                .into_iter()
+                .filter(|rel| {
+                    existing_thumb_abs(&cache_dir, rel).is_none() && root.join(rel).is_file()
+                })
+                .collect();
+
+            let total = missing.len() as u32;
+            if total == 0 {
+                return Ok((0, 0, 0, false));
+            }
+
+            {
+                if let Ok(mut p) = state2.thumb_backfill.lock() {
+                    p.total = total;
+                    p.message = format!("Generating 0/{} thumbnails...", total);
+                    emit_progress(&p);
+                }
+            }
+
+            let mut generated = 0u32;
+            let mut skipped = 0u32;
+            let mut cancelled = false;
+            let mut last_emit = std::time::Instant::now();
+
+            for (idx, rel) in missing.iter().enumerate() {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+
+                match generate_thumbnail_sync(&root, rel) {
+                    Ok(Some(_)) => generated += 1,
+                    _ => skipped += 1,
+                }
+
+                let done = (idx + 1) as u32;
+                if last_emit.elapsed() >= std::time::Duration::from_millis(120) || done == total {
+                    last_emit = std::time::Instant::now();
+                    if let Ok(mut p) = state2.thumb_backfill.lock() {
+                        p.current = done;
+                        p.total = total;
+                        p.message = format!("Generated {}/{} thumbnails...", generated, total);
+                        emit_progress(&p);
+                    }
+                }
+
+                // Gentle yield so the desktop stays responsive & cool
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+
+            Ok((generated, skipped, total, cancelled))
+        })();
+
+        if let Ok(mut p) = state2.thumb_backfill.lock() {
+            p.running = false;
+            match run_result {
+                Ok((0, 0, 0, _)) => {
+                    p.current = 0;
+                    p.total = 0;
+                    p.message = "All thumbnails are already cached.".into();
+                }
+                Ok((generated, skipped, total, cancelled)) => {
+                    p.total = total;
+                    p.message = if cancelled {
+                        format!("Cancelled after generating {} of {} thumbnails.", generated, total)
+                    } else if skipped > 0 {
+                        format!(
+                            "Generated {} thumbnails ({} skipped — install ffmpeg for videos).",
+                            generated, skipped
+                        )
+                    } else {
+                        format!("Generated {} thumbnails.", generated)
+                    };
+                }
+                Err(e) => {
+                    p.message = format!("Backfill failed: {}", e);
+                }
+            }
+            emit_progress(&p);
+        }
+    });
+
+    Ok(())
+}
+
+// ── Library Health & Integrity Check ──────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MissingFileInfo {
+    pub item_id: i64,
+    pub source_id: String,
+    pub file_rel: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LibraryHealthReport {
+    pub db_integrity_ok: bool,
+    pub db_integrity_message: String,
+    pub total_items: u64,
+    pub trashed_items: u64,
+    pub missing_files_count: u64,
+    pub missing_files_sample: Vec<MissingFileInfo>,
+    pub orphaned_files_count: u64,
+    pub orphaned_bytes: u64,
+    pub missing_thumbs_count: u64,
+    pub duplicate_md5_groups: u64,
+    pub duplicate_extra_files: u64,
+    pub thumb_cache_bytes: u64,
+    pub remote_cache_bytes: u64,
+}
+
+pub(super) fn compute_library_health(
+    conn: &Connection,
+    root: &std::path::Path,
+) -> Result<LibraryHealthReport, String> {
+    let integrity_msg: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap_or_else(|e| format!("Integrity check error: {e}"));
+    let db_integrity_ok = integrity_msg.eq_ignore_ascii_case("ok");
+
+    let mut items_stmt = conn
+        .prepare("SELECT item_id, source_id, file_rel, trashed_at FROM items")
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<(i64, String, String, Option<String>)> = items_stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    drop(items_stmt);
+
+    let (duplicate_md5_groups, duplicate_extra_files): (u64, u64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(c - 1), 0) FROM (SELECT COUNT(*) AS c FROM items WHERE trashed_at IS NULL AND md5 IS NOT NULL AND md5 != '' GROUP BY md5 HAVING c > 1)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        )
+        .unwrap_or((0, 0));
+
+    let mut total_items = 0u64;
+    let mut trashed_items = 0u64;
+    let mut missing_files_count = 0u64;
+    let mut missing_files_sample = Vec::new();
+    let mut missing_thumbs_count = 0u64;
+    let mut tracked_rels = std::collections::HashSet::with_capacity(rows.len());
+
+    let thumb_cache_dir = root.join(".cache").join("thumbs");
+    for (item_id, source_id, file_rel, trashed_at) in rows {
+        let norm_rel = file_rel.replace('\\', "/");
+        tracked_rels.insert(norm_rel.clone());
+
+        let is_trashed = trashed_at.is_some();
+        if is_trashed {
+            trashed_items += 1;
+        } else {
+            total_items += 1;
+        }
+
+        let abs = root.join(&norm_rel);
+        if !abs.is_file() {
+            missing_files_count += 1;
+            if missing_files_sample.len() < 30 {
+                missing_files_sample.push(MissingFileInfo {
+                    item_id,
+                    source_id,
+                    file_rel: norm_rel,
+                });
+            }
+        } else if !is_trashed && existing_thumb_abs(&thumb_cache_dir, &norm_rel).is_none() {
+            missing_thumbs_count += 1;
+        }
+    }
+
+    // Walk media/ to detect orphaned files not referenced in db.sqlite
+    let mut orphaned_files_count = 0u64;
+    let mut orphaned_bytes = 0u64;
+    let media_dir = root.join("media");
+    if let Ok(entries) = fs::read_dir(&media_dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let rel = format!("media/{}", name);
+                    if !tracked_rels.contains(&rel) {
+                        orphaned_files_count += 1;
+                        orphaned_bytes = orphaned_bytes.saturating_add(meta.len());
+                    }
+                }
+            }
+        }
+    }
+
+    let thumb_cache_bytes = dir_size_bytes(&thumb_cache_dir);
+    let remote_cache_bytes = dir_size_bytes(&root.join(".cache").join("remote_media"));
+
+    Ok(LibraryHealthReport {
+        db_integrity_ok,
+        db_integrity_message: integrity_msg,
+        total_items,
+        trashed_items,
+        missing_files_count,
+        missing_files_sample,
+        orphaned_files_count,
+        orphaned_bytes,
+        missing_thumbs_count,
+        duplicate_md5_groups,
+        duplicate_extra_files,
+        thumb_cache_bytes,
+        remote_cache_bytes,
+    })
+}
+
+#[tauri::command]
+pub async fn run_library_health_check(app: AppHandle) -> Result<LibraryHealthReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (root, conn) = open_reader_for_app(&app)?;
+        compute_library_health(&conn, &root)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn optimize_library_database(app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = get_root(&app)?;
+        let conn = db::open(&library::db_path(&root))?;
+        conn.execute_batch("PRAGMA optimize; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| format!("Database optimization failed: {e}"))?;
+        Ok("Database optimized and compacted.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn clear_media_caches(
+    app: AppHandle,
+    clear_thumbs: bool,
+    clear_remote: bool,
+) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = get_root(&app)?;
+        let mut freed = 0u64;
+        let targets: &[(&str, bool)] = &[("thumbs", clear_thumbs), ("remote_media", clear_remote)];
+        for (sub, enabled) in targets {
+            if !enabled {
+                continue;
+            }
+            let dir = root.join(".cache").join(sub);
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.is_file() && fs::remove_file(entry.path()).is_ok() {
+                            freed = freed.saturating_add(meta.len());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(freed)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 

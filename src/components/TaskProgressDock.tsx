@@ -1,9 +1,9 @@
 import { createPortal } from "react-dom";
-import { Archive, BookOpen, Download, Loader2 } from "lucide-react";
+import { Archive, BookOpen, Download, Image as ImageIcon, Loader2 } from "lucide-react";
 
 export type ActiveProgressTask = {
   id: string;
-  kind: "zip" | "comics" | "update";
+  kind: "zip" | "comics" | "update" | "thumbs";
   title: string;
   current: number;
   total: number;
@@ -20,7 +20,13 @@ export function TaskProgressDock({ tasks }: { tasks: ActiveProgressTask[] }) {
         const hasTotal = task.total > 0;
         const pct = hasTotal ? Math.min(100, Math.round((task.current / task.total) * 100)) : 0;
         const Icon =
-          task.kind === "zip" ? Archive : task.kind === "update" ? Download : BookOpen;
+          task.kind === "zip"
+            ? Archive
+            : task.kind === "update"
+            ? Download
+            : task.kind === "thumbs"
+            ? ImageIcon
+            : BookOpen;
 
         return (
           <div
