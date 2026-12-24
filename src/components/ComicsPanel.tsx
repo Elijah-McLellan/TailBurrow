@@ -1,7 +1,7 @@
 import React from "react";
 import {
   ArrowLeft, BookOpen, ChevronsDown, Loader2, Pause,
-  Trash2, ZoomIn, ZoomOut,
+  ZoomIn, ZoomOut,
 } from "lucide-react";
 import Masonry from "react-masonry-css";
 import type { PoolInfo, PoolPost } from "../types";
@@ -12,8 +12,7 @@ import { InfiniteSentinel } from "./InfiniteSentinel";
 interface ComicsPanelProps {
   activeTab: string;
   selectedPool: PoolInfo | null;
-  pools: PoolInfo[];
-  poolsLoading: boolean;
+  autoPoolSyncing: boolean;
   poolPosts: PoolPost[];
   poolPostsLoading: boolean;
   poolPostsTotal: number;
@@ -23,28 +22,25 @@ interface ComicsPanelProps {
   comicScale: number;
   comicAutoscroll: boolean;
   comicAutoscrollSpeed: number;
-  poolScanProgress: { current: number; total: number } | null;
 
   setComicScale: (v: number | ((prev: number) => number)) => void;
   setComicAutoscroll: (v: boolean) => void;
   setComicAutoscrollSpeed: (v: number) => void;
 
-  loadPools: () => Promise<void>;
   loadMoreComics: () => void;
   openPool: (pool: PoolInfo) => Promise<void>;
   closePool: () => void;
   loadMorePoolPosts: () => Promise<void>;
-  handleClearPoolsCache: () => void;
 
   comicContainerRef: React.RefObject<HTMLDivElement | null>;
 }
 
 export function ComicsPanel({
-  activeTab, selectedPool, pools, poolsLoading, poolPosts, poolPostsLoading,
+  activeTab, selectedPool, autoPoolSyncing, poolPosts, poolPostsLoading,
   poolPostsTotal, poolPostsLoadingMore,
-  filteredPools, visiblePools, comicScale, comicAutoscroll, comicAutoscrollSpeed, poolScanProgress,
+  filteredPools, visiblePools, comicScale, comicAutoscroll, comicAutoscrollSpeed,
   setComicScale, setComicAutoscroll, setComicAutoscrollSpeed,
-  loadPools, loadMoreComics, openPool, closePool, loadMorePoolPosts, handleClearPoolsCache,
+  loadMoreComics, openPool, closePool, loadMorePoolPosts,
   comicContainerRef,
 }: ComicsPanelProps) {
   if (activeTab !== 'comics') return null;
@@ -114,42 +110,20 @@ export function ComicsPanel({
         <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 w-full min-w-0">
           <div className="flex items-center justify-between gap-4 mb-4">
             <h2 className="text-xl font-bold flex-shrink-0">Comics & Pools</h2>
-
-            <div className="flex gap-2 flex-shrink-0">
-              {pools.length > 0 && !poolsLoading && (
-                <button onClick={handleClearPoolsCache} className="p-2 rounded-xl transition-colors bg-[#1d1b2d] hover:bg-red-900/50 text-[#9e98aa] hover:text-red-400" title="Clear Cache"><Trash2 className="w-5 h-5" /></button>
-              )}
-              <button onClick={loadPools} disabled={poolsLoading}
-                className="relative overflow-hidden flex items-center justify-center min-w-[40px] px-3 py-2 rounded-xl transition-colors bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa]"
-                title="Scan Favorites for Pools">
-                {poolsLoading && poolScanProgress ? (
-                  <>
-                    <div className="absolute left-0 top-0 bottom-0 opacity-20 transition-all duration-300 bg-[#967abc]" style={{ width: poolScanProgress.total > 0 ? `${(poolScanProgress.current / poolScanProgress.total) * 100}%` : '0%' }} />
-                    <span className="relative z-10 text-xs font-mono font-medium flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{poolScanProgress.total > 0 ? `${poolScanProgress.current} / ${poolScanProgress.total} unscanned` : 'Scanning...'}</span>
-                  </>
-                ) : poolsLoading ? (
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                ) : (
-                  <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 11-9-9c2.52 0 4.93 1 6.74 2.74L21 8V3"/><path d="M21 3v5h-5"/></svg>
-                )}
-              </button>
-            </div>
           </div>
 
-          {filteredPools.length === 0 && !poolsLoading ? (
+          {filteredPools.length === 0 && !autoPoolSyncing ? (
             <div className="text-center py-20 text-[#4c4b5a]">
               <BookOpen className="w-16 h-16 mx-auto mb-4 opacity-30" />
-              <p className="text-xl mb-2">Comics & Pools</p>
-              <p className="text-sm mb-6">Scan your e621 favorites to find pools (comics, series, etc.)</p>
-              <button onClick={loadPools} className="px-6 py-3 rounded-xl text-white font-medium flex items-center gap-2 mx-auto bg-[#967abc] hover:bg-[#967abc]/80">
-                <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12a9 9 0 11-9-9c2.52 0 4.93 1 6.74 2.74L21 8V3"/><path d="M21 3v5h-5"/></svg>
-                Start Scan
-              </button>
+              <p className="text-xl mb-2 text-[#9e98aa]">No comics synced yet</p>
+              <p className="text-sm max-w-md mx-auto">
+                Comics and pools are automatically discovered whenever you sync e621 favorites or favorite posts in Discover.
+              </p>
             </div>
-          ) : filteredPools.length === 0 && poolsLoading ? (
+          ) : filteredPools.length === 0 && autoPoolSyncing ? (
             <div className="text-center py-20 text-[#4c4b5a]">
               <BookOpen className="w-16 h-16 mx-auto mb-4 opacity-10 animate-pulse" />
-              <p>Looking for comics...</p>
+              <p>Syncing comics…</p>
             </div>
           ) : (
             <>

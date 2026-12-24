@@ -366,7 +366,6 @@ function FavoritesViewerInner() {
   const [pools, setPools] = useState<PoolInfo[]>([]);
   const poolsRef = useRef<PoolInfo[]>([]);
   useEffect(() => { poolsRef.current = pools; }, [pools]);
-  const [poolsLoading, setPoolsLoading] = useState(false);
   const [comicVisibleCount, setComicVisibleCount] = useState(lib.itemsPerPage);
   const [comicSearchInput, setComicSearchInput] = useState('');
   const [selectedPool, setSelectedPool] = useState<PoolInfo | null>(null);
@@ -377,7 +376,6 @@ function FavoritesViewerInner() {
   const [comicScale, setComicScale] = useState(100);
   const [comicAutoscroll, setComicAutoscroll] = useState(false);
   const [comicAutoscrollSpeed, setComicAutoscrollSpeed] = useState(1);
-  const [poolScanProgress, setPoolScanProgress] = useState<{ current: number; total: number; message?: string } | null>(null);
   const [poolPostsCache, setPoolPostsCache] = useState<Record<number, { posts: PoolPost[]; total: number }>>({});
   const [devToolsEnabled, setDevToolsEnabled] = useState(() => localStorage.getItem('dev_tools_enabled') === 'true');
   useEffect(() => { localStorage.setItem('dev_tools_enabled', String(devToolsEnabled)); }, [devToolsEnabled]);
@@ -399,85 +397,6 @@ function FavoritesViewerInner() {
   useEffect(() => {
     setComicVisibleCount(lib.itemsPerPage);
   }, [comicSearchInput, pools, lib.itemsPerPage]);
-
-  const mergePoolInfos = useCallback((infos: PoolInfo[]) => {
-    const poolMap = new Map(poolsRef.current.map(p => [p.pool_id, p]));
-    for (const info of infos) {
-      const existing = poolMap.get(info.pool_id);
-      if (existing?.post_count_exact && !info.post_count_exact) {
-        poolMap.set(info.pool_id, { ...info, post_count: existing.post_count, post_count_exact: true });
-      } else {
-        poolMap.set(info.pool_id, info);
-      }
-    }
-    const next = Array.from(poolMap.values()).sort((a, b) => a.name.localeCompare(b.name));
-    poolsRef.current = next;
-    setPools(next);
-    invoke("save_pools_cache", { pools: next }).catch(console.error);
-    return next;
-  }, []);
-
-  const loadPools = useCallback(async () => {
-    if (!sync.e621CredInfo.username || !sync.e621CredInfo.has_api_key) { toast("Set e621 credentials in Settings first.", "error"); return; }
-    setPoolsLoading(true);
-    setPoolScanProgress({ current: 0, total: 0, message: "Checking known comics…" });
-    try {
-      const knownPoolIds: number[] = await invoke("get_known_pool_ids");
-
-      // Refresh metadata/covers for known pools in chunks so live progress updates smoothly.
-      if (knownPoolIds.length > 0) {
-        const refreshChunkSize = 20;
-        setPoolScanProgress({ current: 0, total: knownPoolIds.length, message: `Refreshing ${knownPoolIds.length} known comic${knownPoolIds.length === 1 ? "" : "s"}…` });
-        for (let i = 0; i < knownPoolIds.length; i += refreshChunkSize) {
-          const chunk = knownPoolIds.slice(i, i + refreshChunkSize);
-          try {
-            const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: chunk });
-            if (infos.length > 0) mergePoolInfos(infos);
-          } catch (err) {
-            console.warn("Failed to refresh pool metadata:", err);
-          }
-          setPoolScanProgress({
-            current: Math.min(i + refreshChunkSize, knownPoolIds.length),
-            total: knownPoolIds.length,
-            message: `Refreshing known comics (${Math.min(i + refreshChunkSize, knownPoolIds.length)}/${knownPoolIds.length})…`,
-          });
-        }
-      }
-
-      const localIds: number[] = await invoke("get_unscanned_e621_ids");
-      if (localIds.length === 0) return;
-      setPoolScanProgress({ current: 0, total: localIds.length, message: `Scanning ${localIds.length} unscanned posts…` });
-      const discoveredPoolIds = new Set<number>();
-      for (let i = 0; i < localIds.length; i += 100) {
-        const chunk = localIds.slice(i, i + 100);
-        try {
-          const foundPoolIds = await invoke<number[]>("check_posts_for_pools", { ids: chunk });
-          foundPoolIds.forEach(pid => {
-            if (!poolsRef.current.some(p => p.pool_id === pid)) discoveredPoolIds.add(pid);
-          });
-        } catch (err) {
-          console.warn("Chunk scan error", err);
-        }
-        const scanned = Math.min(i + 100, localIds.length);
-        setPoolScanProgress({ current: scanned, total: localIds.length, message: `Scanning posts for comics (${scanned}/${localIds.length})…` });
-      }
-      const newPoolIds = Array.from(discoveredPoolIds);
-      if (newPoolIds.length > 0) {
-        setPoolScanProgress({ current: 0, total: newPoolIds.length, message: `Fetching ${newPoolIds.length} new comic${newPoolIds.length === 1 ? "" : "s"}…` });
-        for (let i = 0; i < newPoolIds.length; i += 20) {
-          const chunk = newPoolIds.slice(i, i + 20);
-          const infos = await invoke<PoolInfo[]>("fetch_pool_infos_batch", { poolIds: chunk });
-          if (infos.length > 0) mergePoolInfos(infos);
-          setPoolScanProgress({
-            current: Math.min(i + 20, newPoolIds.length),
-            total: newPoolIds.length,
-            message: `Fetching new comics (${Math.min(i + 20, newPoolIds.length)}/${newPoolIds.length})…`,
-          });
-        }
-      }
-    } catch (e) { toast("Failed to scan pools: " + String(e), "error"); }
-    finally { setPoolsLoading(false); setPoolScanProgress(null); }
-  }, [sync.e621CredInfo, toast, mergePoolInfos]);
 
   const POOL_PAGE_SIZE = 50;
 
@@ -536,10 +455,6 @@ function FavoritesViewerInner() {
     setPoolPosts([]);
     setComicAutoscroll(false);
   }, [selectedPool, poolPosts, poolPostsTotal]);
-
-  const handleClearPoolsCache = useCallback(() => {
-    setConfirmModal({ title: "Clear Cache", message: "Are you sure you want to clear the comics cache? You will need to rescan to see them again.", okLabel: "Clear", onConfirm: async () => { try { await invoke("clear_pools_cache"); setPools([]); toast("Comics cache cleared.", "success"); } catch (e) { toast("Failed to clear cache: " + String(e), "error"); } } });
-  }, [toast]);
 
   // ─── Trash ───
   const [showTrashModal, setShowTrashModal] = useState(false);
@@ -1563,8 +1478,7 @@ function FavoritesViewerInner() {
         <ComicsPanel
           activeTab={activeTab}
           selectedPool={selectedPool}
-          pools={pools}
-          poolsLoading={poolsLoading}
+          autoPoolSyncing={!!autoPoolProgress?.running}
           poolPosts={poolPosts}
           poolPostsLoading={poolPostsLoading}
           poolPostsTotal={poolPostsTotal}
@@ -1574,16 +1488,13 @@ function FavoritesViewerInner() {
           comicScale={comicScale}
           comicAutoscroll={comicAutoscroll}
           comicAutoscrollSpeed={comicAutoscrollSpeed}
-          poolScanProgress={poolScanProgress}
           setComicScale={setComicScale}
           setComicAutoscroll={setComicAutoscroll}
           setComicAutoscrollSpeed={setComicAutoscrollSpeed}
-          loadPools={loadPools}
           loadMoreComics={loadMoreComics}
           openPool={openPool}
           closePool={closePool}
           loadMorePoolPosts={loadMorePoolPosts}
-          handleClearPoolsCache={handleClearPoolsCache}
           comicContainerRef={comicContainerRef}
         />
       )}
@@ -1884,16 +1795,7 @@ function FavoritesViewerInner() {
                 detail: zipProgress.filename,
               }
             : null,
-          poolScanProgress
-            ? {
-                id: "comic-scan",
-                kind: "comics" as const,
-                title: "Syncing Comics",
-                current: poolScanProgress.current,
-                total: poolScanProgress.total,
-                detail: poolScanProgress.message,
-              }
-            : autoPoolProgress?.running
+          autoPoolProgress?.running
             ? {
                 id: "comic-auto-sync",
                 kind: "comics" as const,
