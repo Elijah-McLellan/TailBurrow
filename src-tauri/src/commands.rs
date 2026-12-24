@@ -8,11 +8,125 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_fs::FsExt;
 use std::io::{Read, Write};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use crate::fa::{FAState, FASyncStatus};
 
 const SYNC_CANCELLED_ERR: &str = "__TAILBURROW_SYNC_CANCELLED__";
+
+static ACTIVE_ZIP_EXPORTS: AtomicUsize = AtomicUsize::new(0);
+static ZIP_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
+static ACTIVE_POOL_SYNCS: AtomicUsize = AtomicUsize::new(0);
+static POOL_SYNC_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub static ALLOW_APP_CLOSE: AtomicBool = AtomicBool::new(false);
+
+struct AtomicCounterGuard(&'static AtomicUsize);
+
+impl AtomicCounterGuard {
+    fn new(counter: &'static AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for AtomicCounterGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn active_background_tasks(app: &tauri::AppHandle) -> Vec<String> {
+    let mut active = Vec::new();
+
+    if let Some(sync_state) = app.try_state::<Arc<Mutex<SyncState>>>() {
+        if let Ok(st) = sync_state.lock() {
+            if st.status.running {
+                active.push("e621 Sync".to_string());
+            }
+        }
+    }
+
+    if let Some(fa_state) = app.try_state::<FAState>() {
+        if fa_state.status.lock().running {
+            active.push("FurAffinity Sync".to_string());
+        }
+    }
+
+    if let Some(twitter_state) = app.try_state::<crate::twitter::TwitterState>() {
+        if twitter_state.status.lock().running {
+            active.push("Twitter Sync".to_string());
+        }
+    }
+
+    if let Some(maint_state) = app.try_state::<Arc<MaintenanceState>>() {
+        if maint_state.deleted_check.lock().map(|s| s.running).unwrap_or(false) {
+            active.push("Deleted Posts Check".to_string());
+        }
+        if maint_state.metadata_update.lock().map(|s| s.running).unwrap_or(false) {
+            active.push("Metadata Update".to_string());
+        }
+        if maint_state.fa_upgrade.lock().map(|s| s.running).unwrap_or(false) {
+            active.push("FurAffinity Upgrade".to_string());
+        }
+    }
+
+    if ACTIVE_ZIP_EXPORTS.load(Ordering::SeqCst) > 0 {
+        active.push("ZIP Export".to_string());
+    }
+
+    if ACTIVE_POOL_SYNCS.load(Ordering::SeqCst) > 0 {
+        active.push("Comic Sync".to_string());
+    }
+
+    active
+}
+
+pub fn request_cancel_all_background_tasks(app: &tauri::AppHandle) {
+    ZIP_CANCEL_REQUESTED.store(true, Ordering::SeqCst);
+    POOL_SYNC_CANCEL_REQUESTED.store(true, Ordering::SeqCst);
+
+    if let Some(sync_state) = app.try_state::<Arc<Mutex<SyncState>>>() {
+        if let Ok(mut st) = sync_state.lock() {
+            st.cancel_requested = true;
+            st.status.cancelled = true;
+            st.cancel_flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    if let Some(fa_state) = app.try_state::<FAState>() {
+        *fa_state.should_cancel.lock() = true;
+    }
+
+    if let Some(twitter_state) = app.try_state::<crate::twitter::TwitterState>() {
+        *twitter_state.should_cancel.lock() = true;
+    }
+
+    if let Some(maint_state) = app.try_state::<Arc<MaintenanceState>>() {
+        if let Ok(mut cancel) = maint_state.cancel_requested.lock() {
+            *cancel = true;
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn confirm_safe_shutdown(app: AppHandle) -> Result<(), String> {
+    request_cancel_all_background_tasks(&app);
+    let wait_app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while std::time::Instant::now() < deadline {
+            if active_background_tasks(&wait_app).is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    })
+    .await;
+
+    ALLOW_APP_CLOSE.store(true, Ordering::SeqCst);
+    app.exit(0);
+    Ok(())
+}
 
 fn open_reader_for_app(app: &tauri::AppHandle) -> Result<(PathBuf, Connection), String> {
     let root = get_root(app)?;
@@ -3249,6 +3363,11 @@ async fn sync_new_pools_to_cache(app: &AppHandle, candidate_pool_ids: &[i64]) ->
     if candidate_pool_ids.is_empty() {
         return Ok(0);
     }
+    let _guard = AtomicCounterGuard::new(&ACTIVE_POOL_SYNCS);
+    if !ALLOW_APP_CLOSE.load(Ordering::Relaxed) {
+        POOL_SYNC_CANCEL_REQUESTED.store(false, Ordering::SeqCst);
+    }
+
     let existing = load_pools_cache(app.clone()).unwrap_or_default();
     let existing_ids: std::collections::HashSet<i64> = existing.iter().map(|p| p.pool_id).collect();
     let mut missing: Vec<i64> = candidate_pool_ids
@@ -3276,6 +3395,9 @@ async fn sync_new_pools_to_cache(app: &AppHandle, candidate_pool_ids: &[i64]) ->
 
     let mut fetched_all: Vec<PoolInfo> = Vec::new();
     for (idx, chunk) in missing.chunks(20).enumerate() {
+        if POOL_SYNC_CANCEL_REQUESTED.load(Ordering::Relaxed) {
+            break;
+        }
         match fetch_pool_infos_batch(app.clone(), chunk.to_vec()).await {
             Ok(mut batch) => fetched_all.append(&mut batch),
             Err(e) => eprintln!("[warn] auto pool sync chunk failed: {}", e),
@@ -4937,13 +5059,18 @@ fn unique_zip_entry_name(file_path: &std::path::Path, used: &mut std::collection
 fn write_files_to_zip<F>(
     files: &[std::path::PathBuf],
     dest_path: &std::path::Path,
+    cancel: Option<&AtomicBool>,
     mut on_progress: F,
 ) -> Result<u32, String>
 where
     F: FnMut(u32, u32, &str),
 {
+    let is_cancelled = || cancel.is_some_and(|f| f.load(Ordering::Relaxed));
     if files.is_empty() {
         return Err("No files to export.".into());
+    }
+    if is_cancelled() {
+        return Err("Export cancelled.".into());
     }
 
     if let Some(parent) = dest_path.parent() {
@@ -4975,8 +5102,12 @@ where
 
         let mut used_names = std::collections::HashSet::new();
         let mut exported = 0u32;
+        let mut buf = [0u8; 64 * 1024];
 
         for src in files {
+            if is_cancelled() {
+                return Err("Export cancelled.".into());
+            }
             if !src.is_file() {
                 continue;
             }
@@ -4987,14 +5118,29 @@ where
                 .map_err(|e| format!("Failed to start ZIP entry: {e}"))?;
             let mut input = std::fs::File::open(src)
                 .map_err(|e| format!("Failed to read {}: {e}", src.display()))?;
-            std::io::copy(&mut input, &mut zip_writer)
-                .map_err(|e| format!("Failed to write {} to ZIP: {e}", entry_name))?;
+            loop {
+                if is_cancelled() {
+                    return Err("Export cancelled.".into());
+                }
+                let n = input
+                    .read(&mut buf)
+                    .map_err(|e| format!("Failed to read {}: {e}", src.display()))?;
+                if n == 0 {
+                    break;
+                }
+                zip_writer
+                    .write_all(&buf[..n])
+                    .map_err(|e| format!("Failed to write {} to ZIP: {e}", entry_name))?;
+            }
             exported += 1;
             on_progress(exported, total, &entry_name);
         }
 
         if exported == 0 {
             return Err("None of the selected files exist on disk.".into());
+        }
+        if is_cancelled() {
+            return Err("Export cancelled.".into());
         }
 
         zip_writer
@@ -5028,6 +5174,10 @@ pub async fn export_items_zip(
         return Err("No items selected to export.".into());
     }
 
+    if !ALLOW_APP_CLOSE.load(Ordering::Relaxed) {
+        ZIP_CANCEL_REQUESTED.store(false, Ordering::SeqCst);
+    }
+
     let mut seen = std::collections::HashSet::new();
     let mut files = Vec::with_capacity(item_ids.len());
     for id in item_ids {
@@ -5046,7 +5196,8 @@ pub async fn export_items_zip(
     let dest = std::path::PathBuf::from(dest_path);
     let emit_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        write_files_to_zip(&files, &dest, |current, total, filename| {
+        let _guard = AtomicCounterGuard::new(&ACTIVE_ZIP_EXPORTS);
+        write_files_to_zip(&files, &dest, Some(&ZIP_CANCEL_REQUESTED), |current, total, filename| {
             let _ = emit_app.emit(
                 "zip-export-progress",
                 ZipExportProgress {
@@ -5227,7 +5378,7 @@ mod tests {
 
         let out_zip = base.join("out.zip");
         let mut progress_steps = Vec::new();
-        let count = write_files_to_zip(&[file1, file2, file3], &out_zip, |cur, tot, name| {
+        let count = write_files_to_zip(&[file1, file2, file3], &out_zip, None, |cur, tot, name| {
             progress_steps.push((cur, tot, name.to_string()));
         }).unwrap();
         assert_eq!(count, 3);
@@ -5250,7 +5401,7 @@ mod tests {
         assert_eq!(entries.get("art (2).png").map(|v| v.as_slice()), Some(b"PNG_BYTES_TWO".as_slice()));
         assert_eq!(entries.get("clip.mp4").map(|v| v.as_slice()), Some(b"MP4_BYTES".as_slice()));
 
-        assert!(write_files_to_zip(&[], &out_zip, |_, _, _| {}).is_err());
+        assert!(write_files_to_zip(&[], &out_zip, None, |_, _, _| {}).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 

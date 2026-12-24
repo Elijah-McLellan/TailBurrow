@@ -11,7 +11,7 @@ pub mod fa;
 pub mod twitter;
 mod secrets;
 
-use tauri::Manager; 
+use tauri::{Emitter, Manager}; 
 use tauri_plugin_fs::FsExt;
 use std::sync::{Arc, Mutex};
 
@@ -127,28 +127,18 @@ pub fn run() {
       }
       Ok(())
     })
-    .on_window_event(|app, event| {
-      if let tauri::WindowEvent::CloseRequested { .. } = event {
-        // Cancel e621 sync
-        if let Some(sync_state) = app.try_state::<Arc<Mutex<commands::SyncState>>>() {
-          if let Ok(mut st) = sync_state.lock() {
-            st.cancel_requested = true;
+    .on_window_event(|window, event| {
+      if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        let app = window.app_handle();
+        if !commands::ALLOW_APP_CLOSE.load(std::sync::atomic::Ordering::SeqCst) {
+          let active = commands::active_background_tasks(app);
+          if !active.is_empty() {
+            api.prevent_close();
+            let _ = app.emit("app-close-requested", active);
+            return;
           }
         }
-        // Cancel FA sync
-        if let Some(fa_state) = app.try_state::<crate::fa::FAState>() {
-          *fa_state.should_cancel.lock() = true;
-        }
-        // Cancel Twitter sync
-        if let Some(twitter_state) = app.try_state::<crate::twitter::TwitterState>() {
-          *twitter_state.should_cancel.lock() = true;
-        }
-        // Cancel background maintenance jobs
-        if let Some(maint_state) = app.try_state::<Arc<commands::MaintenanceState>>() {
-          if let Ok(mut cancel) = maint_state.cancel_requested.lock() {
-            *cancel = true;
-          }
-        }
+        commands::request_cancel_all_background_tasks(app);
       }
     })
     .invoke_handler(tauri::generate_handler![
@@ -230,6 +220,7 @@ pub fn run() {
       commands::open_library_file,
       commands::reveal_library_file,
       commands::export_items_zip,
+      commands::confirm_safe_shutdown,
       commands::get_media_url,
     ])
     .run(tauri::generate_context!())
