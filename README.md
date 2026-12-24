@@ -110,7 +110,8 @@ Currently supports **e621** syncing and **local file imports**, with more source
 
 ## 🧪 Development & Testing
 
-See [`docs/TESTING.md`](docs/TESTING.md) for the canonical test suites, verification commands (`npm test`, `npm run build`, `cd src-tauri && cargo test`), and architectural invariants.
+- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — Architecture, directory layout, on-disk library format, SQLite concurrency rules, media server/Linux details, safe shutdown hooks, and release workflow.
+- [`docs/TESTING.md`](docs/TESTING.md) — Canonical test suites (`npm test`, `npm run build`, `cd src-tauri && cargo test`) and engineering invariants.
 
 ---
 

@@ -2,6 +2,8 @@
 
 This document defines the **canonical test suites, verification commands, and engineering invariants** for TailBurrow. Every contributor (human or AI) should run these exact suites before committing or opening a pull request so testing stays consistent across tools and sessions.
 
+For architecture, setup, on-disk layout, and release workflows, see [`docs/DEVELOPMENT.md`](DEVELOPMENT.md).
+
 ---
 
 ## Quick Verification Commands

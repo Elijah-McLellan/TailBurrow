@@ -108,10 +108,6 @@ export function ComicsPanel({
       ) : (
         // Pool grid view
         <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 w-full min-w-0">
-          <div className="flex items-center justify-between gap-4 mb-4">
-            <h2 className="text-xl font-bold flex-shrink-0">Comics & Pools</h2>
-          </div>
-
           {filteredPools.length === 0 && !autoPoolSyncing ? (
             <div className="text-center py-20 text-[#4c4b5a]">
               <BookOpen className="w-16 h-16 mx-auto mb-4 opacity-30" />
