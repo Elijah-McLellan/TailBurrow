@@ -11,6 +11,7 @@ static SECRETS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 // Application-specific key derivation seed
+// Frozen KDF domain constant — DO NOT bump with app versions or existing encrypted secrets will become unreadable.
 const APP_SECRET: &[u8] = b"tailburrow-v0.3.3-credential-protection";
 // Legacy fixed 12-byte nonce — read-only fallback for migrating pre-v0.4.1 files
 const LEGACY_NONCE: &[u8; 12] = b"tailburrow01";

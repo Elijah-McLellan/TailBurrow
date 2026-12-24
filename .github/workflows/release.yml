@@ -123,7 +123,9 @@ jobs:
       - name: Generate SHA256SUMS and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_TAG: ${{ github.ref_name }}
         run: |
+          node scripts/check-version.mjs
           TAG="${GITHUB_REF_NAME}"
           TAG_MSG=$(git tag -l --format='%(contents)' "${TAG}")
           mkdir -p publish-assets
