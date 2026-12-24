@@ -23,6 +23,8 @@ pub struct MaintenanceState {
     pub fa_upgrade: Mutex<MaintenanceProgress>,
     pub thumb_backfill: Mutex<MaintenanceProgress>,
     pub thumb_cancel: Arc<AtomicBool>,
+    pub health_repair: Mutex<MaintenanceProgress>,
+    pub health_repair_cancel: Arc<AtomicBool>,
     pub cancel_requested: Mutex<bool>,
 }
 
@@ -35,6 +37,8 @@ impl Default for MaintenanceState {
             fa_upgrade: Mutex::new(MaintenanceProgress::default()),
             thumb_backfill: Mutex::new(MaintenanceProgress::default()),
             thumb_cancel: Arc::new(AtomicBool::new(false)),
+            health_repair: Mutex::new(MaintenanceProgress::default()),
+            health_repair_cancel: Arc::new(AtomicBool::new(false)),
             cancel_requested: Mutex::new(false),
         }
     }
@@ -1266,7 +1270,15 @@ pub fn maintenance_start_thumb_backfill(
             let _ = app2.emit("thumb-backfill-progress", p);
         };
 
-        let run_result: Result<(u32, u32, u32, bool), String> = (|| {
+        struct ThumbBackfillSummary {
+            generated: u32,
+            skipped_no_ffmpeg: u32,
+            skipped_by_ext: HashMap<String, u32>,
+            total: u32,
+            cancelled: bool,
+        }
+
+        let run_result: Result<ThumbBackfillSummary, String> = (|| {
             let (root, conn) = open_reader_for_app(&app2)?;
             let mut stmt = conn
                 .prepare("SELECT file_rel FROM items WHERE trashed_at IS NULL ORDER BY added_at DESC")
@@ -1289,7 +1301,13 @@ pub fn maintenance_start_thumb_backfill(
 
             let total = missing.len() as u32;
             if total == 0 {
-                return Ok((0, 0, 0, false));
+                return Ok(ThumbBackfillSummary {
+                    generated: 0,
+                    skipped_no_ffmpeg: 0,
+                    skipped_by_ext: HashMap::new(),
+                    total: 0,
+                    cancelled: false,
+                });
             }
 
             {
@@ -1301,7 +1319,8 @@ pub fn maintenance_start_thumb_backfill(
             }
 
             let mut generated = 0u32;
-            let mut skipped = 0u32;
+            let mut skipped_no_ffmpeg = 0u32;
+            let mut skipped_by_ext: HashMap<String, u32> = HashMap::new();
             let mut cancelled = false;
             let mut last_emit = std::time::Instant::now();
 
@@ -1312,8 +1331,19 @@ pub fn maintenance_start_thumb_backfill(
                 }
 
                 match generate_thumbnail_sync(&root, rel) {
-                    Ok(Some(_)) => generated += 1,
-                    _ => skipped += 1,
+                    Ok(ThumbGenOutcome::Generated(_)) => generated += 1,
+                    Ok(ThumbGenOutcome::FfmpegMissing) => skipped_no_ffmpeg += 1,
+                    Ok(ThumbGenOutcome::Unsupported(ext)) => {
+                        *skipped_by_ext.entry(ext).or_insert(0) += 1;
+                    }
+                    Err(_) => {
+                        let ext = std::path::Path::new(rel)
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("unknown")
+                            .to_lowercase();
+                        *skipped_by_ext.entry(ext).or_insert(0) += 1;
+                    }
                 }
 
                 let done = (idx + 1) as u32;
@@ -1331,28 +1361,47 @@ pub fn maintenance_start_thumb_backfill(
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
 
-            Ok((generated, skipped, total, cancelled))
+            Ok(ThumbBackfillSummary {
+                generated,
+                skipped_no_ffmpeg,
+                skipped_by_ext,
+                total,
+                cancelled,
+            })
         })();
 
         if let Ok(mut p) = state2.thumb_backfill.lock() {
             p.running = false;
             match run_result {
-                Ok((0, 0, 0, _)) => {
+                Ok(s) if s.total == 0 => {
                     p.current = 0;
                     p.total = 0;
                     p.message = "All thumbnails are already cached.".into();
                 }
-                Ok((generated, skipped, total, cancelled)) => {
-                    p.total = total;
-                    p.message = if cancelled {
-                        format!("Cancelled after generating {} of {} thumbnails.", generated, total)
-                    } else if skipped > 0 {
-                        format!(
-                            "Generated {} thumbnails ({} skipped — install ffmpeg for videos).",
-                            generated, skipped
-                        )
+                Ok(s) => {
+                    p.total = s.total;
+                    let unsupported_total: u32 = s.skipped_by_ext.values().sum();
+                    let mut notes = Vec::new();
+                    if s.skipped_no_ffmpeg > 0 {
+                        notes.push(format!("{} need ffmpeg", s.skipped_no_ffmpeg));
+                    }
+                    if unsupported_total > 0 {
+                        let mut exts: Vec<(String, u32)> = s.skipped_by_ext.into_iter().collect();
+                        exts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                        let summary = exts
+                            .into_iter()
+                            .take(4)
+                            .map(|(ext, n)| format!("{} .{}", n, ext))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        notes.push(format!("{} unsupported/unreadable ({})", unsupported_total, summary));
+                    }
+                    p.message = if s.cancelled {
+                        format!("Cancelled after generating {} of {} thumbnails.", s.generated, s.total)
+                    } else if notes.is_empty() {
+                        format!("Generated {} thumbnails.", s.generated)
                     } else {
-                        format!("Generated {} thumbnails.", generated)
+                        format!("Generated {} thumbnails ({}).", s.generated, notes.join("; "))
                     };
                 }
                 Err(e) => {
@@ -1544,5 +1593,576 @@ pub async fn clear_media_caches(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+// ── Health Check Repair Actions (Missing Files & Orphaned Media) ──
+
+#[tauri::command]
+pub fn maintenance_health_repair_status(
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<MaintenanceProgress, String> {
+    Ok(state.health_repair.lock().map_err(|_| "Lock poisoned")?.clone())
+}
+
+#[tauri::command]
+pub fn maintenance_cancel_health_repair(
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<(), String> {
+    state.health_repair_cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn maintenance_start_repair_missing(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<(), String> {
+    {
+        let mut prog = state.health_repair.lock().map_err(|_| "Lock poisoned")?;
+        if prog.running {
+            return Err("A library repair task is already running.".into());
+        }
+        state.health_repair_cancel.store(false, Ordering::SeqCst);
+        *prog = MaintenanceProgress {
+            running: true,
+            current: 0,
+            total: 0,
+            message: "Scanning for missing files...".into(),
+            started_at: Some(Utc::now().to_rfc3339()),
+        };
+    }
+
+    let app2 = app.clone();
+    let state2 = state.inner().clone();
+    let cancel_flag = state.health_repair_cancel.clone();
+
+    std::thread::spawn(move || {
+        let emit_progress = |p: &MaintenanceProgress| {
+            let _ = app2.emit("health-repair-progress", p);
+        };
+
+        let run_result: Result<String, String> = (|| {
+            let (root, conn) = open_reader_for_app(&app2)?;
+            let mut stmt = conn
+                .prepare("SELECT item_id, source, source_id, file_rel FROM items")
+                .map_err(|e| e.to_string())?;
+            let missing: Vec<(i64, String, String, String)> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .filter(|(_, _, _, rel)| !root.join(rel.replace('\\', "/")).is_file())
+                .collect();
+            drop(stmt);
+            drop(conn);
+
+            let total = missing.len() as u32;
+            if total == 0 {
+                return Ok("No missing files found.".to_string());
+            }
+
+            let has_e621_missing = missing.iter().any(|(_, src, _, _)| src == "e621");
+            let creds = if has_e621_missing {
+                Some(load_e621_creds()?)
+            } else {
+                None
+            };
+
+            let client = reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(60))
+                .build()
+                .map_err(|e| e.to_string())?;
+
+            let tmp_dir = root.join(".cache").join("tmp");
+            fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+
+            let mut restored = 0u32;
+            let mut deleted_online = 0u32;
+            let mut local_unrecoverable = 0u32;
+            let mut failed = 0u32;
+            let mut cancelled = false;
+
+            for (idx, (item_id, source, source_id, file_rel)) in missing.into_iter().enumerate() {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+
+                let cur = (idx + 1) as u32;
+                if let Ok(mut p) = state2.health_repair.lock() {
+                    p.current = cur;
+                    p.total = total;
+                    p.message = format!("Repairing {}/{} (#{})...", cur, total, source_id);
+                    emit_progress(&p);
+                }
+
+                if source != "e621" {
+                    local_unrecoverable += 1;
+                    continue;
+                }
+                let Ok(post_id) = source_id.parse::<i64>() else {
+                    local_unrecoverable += 1;
+                    continue;
+                };
+                let Some((ref username, ref api_key)) = creds else {
+                    failed += 1;
+                    continue;
+                };
+
+                let post_opt = match find_e621_by_id(&client, username, api_key, post_id) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        failed += 1;
+                        continue;
+                    }
+                };
+
+                let Some(post) = post_opt else {
+                    deleted_online += 1;
+                    if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
+                        cancelled = true;
+                        break;
+                    }
+                    continue;
+                };
+
+                let file_url = post
+                    .get("file")
+                    .and_then(|f| f.get("url"))
+                    .and_then(|u| u.as_str())
+                    .map(|s| s.to_string());
+                let Some(url) = file_url else {
+                    deleted_online += 1;
+                    if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
+                        cancelled = true;
+                        break;
+                    }
+                    continue;
+                };
+
+                let norm_rel = file_rel.replace('\\', "/");
+                let dest_path = root.join(&norm_rel);
+                if let Some(parent) = dest_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let tmp_path = tmp_dir.join(format!("repair_{}_{}.part", item_id, std::process::id()));
+
+                let dl_ok: Result<(), String> = (|| {
+                    let mut resp = client
+                        .get(&url)
+                        .header(
+                            "User-Agent",
+                            concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (health-repair)"),
+                        )
+                        .send()
+                        .map_err(|e| e.to_string())?;
+                    if !resp.status().is_success() {
+                        return Err(format!("HTTP {}", resp.status()));
+                    }
+                    let mut out = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+                    let mut buf = [0u8; 64 * 1024];
+                    loop {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            return Err("cancelled".into());
+                        }
+                        let n = resp.read(&mut buf).map_err(|e| e.to_string())?;
+                        if n == 0 {
+                            break;
+                        }
+                        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                    }
+                    out.flush().map_err(|e| e.to_string())?;
+                    fs::rename(&tmp_path, &dest_path).map_err(|e| e.to_string())?;
+                    Ok(())
+                })();
+
+                match dl_ok {
+                    Ok(()) => {
+                        let _ = generate_thumbnail_sync(&root, &norm_rel);
+                        restored += 1;
+                    }
+                    Err(e) if e == "cancelled" => {
+                        let _ = fs::remove_file(&tmp_path);
+                        cancelled = true;
+                        break;
+                    }
+                    Err(_) => {
+                        let _ = fs::remove_file(&tmp_path);
+                        failed += 1;
+                    }
+                }
+
+                if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
+                    cancelled = true;
+                    break;
+                }
+            }
+
+            let mut parts = vec![format!("Restored {} of {} missing files", restored, total)];
+            if deleted_online > 0 {
+                parts.push(format!("{} deleted/blocked on e621", deleted_online));
+            }
+            if local_unrecoverable > 0 {
+                parts.push(format!("{} missing local files", local_unrecoverable));
+            }
+            if failed > 0 {
+                parts.push(format!("{} download errors", failed));
+            }
+            if cancelled {
+                parts.push("cancelled".into());
+            }
+            Ok(format!("{}.", parts.join(" • ")))
+        })();
+
+        if let Ok(mut p) = state2.health_repair.lock() {
+            p.running = false;
+            match run_result {
+                Ok(msg) => p.message = msg,
+                Err(e) => p.message = format!("Repair failed: {}", e),
+            }
+            emit_progress(&p);
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn remove_missing_db_entries(app: AppHandle) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = get_root(&app)?;
+        let mut conn = db::open(&library::db_path(&root))?;
+        let missing_ids: Vec<i64> = {
+            let mut stmt = conn
+                .prepare("SELECT item_id, file_rel FROM items")
+                .map_err(|e| e.to_string())?;
+            let ids = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .filter(|(_, rel)| !root.join(rel.replace('\\', "/")).is_file())
+                .map(|(id, _)| id)
+                .collect();
+            ids
+        };
+
+        if missing_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for id in &missing_ids {
+            tx.execute("DELETE FROM items WHERE item_id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(missing_ids.len() as u32)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn maintenance_start_orphan_import(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<(), String> {
+    {
+        let mut prog = state.health_repair.lock().map_err(|_| "Lock poisoned")?;
+        if prog.running {
+            return Err("A library repair task is already running.".into());
+        }
+        state.health_repair_cancel.store(false, Ordering::SeqCst);
+        *prog = MaintenanceProgress {
+            running: true,
+            current: 0,
+            total: 0,
+            message: "Scanning media/ for orphaned files...".into(),
+            started_at: Some(Utc::now().to_rfc3339()),
+        };
+    }
+
+    let app2 = app.clone();
+    let state2 = state.inner().clone();
+    let cancel_flag = state.health_repair_cancel.clone();
+
+    std::thread::spawn(move || {
+        let emit_progress = |p: &MaintenanceProgress| {
+            let _ = app2.emit("health-repair-progress", p);
+        };
+
+        let run_result: Result<String, String> = (|| {
+            let (root, conn) = open_reader_for_app(&app2)?;
+            let tracked_rels: std::collections::HashSet<String> = {
+                let mut stmt = conn
+                    .prepare("SELECT file_rel FROM items")
+                    .map_err(|e| e.to_string())?;
+                let set = stmt
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?
+                    .filter_map(Result::ok)
+                    .map(|s| s.replace('\\', "/"))
+                    .collect();
+                set
+            };
+            drop(conn);
+
+            let media_dir = root.join("media");
+            let mut orphans: Vec<(String, PathBuf)> = Vec::new();
+            if let Ok(entries) = fs::read_dir(&media_dir) {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.is_file() {
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            let rel = format!("media/{}", name);
+                            if !tracked_rels.contains(&rel) {
+                                orphans.push((rel, entry.path()));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let total = orphans.len() as u32;
+            if total == 0 {
+                return Ok("No orphaned files found.".to_string());
+            }
+
+            let creds = load_e621_creds().ok();
+            let client = reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(45))
+                .build()
+                .map_err(|e| e.to_string())?;
+
+            let mut matched_e621 = 0u32;
+            let mut imported_local = 0u32;
+            let mut skipped_dup_md5 = 0u32;
+            let mut errors = 0u32;
+            let mut cancelled = false;
+            let mut discovered_pools: std::collections::HashSet<i64> = std::collections::HashSet::new();
+
+            for (idx, (rel, abs_path)) in orphans.into_iter().enumerate() {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+
+                let cur = (idx + 1) as u32;
+                let fname = abs_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&rel)
+                    .to_string();
+                if let Ok(mut p) = state2.health_repair.lock() {
+                    p.current = cur;
+                    p.total = total;
+                    p.message = format!("Matching orphan {}/{}: {}", cur, total, fname);
+                    emit_progress(&p);
+                }
+
+                let bytes = match fs::read(&abs_path) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        errors += 1;
+                        continue;
+                    }
+                };
+                let md5_hex = format!("{:x}", md5::compute(&bytes));
+                let ext = abs_path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+
+                // Check if MD5 already exists in DB (avoid inserting duplicate rows)
+                let mut conn = db::open(&library::db_path(&root))?;
+                let md5_exists: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM items WHERE md5 = ?1 AND trashed_at IS NULL",
+                        params![&md5_hex],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                if md5_exists > 0 {
+                    skipped_dup_md5 += 1;
+                    continue;
+                }
+
+                // Try matching on e621: 1) exact MD5 lookup, 2) IQDB reverse image search
+                let mut matched_post: Option<serde_json::Value> = None;
+                if let Some((ref username, ref api_key)) = creds {
+                    if let Ok(Some(p)) = find_e621_by_md5(&client, username, api_key, &md5_hex) {
+                        matched_post = Some(p);
+                    } else if !cancel_flag.load(Ordering::Relaxed) {
+                        if let Ok(Some(p)) = find_e621_by_iqdb(&client, username, api_key, &abs_path) {
+                            matched_post = Some(p);
+                        }
+                    }
+                    if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
+                        cancelled = true;
+                        break;
+                    }
+                }
+
+                let added_at = Utc::now().to_rfc3339();
+
+                if let Some(post) = matched_post {
+                    let post_id = post.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let id_exists: i64 = conn
+                        .query_row(
+                            "SELECT COUNT(*) FROM items WHERE source = 'e621' AND source_id = ?1",
+                            params![post_id.to_string()],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+
+                    if post_id > 0 && id_exists == 0 {
+                        let tags_obj = post.get("tags").cloned().unwrap_or(serde_json::Value::Null);
+                        let vec_from = |k: &str| -> Vec<String> {
+                            tags_obj
+                                .get(k)
+                                .and_then(|v| v.as_array())
+                                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                                .unwrap_or_default()
+                        };
+                        let tags = E621Tags {
+                            general: vec_from("general"),
+                            species: vec_from("species"),
+                            character: vec_from("character"),
+                            artist: vec_from("artist"),
+                            meta: vec_from("meta"),
+                            lore: vec_from("lore"),
+                            copyright: vec_from("copyright"),
+                        };
+                        let primary_artist = sanitize_slug(&pick_primary_artist(&tags.artist));
+                        let rating = post.get("rating").and_then(|v| v.as_str()).map(String::from);
+                        let fav_count = post.get("fav_count").and_then(|v| v.as_i64());
+                        let score_total = post
+                            .get("score")
+                            .and_then(|s| s.get("total"))
+                            .and_then(|v| v.as_i64());
+                        let created_at = post.get("created_at").and_then(|v| v.as_str()).map(String::from);
+                        let remote_url = post
+                            .get("file")
+                            .and_then(|f| f.get("url"))
+                            .and_then(|u| u.as_str())
+                            .map(String::from);
+                        let sources: Vec<String> = post
+                            .get("sources")
+                            .and_then(|s| s.as_array())
+                            .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                            .unwrap_or_default();
+
+                        let tx = conn.transaction().map_err(|e| e.to_string())?;
+                        tx.execute(
+                            "INSERT INTO items(source, source_id, md5, remote_url, file_rel, ext, rating, fav_count, score_total, created_at, added_at, primary_artist)
+                             VALUES('e621', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                            params![
+                                post_id.to_string(),
+                                &md5_hex,
+                                remote_url,
+                                &rel,
+                                &ext,
+                                rating,
+                                fav_count,
+                                score_total,
+                                created_at,
+                                &added_at,
+                                primary_artist,
+                            ],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let item_id = tx.last_insert_rowid();
+                        insert_tags_for_item(&tx, item_id, &tags)?;
+                        for u in &sources {
+                            let sid = upsert_source(&tx, u)?;
+                            tx.execute(
+                                "INSERT OR IGNORE INTO item_sources(item_id, source_row_id) VALUES(?1, ?2)",
+                                params![item_id, sid],
+                            )
+                            .map_err(|e| e.to_string())?;
+                        }
+                        if let Some(pools_arr) = post.get("pools").and_then(|v| v.as_array()) {
+                            for pv in pools_arr {
+                                if let Some(pid) = pv.as_i64() {
+                                    discovered_pools.insert(pid);
+                                    tx.execute(
+                                        "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?1, ?2)",
+                                        params![post_id.to_string(), pid],
+                                    )
+                                    .ok();
+                                }
+                            }
+                        }
+                        tx.execute(
+                            "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?1)",
+                            params![post_id.to_string()],
+                        )
+                        .ok();
+                        tx.commit().map_err(|e| e.to_string())?;
+                        let _ = generate_thumbnail_sync(&root, &rel);
+                        matched_e621 += 1;
+                        continue;
+                    }
+                }
+
+                // Fallback: import unmatched orphan cleanly as a local library item
+                let local_sid = format!("orphan_{}_{}", Utc::now().timestamp_millis(), idx);
+                if conn
+                    .execute(
+                        "INSERT INTO items(source, source_id, md5, file_rel, ext, rating, added_at, primary_artist)
+                         VALUES('local', ?1, ?2, ?3, ?4, 's', ?5, 'unknown_artist')",
+                        params![local_sid, &md5_hex, &rel, &ext, &added_at],
+                    )
+                    .is_ok()
+                {
+                    let _ = generate_thumbnail_sync(&root, &rel);
+                    imported_local += 1;
+                } else {
+                    errors += 1;
+                }
+            }
+
+            if !cancelled && !discovered_pools.is_empty() {
+                let mut pids: Vec<i64> = discovered_pools.into_iter().collect();
+                pids.sort_unstable();
+                let _ = tauri::async_runtime::block_on(sync_new_pools_to_cache(&app2, &pids));
+            }
+
+            let mut parts = vec![format!(
+                "Processed {} orphans: {} matched on e621, {} imported locally",
+                total, matched_e621, imported_local
+            )];
+            if skipped_dup_md5 > 0 {
+                parts.push(format!("{} already in library (same MD5)", skipped_dup_md5));
+            }
+            if errors > 0 {
+                parts.push(format!("{} errors", errors));
+            }
+            if cancelled {
+                parts.push("cancelled".into());
+            }
+            Ok(format!("{}.", parts.join(" • ")))
+        })();
+
+        if let Ok(mut p) = state2.health_repair.lock() {
+            p.running = false;
+            match run_result {
+                Ok(msg) => p.message = msg,
+                Err(e) => p.message = format!("Orphan import failed: {}", e),
+            }
+            emit_progress(&p);
+        }
+    });
+
+    Ok(())
 }
 

@@ -59,6 +59,9 @@ pub fn active_background_tasks(app: &tauri::AppHandle) -> Vec<String> {
         if maint_state.thumb_backfill.lock().map(|s| s.running).unwrap_or(false) {
             active.push("Thumbnail Backfill".to_string());
         }
+        if maint_state.health_repair.lock().map(|s| s.running).unwrap_or(false) {
+            active.push("Library Health Repair".to_string());
+        }
     }
 
     if ACTIVE_ZIP_EXPORTS.load(Ordering::SeqCst) > 0 {
@@ -102,6 +105,7 @@ pub fn request_cancel_all_background_tasks(app: &tauri::AppHandle) {
             *cancel = true;
         }
         maint_state.thumb_cancel.store(true, Ordering::SeqCst);
+        maint_state.health_repair_cancel.store(true, Ordering::SeqCst);
     }
 }
 

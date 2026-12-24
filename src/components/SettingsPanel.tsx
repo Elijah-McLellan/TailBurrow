@@ -128,6 +128,8 @@ interface SettingsPanelProps {
   unfavoriteDeletedPosts: () => Promise<void>;
   thumbBackfillStatus: MaintenanceProgress | null;
   setThumbBackfillStatus: (v: MaintenanceProgress | null) => void;
+  healthRepairStatus: MaintenanceProgress | null;
+  setHealthRepairStatus: (v: MaintenanceProgress | null) => void;
 
   setConfirmModal: (v: unknown) => void;
   toast: (msg: string, type: 'info' | 'error' | 'success') => void;
@@ -160,6 +162,7 @@ export function SettingsPanel({
   cancelDeletedCheck, cancelMetadataUpdate, cancelFaUpgrade,
   unfavoriteDeletedPosts,
   thumbBackfillStatus, setThumbBackfillStatus,
+  healthRepairStatus, setHealthRepairStatus,
   startFaSync, cancelFaSync, startTwitterSync, cancelTwitterSync,
   setConfirmModal, toast,
 }: SettingsPanelProps) {
@@ -169,6 +172,44 @@ export function SettingsPanel({
   const [runningHealth, setRunningHealth] = useState(false);
   const [optimizingDb, setOptimizingDb] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
+  const [removingMissing, setRemovingMissing] = useState(false);
+  const prevRepairRunningRef = useState(() => ({ current: false }))[0];
+
+  const startRepairMissing = useCallback(async () => {
+    try {
+      await invoke("maintenance_start_repair_missing");
+      setHealthRepairStatus({
+        running: true,
+        current: 0,
+        total: 0,
+        message: "Scanning for missing files...",
+      });
+    } catch (e) {
+      toast("Failed to start missing-file repair: " + String(e), "error");
+    }
+  }, [setHealthRepairStatus, toast]);
+
+  const startOrphanImport = useCallback(async () => {
+    try {
+      await invoke("maintenance_start_orphan_import");
+      setHealthRepairStatus({
+        running: true,
+        current: 0,
+        total: 0,
+        message: "Scanning media/ for orphaned files...",
+      });
+    } catch (e) {
+      toast("Failed to start orphan match & import: " + String(e), "error");
+    }
+  }, [setHealthRepairStatus, toast]);
+
+  const cancelHealthRepair = useCallback(async () => {
+    try {
+      await invoke("maintenance_cancel_health_repair");
+    } catch (e) {
+      console.error("Failed to cancel library repair:", e);
+    }
+  }, []);
 
   const startThumbBackfill = useCallback(async () => {
     try {
@@ -215,6 +256,27 @@ export function SettingsPanel({
       setOptimizingDb(false);
     }
   }, [toast]);
+
+  const handleRemoveMissingRows = useCallback(async () => {
+    setRemovingMissing(true);
+    try {
+      const removed = await invoke<number>("remove_missing_db_entries");
+      toast(`Removed ${removed} missing database ${removed === 1 ? "entry" : "entries"}.`, "success");
+      runHealthCheck();
+    } catch (e) {
+      toast("Failed to remove missing entries: " + String(e), "error");
+    } finally {
+      setRemovingMissing(false);
+    }
+  }, [toast, runHealthCheck]);
+
+  useEffect(() => {
+    const isRunning = !!healthRepairStatus?.running;
+    if (prevRepairRunningRef.current && !isRunning && healthReport) {
+      runHealthCheck();
+    }
+    prevRepairRunningRef.current = isRunning;
+  }, [healthRepairStatus?.running, healthReport, runHealthCheck, prevRepairRunningRef]);
 
   const handleClearCaches = useCallback(
     async (clearThumbs: boolean, clearRemote: boolean) => {
@@ -966,8 +1028,8 @@ export function SettingsPanel({
                       </div>
 
                       {healthReport.missing_files_sample.length > 0 && (
-                        <div className="rounded-lg bg-[#0f0f17] border border-red-900/40 p-2.5">
-                          <div className="text-[11px] font-medium text-red-300 mb-1">
+                        <div className="rounded-lg bg-[#0f0f17] border border-red-900/40 p-2.5 space-y-2">
+                          <div className="text-[11px] font-medium text-red-300">
                             Missing files (showing {healthReport.missing_files_sample.length} of {healthReport.missing_files_count}):
                           </div>
                           <div className="max-h-28 overflow-y-auto space-y-0.5 font-mono text-[10px] text-[#9e98aa]">
@@ -977,6 +1039,74 @@ export function SettingsPanel({
                               </div>
                             ))}
                           </div>
+                          <div className="flex items-center gap-2 flex-wrap pt-1">
+                            <button
+                              type="button"
+                              onClick={startRepairMissing}
+                              disabled={!!healthRepairStatus?.running}
+                              className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[#967abc] hover:bg-[#967abc]/80 text-white disabled:opacity-40 flex items-center gap-1.5"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Re-download Missing from e621
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmModal({
+                                  title: "Remove Missing DB Entries",
+                                  message: `Delete ${healthReport.missing_files_count} database entries whose files do not exist on disk? Try Re-download Missing first if they are still available on e621.`,
+                                  okLabel: "Remove Entries",
+                                  onConfirm: handleRemoveMissingRows,
+                                })
+                              }
+                              disabled={removingMissing || !!healthRepairStatus?.running}
+                              className="px-2.5 py-1 rounded-lg text-xs bg-red-950/60 hover:bg-red-700 text-red-200 hover:text-white disabled:opacity-40"
+                            >
+                              {removingMissing ? "Removing..." : "Remove Unrecoverable Rows"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {healthReport.orphaned_files_count > 0 && (
+                        <div className="rounded-lg bg-[#0f0f17] border border-amber-700/40 p-2.5 flex items-center justify-between gap-2 flex-wrap">
+                          <div className="text-xs text-amber-200">
+                            <b>{healthReport.orphaned_files_count}</b> untracked {healthReport.orphaned_files_count === 1 ? "file" : "files"} in <code className="text-gray-200">media/</code> ({fmtSize(healthReport.orphaned_bytes)}).
+                          </div>
+                          <button
+                            type="button"
+                            onClick={startOrphanImport}
+                            disabled={!!healthRepairStatus?.running}
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-amber-600/80 hover:bg-amber-600 text-white disabled:opacity-40 flex items-center gap-1.5"
+                          >
+                            <Search className="w-3.5 h-3.5" />
+                            Match on e621 (MD5/IQDB) & Import
+                          </button>
+                        </div>
+                      )}
+
+                      {healthRepairStatus && (
+                        <div className="rounded-lg bg-[#0f0f17] border border-[#1d1b2d] p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#c7c2d2]">
+                            <span>{healthRepairStatus.message}</span>
+                            {healthRepairStatus.running && (
+                              <button
+                                type="button"
+                                onClick={cancelHealthRepair}
+                                className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-700 text-white text-[10px] font-medium"
+                              >
+                                Stop
+                              </button>
+                            )}
+                          </div>
+                          {healthRepairStatus.running && healthRepairStatus.total > 0 && (
+                            <div className="w-full h-1.5 bg-[#161621] rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-[#967abc] transition-all duration-300"
+                                style={{ width: `${(healthRepairStatus.current / healthRepairStatus.total) * 100}%` }}
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
 

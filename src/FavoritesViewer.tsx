@@ -81,6 +81,8 @@ function FavoritesViewerInner() {
   const [zipProgress, setZipProgress] = useState<ZipExportProgress | null>(null);
   const [autoPoolProgress, setAutoPoolProgress] = useState<PoolSyncProgress | null>(null);
   const [thumbBackfillProgress, setThumbBackfillProgress] = useState<MaintenanceProgress | null>(null);
+  const [healthRepairProgress, setHealthRepairProgress] = useState<MaintenanceProgress | null>(null);
+  const prevHealthRepairRunningRef = useRef(false);
 
   // ─── Feeds ───
   const [feeds, setFeeds] = useState<Feed[]>([]);
@@ -738,6 +740,16 @@ function FavoritesViewerInner() {
 
     listen<MaintenanceProgress>("thumb-backfill-progress", (e) => {
       if (active) setThumbBackfillProgress(e.payload);
+    }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
+
+    listen<MaintenanceProgress>("health-repair-progress", (e) => {
+      if (!active) return;
+      const wasRunning = prevHealthRepairRunningRef.current;
+      prevHealthRepairRunningRef.current = e.payload.running;
+      setHealthRepairProgress(e.payload);
+      if (wasRunning && !e.payload.running) {
+        lib.loadData(false);
+      }
     }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
 
     return () => {
@@ -1605,6 +1617,8 @@ function FavoritesViewerInner() {
         unfavoriteDeletedPosts={sync.unfavoriteDeletedPosts}
         thumbBackfillStatus={thumbBackfillProgress}
         setThumbBackfillStatus={setThumbBackfillProgress}
+        healthRepairStatus={healthRepairProgress}
+        setHealthRepairStatus={setHealthRepairProgress}
         devToolsEnabled={devToolsEnabled}
         setDevToolsEnabled={setDevToolsEnabled}
         autoCheckUpdates={updater.autoCheckUpdates}
@@ -1825,6 +1839,16 @@ function FavoritesViewerInner() {
                 current: thumbBackfillProgress.current,
                 total: thumbBackfillProgress.total,
                 detail: thumbBackfillProgress.message,
+              }
+            : null,
+          healthRepairProgress?.running
+            ? {
+                id: "health-repair",
+                kind: "update" as const,
+                title: "Repairing Library",
+                current: healthRepairProgress.current,
+                total: healthRepairProgress.total,
+                detail: healthRepairProgress.message,
               }
             : null,
         ].filter(Boolean) as ActiveProgressTask[])}
