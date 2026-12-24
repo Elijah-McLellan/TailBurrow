@@ -1151,17 +1151,32 @@ function FavoritesViewerInner() {
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#4c4b5a] pointer-events-none" />
                         {lib.selectedTags.map(tag => {
                           const isNegative = tag.startsWith('-');
+                          const isOr = tag.startsWith('~');
+                          const chipClass = isNegative
+                            ? 'bg-red-500/20 text-red-400 border-red-500/30'
+                            : isOr
+                            ? 'bg-sky-500/20 text-sky-300 border-sky-500/30'
+                            : 'bg-[#967abc]/25 text-[#967abc] border-[#967abc]/30';
                           return (
-                            <span key={tag} className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border cursor-pointer select-none ${isNegative ? 'bg-red-500/20 text-red-400 border-red-500/30' : 'bg-[#967abc]/25 text-[#967abc] border-[#967abc]/30'}`}
-                              onClick={() => { lib.pendingTagSearchRef.current = true; lib.setSelectedTags(prev => prev.map(t => t === tag ? (isNegative ? tag.slice(1) : `-${tag}`) : t)); }}>
+                            <span key={tag} className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border cursor-pointer select-none ${chipClass}`}
+                              onClick={() => {
+                                if (isOr) return;
+                                lib.pendingTagSearchRef.current = true;
+                                lib.setSelectedTags(prev => prev.map(t => t === tag ? (isNegative ? tag.slice(1) : `-${tag}`) : t));
+                              }}>
                               {isNegative && <span className="font-bold mr-0.5">−</span>}
-                              {isNegative ? tag.slice(1) : tag}
+                              {isOr && <span className="font-bold mr-0.5">~</span>}
+                              {isNegative || isOr ? tag.slice(1) : tag}
                               <button onClick={(e) => { e.stopPropagation(); lib.pendingTagSearchRef.current = true; lib.toggleTag(tag); }} className="transition-colors"><X className="w-3 h-3" /></button>
                             </span>
                           );
                         })}
                         <div className="flex-1 min-w-[80px] relative">
-                          <input type="text" placeholder={lib.selectedTags.length === 0 ? "Search tags..." : ""} value={lib.searchTags}
+                          <input
+                            type="text"
+                            placeholder={lib.selectedTags.length === 0 ? "Search tags, ~or, score:>50, artist:..., has:pool" : ""}
+                            title="Operators: -tag, ~tag1 ~tag2 (OR), wildcard*, score:>50, score:10..100, favs:>20, artist:name, species:name, type:video, ext:png, has:pool, pool:123"
+                            value={lib.searchTags}
                             onChange={(e) => {
                               const val = e.target.value;
                               if (val.endsWith(' ')) { const tag = val.trim().toLowerCase(); if (tag && !lib.selectedTags.includes(tag)) lib.setSelectedTags(prev => [...prev, tag]); lib.setSearchTags(''); lib.setShowSuggestions(false); }

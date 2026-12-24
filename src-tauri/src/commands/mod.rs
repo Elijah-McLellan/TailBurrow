@@ -501,4 +501,47 @@ mod tests {
         assert!(stats.unusual_tags.iter().any(|t| t.name == "tag_item_0140"));
         assert!(stats.one_off_tags.iter().any(|t| t.name == "tag_item_0150"));
     }
+
+    #[test]
+    fn rich_local_search_operators_and_or_groups_work() {
+        let conn = seed_test_db();
+        // Set scores and fav counts
+        conn.execute("UPDATE items SET score_total = 15, fav_count = 5 WHERE item_id = 1", []).unwrap();
+        conn.execute("UPDATE items SET score_total = 120, fav_count = 80 WHERE item_id = 2", []).unwrap();
+        conn.execute("UPDATE items SET score_total = 300, fav_count = 200 WHERE item_id = 3", []).unwrap();
+        conn.execute("UPDATE items SET score_total = 50, fav_count = 40 WHERE item_id = 4", []).unwrap();
+        conn.execute("UPDATE items SET score_total = 500, fav_count = 450 WHERE item_id = 5", []).unwrap();
+
+        // Add artist tag & pool membership
+        conn.execute("INSERT OR IGNORE INTO tags (name, type) VALUES ('painter_a', 'artist')", []).unwrap();
+        let art_id: i64 = conn.query_row("SELECT tag_id FROM tags WHERE name = 'painter_a'", [], |r| r.get(0)).unwrap();
+        conn.execute("INSERT INTO item_tags (item_id, tag_id) VALUES (1, ?1), (2, ?1)", params![art_id]).unwrap();
+        conn.execute("INSERT INTO post_pools (source_id, pool_id) VALUES ('101', 77), ('103', 88)", []).unwrap();
+
+        // Score comparisons & ranges
+        assert_eq!(query_item_ids(&conn, "all", "all", "score:>100", false), vec![2, 3, 5]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "score:>=120", false), vec![2, 3, 5]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "score:50..300", false), vec![2, 3, 4]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "score:15", false), vec![1]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "favcount:>100", false), vec![3, 5]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "favs:<=40", false), vec![1, 4]);
+
+        // OR groups (~tag)
+        assert_eq!(query_item_ids(&conn, "all", "all", "~fox ~wolf", false), vec![1, 2, 3, 4, 5]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "~ext:jpg ~ext:webm", false), vec![4, 5]);
+
+        // Pool operators
+        assert_eq!(query_item_ids(&conn, "all", "all", "has:pool", false), vec![1, 3]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "-has:pool", false), vec![2, 4, 5]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "pool:77", false), vec![1]);
+
+        // Typed tag prefixes
+        assert_eq!(query_item_ids(&conn, "all", "all", "artist:painter_a", false), vec![1, 2]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "artist:painter_*", false), vec![1, 2]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "species:painter_a", false), Vec::<i64>::new());
+        assert_eq!(query_item_ids(&conn, "all", "all", "-artist:painter_a", false), vec![3, 4, 5]);
+
+        // Safe Mode still cannot be bypassed via ~rating:e
+        assert_eq!(query_item_ids(&conn, "all", "all", "~fox ~rating:e", true), vec![1]);
+    }
 }

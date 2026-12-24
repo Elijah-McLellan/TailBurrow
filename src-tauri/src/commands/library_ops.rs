@@ -314,6 +314,169 @@ pub fn update_item_sources(app: tauri::AppHandle, item_id: i64, sources: Vec<Str
     })
 }
 
+fn parse_numeric_filter(
+    column: &str,
+    raw: &str,
+    params_store: &mut Vec<String>,
+) -> Option<String> {
+    let val = raw.trim();
+    if val.is_empty() {
+        return None;
+    }
+
+    if let Some((left, right)) = val.split_once("..") {
+        let left = left.trim();
+        let right = right.trim();
+        let mut parts = Vec::new();
+        if !left.is_empty() {
+            let n = left.parse::<i64>().ok()?;
+            params_store.push(n.to_string());
+            parts.push(format!("{} >= CAST(?{} AS INTEGER)", column, params_store.len()));
+        }
+        if !right.is_empty() {
+            let n = right.parse::<i64>().ok()?;
+            params_store.push(n.to_string());
+            parts.push(format!("{} <= CAST(?{} AS INTEGER)", column, params_store.len()));
+        }
+        return if parts.is_empty() {
+            None
+        } else {
+            Some(format!("({})", parts.join(" AND ")))
+        };
+    }
+
+    let (op, num_str) = if let Some(rest) = val.strip_prefix(">=") {
+        (">=", rest)
+    } else if let Some(rest) = val.strip_prefix("<=") {
+        ("<=", rest)
+    } else if let Some(rest) = val.strip_prefix('>') {
+        (">", rest)
+    } else if let Some(rest) = val.strip_prefix('<') {
+        ("<", rest)
+    } else {
+        ("=", val)
+    };
+
+    let n = num_str.trim().parse::<i64>().ok()?;
+    params_store.push(n.to_string());
+    Some(format!("{} {} CAST(?{} AS INTEGER)", column, op, params_store.len()))
+}
+
+fn compile_search_term(
+    raw_term: &str,
+    safe_mode: bool,
+    params_store: &mut Vec<String>,
+) -> Option<String> {
+    let (negated, term) = match raw_term.strip_prefix('-') {
+        Some(rest) if !rest.is_empty() => (true, rest),
+        _ => (false, raw_term),
+    };
+
+    let lower = term.to_lowercase();
+
+    let positive_clause: Option<String> = if let Some(val) = lower.strip_prefix("type:") {
+        match val {
+            "image" | "img" => Some("(i.ext IN ('jpg', 'jpeg', 'png', 'webp', 'avif'))".to_string()),
+            "video" | "vid" => Some("(i.ext IN ('mp4', 'webm', 'mov'))".to_string()),
+            "gif" => Some("(i.ext = 'gif')".to_string()),
+            _ => None,
+        }
+    } else if let Some(val) = lower.strip_prefix("ext:") {
+        if val.is_empty() {
+            None
+        } else {
+            params_store.push(val.to_string());
+            Some(format!("LOWER(i.ext) = ?{}", params_store.len()))
+        }
+    } else if let Some(val) = lower.strip_prefix("rating:") {
+        if safe_mode {
+            return None;
+        }
+        let r = match val {
+            "safe" | "s" => "s",
+            "questionable" | "q" => "q",
+            "explicit" | "e" => "e",
+            _ => "s",
+        };
+        params_store.push(r.to_string());
+        Some(format!("i.rating = ?{}", params_store.len()))
+    } else if let Some(val) = lower.strip_prefix("score:") {
+        parse_numeric_filter("COALESCE(i.score_total, 0)", val, params_store)
+    } else if let Some(val) = lower
+        .strip_prefix("favcount:")
+        .or_else(|| lower.strip_prefix("favs:"))
+    {
+        parse_numeric_filter("COALESCE(i.fav_count, 0)", val, params_store)
+    } else if lower == "has:pool" || lower == "inpool:true" {
+        Some("EXISTS (SELECT 1 FROM post_pools pp WHERE pp.source_id = i.source_id AND i.source = 'e621')".to_string())
+    } else if lower == "inpool:false" {
+        return Some("NOT EXISTS (SELECT 1 FROM post_pools pp WHERE pp.source_id = i.source_id AND i.source = 'e621')".to_string());
+    } else if let Some(val) = lower.strip_prefix("pool:") {
+        let pid = val.trim().parse::<i64>().ok()?;
+        params_store.push(pid.to_string());
+        Some(format!(
+            "EXISTS (SELECT 1 FROM post_pools pp WHERE pp.source_id = i.source_id AND i.source = 'e621' AND pp.pool_id = CAST(?{} AS INTEGER))",
+            params_store.len()
+        ))
+    } else if let Some((prefix, val)) = lower.split_once(':') {
+        match prefix {
+            "artist" | "species" | "character" | "copyright" | "lore" | "meta" | "general" => {
+                if val.is_empty() {
+                    return None;
+                }
+                if val.contains('*') {
+                    params_store.push(val.replace('*', "%"));
+                    let name_idx = params_store.len();
+                    params_store.push(prefix.to_string());
+                    let type_idx = params_store.len();
+                    Some(format!(
+                        "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name LIKE ?{} AND t.type = ?{})",
+                        name_idx, type_idx
+                    ))
+                } else {
+                    params_store.push(val.to_string());
+                    let name_idx = params_store.len();
+                    params_store.push(prefix.to_string());
+                    let type_idx = params_store.len();
+                    Some(format!(
+                        "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name = ?{} AND t.type = ?{})",
+                        name_idx, type_idx
+                    ))
+                }
+            }
+            "source" | "order" => return None,
+            _ => {
+                // Treat unrecognized colon tokens as literal tag names
+                params_store.push(lower);
+                Some(format!(
+                    "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name = ?{})",
+                    params_store.len()
+                ))
+            }
+        }
+    } else if lower.contains('*') {
+        params_store.push(lower.replace('*', "%"));
+        Some(format!(
+            "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name LIKE ?{})",
+            params_store.len()
+        ))
+    } else {
+        params_store.push(lower);
+        Some(format!(
+            "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name = ?{})",
+            params_store.len()
+        ))
+    };
+
+    positive_clause.map(|clause| {
+        if negated {
+            format!("NOT ({})", clause)
+        } else {
+            clause
+        }
+    })
+}
+
 pub(super) fn build_list_items_where_clauses(
     rating_filter: &str,
     source_filter: &str,
@@ -341,84 +504,22 @@ pub(super) fn build_list_items_where_clauses(
         where_clauses.push(format!("i.source = ?{}", params_store.len()));
     }
 
-    // --- 3. TAG SEARCH ---
+    // --- 3. TAG & OPERATOR SEARCH ---
+    let mut or_clauses: Vec<String> = vec![];
     for term in search_query.split_whitespace() {
-        if term.starts_with("-type:") {
-            let val = term.replace("-type:", "").to_lowercase();
-            match val.as_str() {
-                "image" | "img" => where_clauses.push("NOT (i.ext IN ('jpg', 'jpeg', 'png', 'webp'))".to_string()),
-                "video" | "vid" => where_clauses.push("NOT (i.ext IN ('mp4', 'webm'))".to_string()),
-                "gif" => where_clauses.push("i.ext != 'gif'".to_string()),
-                _ => {}
+        if let Some(or_term) = term.strip_prefix('~') {
+            if !or_term.is_empty() {
+                if let Some(clause) = compile_search_term(or_term, safe_mode, &mut params_store) {
+                    or_clauses.push(clause);
+                }
             }
-        } else if term.starts_with("type:") {
-            let val = term.replace("type:", "").to_lowercase();
-            match val.as_str() {
-                "image" | "img" => where_clauses.push("(i.ext IN ('jpg', 'jpeg', 'png', 'webp'))".to_string()),
-                "video" | "vid" => where_clauses.push("(i.ext IN ('mp4', 'webm'))".to_string()),
-                "gif" => where_clauses.push("(i.ext = 'gif')".to_string()),
-                _ => {}
-            }
-        } else if term.starts_with("-ext:") {
-            let val = term.replace("-ext:", "").to_lowercase();
-            params_store.push(val);
-            where_clauses.push(format!("i.ext != ?{}", params_store.len()));
-        } else if term.starts_with("ext:") {
-            let val = term.replace("ext:", "").to_lowercase();
-            params_store.push(val);
-            where_clauses.push(format!("i.ext = ?{}", params_store.len()));
-        } else if term.starts_with("rating:") {
-            if safe_mode {
-                continue;
-            }
-            let val = term.replace("rating:", "").to_lowercase();
-            let r = match val.as_str() {
-                "safe" | "s" => "s",
-                "questionable" | "q" => "q",
-                "explicit" | "e" => "e",
-                _ => "s",
-            };
-            params_store.push(r.to_string());
-            where_clauses.push(format!("i.rating = ?{}", params_store.len()));
-        } else if term.starts_with("-rating:") {
-            if safe_mode {
-                continue;
-            }
-            let val = term.replace("-rating:", "").to_lowercase();
-            let r = match val.as_str() {
-                "safe" | "s" => "s",
-                "questionable" | "q" => "q",
-                "explicit" | "e" => "e",
-                _ => "s",
-            };
-            params_store.push(r.to_string());
-            where_clauses.push(format!("i.rating != ?{}", params_store.len()));
-        } else if term.starts_with("source:") || term.starts_with("order:") {
-            continue;
-        } else if term.starts_with('-') {
-            let tag = term.trim_start_matches('-').to_lowercase();
-            params_store.push(tag);
-            where_clauses.push(format!(
-                "NOT EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name = ?{})",
-                params_store.len()
-            ));
-        } else {
-            let tag = term.to_lowercase();
-            if tag.contains('*') {
-                let like_tag = tag.replace('*', "%");
-                params_store.push(like_tag);
-                where_clauses.push(format!(
-                    "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name LIKE ?{})",
-                    params_store.len()
-                ));
-            } else {
-                params_store.push(tag);
-                where_clauses.push(format!(
-                    "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name = ?{})",
-                    params_store.len()
-                ));
-            }
+        } else if let Some(clause) = compile_search_term(term, safe_mode, &mut params_store) {
+            where_clauses.push(clause);
         }
+    }
+
+    if !or_clauses.is_empty() {
+        where_clauses.push(format!("({})", or_clauses.join(" OR ")));
     }
 
     (where_clauses, params_store)
