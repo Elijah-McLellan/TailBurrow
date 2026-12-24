@@ -1455,14 +1455,13 @@ pub fn twitter_cancel_sync(state: tauri::State<'_, crate::twitter::TwitterState>
 
 #[tauri::command]
 pub fn clear_library_root(app: tauri::AppHandle) -> Result<(), String> {
-    let path = app
-        .path()
-        .app_config_dir()
-        .map_err(|e| e.to_string())?
-        .join("config.json");
+    config::save_config(&app, &config::AppConfig { library_root: None })?;
 
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    if let Ok(config_dir) = app.path().app_config_dir() {
+        let legacy_path = config_dir.join("config.json");
+        if legacy_path.exists() {
+            let _ = std::fs::remove_file(&legacy_path);
+        }
     }
 
     let pool = app.state::<db::DbPool>();
