@@ -36,6 +36,12 @@ impl TwitterState {
     }
 }
 
+impl Default for TwitterState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // --- JS Snippets ---
 
 /// JS that extracts tweet data from ALL article[data-testid="tweet"] elements on the page.
@@ -81,9 +87,6 @@ JSON.stringify(
     .filter(t => t.tweetId.length > 0)
 )
 "#;
-
-/// JS to check if there are more tweets loading or if we've reached the bottom.
-
 
 fn set_status(state: &TwitterState, msg: &str) {
     let mut s = state.status.lock();
@@ -582,18 +585,15 @@ async fn click_login_button(page: &chrome::PageHandle) -> Result<bool, String> {
 async fn wait_for_tweets(page: &chrome::PageHandle, max_seconds: u64) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed().as_secs() < max_seconds {
-        match page
+        if let Ok(val) = page
             .evaluate(
                 r#"document.querySelectorAll('article[data-testid="tweet"]').length > 0"#,
             )
             .await
         {
-            Ok(val) => {
-                if val.as_bool().unwrap_or(false) {
-                    return true;
-                }
+            if val.as_bool().unwrap_or(false) {
+                return true;
             }
-            Err(_) => {}
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

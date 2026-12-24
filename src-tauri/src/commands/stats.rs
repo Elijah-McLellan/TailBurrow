@@ -312,7 +312,7 @@ pub(super) fn compute_library_detailed_stats(
 
     // Unusual / niche recurring tags & 1-of-1 deep cuts — filter with HAVING + LIMIT in SQL
     // so large libraries never stream tens of thousands of rows into Rust.
-    let max_niche = ((total_items as f64) * 0.06).ceil().max(3.0).min(12.0) as i64;
+    let max_niche = ((total_items as f64) * 0.06).ceil().clamp(3.0, 12.0) as i64;
     let unusual_tags: Vec<UnusualTagStat> = {
         let mut stmt = conn
             .prepare(&format!(

@@ -102,7 +102,7 @@ pub fn run() {
       }
 
       // Load DB if library root is already set
-      if let Ok(cfg) = crate::config::load_config(&app.handle()) {
+      if let Ok(cfg) = crate::config::load_config(app.handle()) {
           if let Some(root) = cfg.library_root {
               let root_path = std::path::PathBuf::from(&root);
               if root_path.exists() {
@@ -112,15 +112,15 @@ pub fn run() {
                   let pool = app.state::<crate::db::DbPool>();
                   if let Err(e) = pool.set_path(crate::library::db_path(&root_path)) {
                       eprintln!("Failed to load database: {}", e);
-                      if let Ok(mut cfg2) = crate::config::load_config(&app.handle()) {
+                      if let Ok(mut cfg2) = crate::config::load_config(app.handle()) {
                           cfg2.library_root = None;
-                          let _ = crate::config::save_config(&app.handle(), &cfg2);
+                          let _ = crate::config::save_config(app.handle(), &cfg2);
                       }
                   }
 
                   // Allow filesystem access for existing library
                   let _ = app.fs_scope().allow_directory(&root_path, true);
-                  let _ = crate::library::allow_asset_dirs(&app.handle(), &root_path);
+                  let _ = crate::library::allow_asset_dirs(app.handle(), &root_path);
                   app.state::<crate::media_server::MediaServer>().set_root(Some(root_path));
               }
           }

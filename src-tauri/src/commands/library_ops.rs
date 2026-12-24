@@ -108,7 +108,7 @@ pub async fn get_trashed_items(app: tauri::AppHandle, safe_mode: Option<bool>) -
               source: r.get(1)?,
               source_id: r.get(2)?,
               remote_url: r.get(3)?,
-              file_rel: file_rel,
+              file_rel,
               file_abs: file_abs.to_string_lossy().to_string(),
               thumb_abs,
               media_url,
@@ -526,6 +526,7 @@ pub(super) fn build_list_items_where_clauses(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn list_items(
     app: tauri::AppHandle,
     limit: Option<u32>,
@@ -634,7 +635,7 @@ pub async fn list_items(
               source: r.get(1)?,
               source_id: r.get(2)?,
               remote_url: r.get(3)?,
-              file_rel: file_rel,
+              file_rel,
               file_abs: file_abs.to_string_lossy().to_string(),
               thumb_abs,
               media_url,

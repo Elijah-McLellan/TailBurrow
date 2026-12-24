@@ -846,7 +846,7 @@ pub fn e621_sync_start(
               break;
             }
             Err(err) => {
-              upsert_unavailable(&conn, "e621", &post_id.to_string(), "download_failed", file_url.is_some().then(|| vec![]).unwrap_or_default())?;
+              upsert_unavailable(&conn, "e621", &post_id.to_string(), "download_failed", Vec::new())?;
               let mut st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
               st.status.failed_downloads += 1;
               st.status.last_error = Some(err);

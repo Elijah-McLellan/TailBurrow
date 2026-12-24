@@ -69,6 +69,12 @@ impl FAState {
     }
 }
 
+impl Default for FAState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // --- Helper Functions ---
 
 fn check_db_exists(conn: &Connection, source: &str, id: &str) -> bool {
@@ -665,7 +671,7 @@ async fn run_sync_inner(
             }
 
             // --- NOT ON E621 (EXCLUSIVE PATH) ---
-            let ext = download_url.split('.').last().unwrap_or("jpg");
+            let ext = download_url.split('.').next_back().unwrap_or("jpg");
             let filename = format!("{}_fa_{}.{}", artist_name, id_str, ext);
             let target_path = media_dir.join(&filename);
 
@@ -691,7 +697,7 @@ async fn run_sync_inner(
 
             let item_id = tx.last_insert_rowid();
             insert_source_link(&tx, item_id, &view_url)?;
-            insert_typed_tags(&tx, item_id, &[artist_name.clone()], "artist")?;
+            insert_typed_tags(&tx, item_id, std::slice::from_ref(&artist_name), "artist")?;
             insert_typed_tags(&tx, item_id, &fa_tags, "general")?;
 
             tx.commit().map_err(|e| e.to_string())?;

@@ -146,7 +146,7 @@ pub async fn proxy_remote_media(app: AppHandle, url: String) -> Result<String, S
     let url_hash = format!("{:x}", md5::compute(url.as_bytes()));
     let ext = url.rsplit('.')
         .next()
-        .and_then(|e| if e.len() <= 5 && e.chars().all(|c| c.is_alphanumeric()) { Some(e) } else { None })
+        .filter(|&e| e.len() <= 5 && e.chars().all(|c| c.is_alphanumeric()))
         .unwrap_or("bin");
     let cached_path = cache_dir.join(format!("{}.{}", url_hash, ext));
 

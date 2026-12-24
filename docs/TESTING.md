@@ -17,8 +17,8 @@ npm test
 # 2. TypeScript typecheck + production bundle
 npm run build
 
-# 3. Rust backend unit tests (must compile with 0 warnings)
-cd src-tauri && cargo test
+# 3. Rust Clippy lints + unit tests (must compile with 0 warnings)
+cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
 All three checks also run automatically on every push and pull request via [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) on Ubuntu and Windows.
@@ -47,6 +47,8 @@ Powered by **Vitest** (`vitest.config.ts`).
 | `e621::tests` | `maps_v2_post_to_legacy_layout` / `passes_legacy_envelope_through` | e621 API v2 response normalization. |
 | `media_server::tests` | `serves_full_range_and_blocks_traversal` | Local HTTP `Range` streaming, token validation, and path traversal protection. |
 | `commands::tests` | `safe_mode_cannot_be_bypassed_by_rating_tokens` | Server-side SQL enforcement of Safe Mode even when search contains `rating:e`/`rating:q`. |
+| `commands::tests` | `rich_local_search_operators_and_or_groups_work` | Local search `score:`, `favcount:`/`favs:`, `~or` groups, `has:pool`, `pool:id`, typed tag prefixes, and Safe Mode enforcement inside `~` groups. |
+| `commands::tests` | `updater_semver_assets_and_sha256sums_work` | Update SemVer comparison, OS release asset selection, `SHA256SUMS.txt` parsing, and trusted GitHub URL validation. |
 | `commands::tests` | `random_shuffle_pagination_has_no_duplicates_or_gaps` | Deterministic paginated random shuffle without duplicates across pages. |
 | `commands::tests` | `argon2_pin_hashing_and_legacy_migration_work` | Argon2id PIN hashing + cross-prefix isolation + legacy SHA-256/MD5 verification. |
 | `commands::tests` | `exports_files_to_zip_and_deduplicates_names` | Atomic ZIP export, filename deduplication, progress callbacks, empty-input rejection. |

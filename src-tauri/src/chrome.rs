@@ -25,9 +25,7 @@ impl ChromeInstance {
             .map_err(|e| format!("Failed to launch Chrome: {}. Is Chrome/Chromium installed?", e))?;
 
         let handler_task = tokio::spawn(async move {
-            handler.for_each(|event| async move {
-                if event.is_err() { return; }
-            }).await;
+            handler.for_each(|_event| async move {}).await;
         });
 
         Ok(Self { browser, _handler: handler_task })
@@ -63,9 +61,7 @@ impl ChromeInstance {
             .map_err(|e| format!("Failed to launch Chrome: {}. Is Chrome/Chromium installed?", e))?;
 
         let handler_task = tokio::spawn(async move {
-            handler.for_each(|event| async move {
-                if event.is_err() { return; }
-            }).await;
+            handler.for_each(|_event| async move {}).await;
         });
 
         Ok(Self { browser, _handler: handler_task })
