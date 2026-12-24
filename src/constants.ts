@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.5.0";
+export const APP_VERSION = "0.5.1";
 export const TOAST_DURATION_MS = 4000;
 
 // Video extensions
