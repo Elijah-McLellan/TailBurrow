@@ -33,6 +33,8 @@ export interface KBShortcutParams {
   setSelectedFeedPost: (v: unknown) => void;
   setFeedPostIndex: (v: number | ((prev: number) => number)) => void;
   setComicScale: (v: number | ((prev: number) => number)) => void;
+  setAutoMuteVideos: (v: boolean | ((prev: boolean) => boolean)) => void;
+  setWaitForVideoEnd: (v: boolean | ((prev: boolean) => boolean)) => void;
 
   pokeHud: () => void;
   goToPrev: (manual: boolean) => void;
@@ -94,8 +96,13 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
         if (params.showBulkTagModal) { params.setShowBulkTagModal(false); return; }
         if (params.selectedItemIds.size > 0) { params.deselectAll(); return; }
         if (params.activeTab === 'viewer' && params.libraryDetailOpen) { params.setLibraryDetailOpen(false); return; }
+        return;
       }
-      if (params.showImportModal) { params.setShowImportModal(false); return; }
+
+      // Block background shortcuts while modals are open
+      if (params.confirmModal || params.showEditModal || params.showTrashModal || params.showAddFeedModal || params.showImportModal || params.showBulkTagModal) {
+        return;
+      }
 
       // Comic zoom
       if (params.activeTab === 'comics' && params.selectedPool && (e.ctrlKey || e.metaKey)) {
@@ -121,6 +128,22 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
       if (params.activeTab === "viewer" && !params.showSettings) {
         if (key === "a" || e.key === "ArrowLeft") { e.preventDefault(); params.goToPrev(true); }
         else if (key === "d" || e.key === "ArrowRight") { e.preventDefault(); params.goToNext(true); }
+        else if (key === "m" && (params.libraryDetailOpen || params.viewerOverlay)) {
+          e.preventDefault();
+          params.setAutoMuteVideos(v => !v);
+        }
+        else if (key === "v" && (params.libraryDetailOpen || params.viewerOverlay)) {
+          e.preventDefault();
+          params.setWaitForVideoEnd(v => !v);
+        }
+        else if (e.key === " " && params.isVideo && (params.libraryDetailOpen || params.viewerOverlay)) {
+          const vid = params.viewerOverlay ? params.fullscreenVideoRef.current : params.detailVideoRef.current;
+          if (vid) {
+            e.preventDefault();
+            if (vid.paused) vid.play().catch(() => {});
+            else vid.pause();
+          }
+        }
         else if (key === "f") {
           e.preventDefault();
           (async () => {
@@ -148,9 +171,11 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
       }
 
       // Feed shortcuts
-      if (params.activeTab === "feeds" && params.feedDetailOpen && params.selectedFeedPost) {
+      if (params.activeTab === "feeds" && !params.showSettings && params.feedDetailOpen && params.selectedFeedPost) {
         if (key === "a" || e.key === "ArrowLeft") { e.preventDefault(); params.goToPrevFeedPost(); }
         else if (key === "d" || e.key === "ArrowRight") { e.preventDefault(); params.goToNextFeedPost(); }
+        else if (key === "m") { e.preventDefault(); params.setAutoMuteVideos(v => !v); }
+        else if (key === "v") { e.preventDefault(); params.setWaitForVideoEnd(v => !v); }
         else if (key === "s" || key === " ") {
           e.preventDefault();
           params.ensureFavorite(params.selectedFeedId ?? -1, params.selectedFeedPost);
@@ -202,7 +227,7 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
     params.setShowImportModal, params.setViewerOverlay,
     params.setFeedViewerOverlay, params.setConfirmModal,
     params.setFeedDetailOpen, params.setSelectedFeedPost,
-    params.setComicScale, params.setIsLockedTrue,
+    params.setComicScale, params.setAutoMuteVideos, params.setWaitForVideoEnd, params.setIsLockedTrue,
     params.hasLock, params.detailVideoRef, params.fullscreenVideoRef,
     params.feedDetailVideoRef, params.feedFullscreenVideoRef,
     params.savedVideoTimeRef, params.savedFeedVideoTimeRef,

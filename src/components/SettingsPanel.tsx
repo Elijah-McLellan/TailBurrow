@@ -29,6 +29,7 @@ interface SettingsPanelProps {
   setBlacklist: (v: string) => void;
   setGridColumns: (v: number | ((prev: number) => number)) => void;
   changeLibraryRoot: () => Promise<void>;
+  unloadLibrary: () => Promise<void>;
   handlePageSizeChange: (newSize: number) => Promise<void>;
   loadTrash: () => Promise<void>;
   devToolsEnabled: boolean;
@@ -115,7 +116,7 @@ export function SettingsPanel({
   showSettings, settingsTab, setSettingsTab, setShowSettings,
   libraryRoot, trashCount, sortOrder, setSortOrder, itemsPerPage,
   gridColumns, blacklist, setBlacklist, setGridColumns,
-  changeLibraryRoot, handlePageSizeChange, loadTrash, devToolsEnabled, setDevToolsEnabled,
+  changeLibraryRoot, unloadLibrary, handlePageSizeChange, loadTrash, devToolsEnabled, setDevToolsEnabled,
   e621CredInfo, apiUsername, setApiUsername, apiKey, setApiKey,
   isEditingE621, setIsEditingE621,
   faCreds, setFaCreds, faCredsSet, setFaCredsSet, isEditingFA, setIsEditingFA,
@@ -178,7 +179,7 @@ export function SettingsPanel({
                   <div className="text-xs text-gray-200 break-all rounded-xl p-2.5 bg-[#0f0f17] border border-[#1d1b2d] mb-3">{libraryRoot || "(not set)"}</div>
                   <div className="flex gap-2 flex-wrap">
                     <button onClick={changeLibraryRoot} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80">Change Library</button>
-                    <button onClick={() => setConfirmModal({ title: "Unload Library", message: "Unload the current library?", okLabel: "Yes, unload", onConfirm: async () => { try { await invoke("clear_library_root"); /* parent handles reset */ setShowSettings(false); } catch (e) { toast("Failed to unload: " + String(e), "error"); } } })} className="px-4 py-2 rounded-xl text-sm bg-red-900/50 hover:bg-red-600 text-red-200 hover:text-white">Unload</button>
+                    <button onClick={() => setConfirmModal({ title: "Unload Library", message: "Unload the current library?", okLabel: "Yes, unload", onConfirm: async () => { try { await unloadLibrary(); setShowSettings(false); } catch (e) { toast("Failed to unload: " + String(e), "error"); } } })} className="px-4 py-2 rounded-xl text-sm bg-red-900/50 hover:bg-red-600 text-red-200 hover:text-white">Unload</button>
                     <button onClick={() => { setShowSettings(false); loadTrash(); }} className="px-4 py-2 rounded-xl text-sm flex items-center gap-2 bg-[#1d1b2d] hover:bg-[#4c4b5a]"><Trash2 className="w-3.5 h-3.5" />Trash ({trashCount})</button>
                   </div>
                 </div>
@@ -279,7 +280,7 @@ export function SettingsPanel({
                       <div className="flex items-center gap-2"><div className="w-2 h-2 rounded-full bg-green-500" /><span className="text-sm text-gray-300">Cookies saved</span></div>
                       <div className="flex gap-2">
                         <button onClick={() => setIsEditingFA(true)} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded text-[#9e98aa] hover:text-white" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                        <button onClick={() => setConfirmModal({ title: "Clear Cookies", message: "Clear FurAffinity cookies?", okLabel: "Clear", onConfirm: () => { setFaCredsSet(false); setFaCreds({ a: '', b: '' }); setIsEditingFA(true); } })} className="p-1.5 bg-red-900/50 hover:bg-red-600 rounded text-red-200 hover:text-white" title="Clear"><Trash2 className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => setConfirmModal({ title: "Clear Cookies", message: "Clear FurAffinity cookies?", okLabel: "Clear", onConfirm: async () => { try { await invoke("fa_clear_credentials"); setFaCredsSet(false); setFaCreds({ a: '', b: '' }); setIsEditingFA(true); await refreshFaCreds(); } catch (e) { toast("Failed to clear FA cookies: " + String(e), "error"); } } })} className="p-1.5 bg-red-900/50 hover:bg-red-600 rounded text-red-200 hover:text-white" title="Clear"><Trash2 className="w-3.5 h-3.5" /></button>
                       </div>
                     </div>
                   ) : (

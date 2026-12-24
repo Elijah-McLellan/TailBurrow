@@ -5,9 +5,8 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Search, Upload, Rss, BookOpen, Database, Settings, X, Star,
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock,
-  Trash2, Pencil, Loader2, Maximize, RefreshCw,
+  Trash2, Loader2, Maximize, RefreshCw,
 } from "lucide-react";
-import Masonry from "react-masonry-css";
 import type {
   AppConfig, ItemDto, LibraryItem, E621Post, PoolInfo, PoolPost, PoolPostsPage,
   Feed, FeedPagingState, SyncStatus, DeletedPostInfo,
@@ -39,7 +38,7 @@ import type { ConfirmOpts } from "./components/ConfirmModal";
 import { ImageContextMenu } from "./components/ImageContextMenu";
 import type { ImageMenuState } from "./components/ImageContextMenu";
 import { DarkSelect } from "./components/DarkSelect";
-import { Thumbnail } from "./components/Thumbnail";
+import { TrashModal } from "./components/TrashModal";
 
 type SettingsTab = 'general' | 'credentials' | 'security' | 'maintenance';
 
@@ -784,6 +783,7 @@ function FavoritesViewerInner() {
             if (saved["library_detail_width"]) { lib.setLibraryDetailWidth(Number(saved["library_detail_width"])); localStorage.setItem("library_detail_width", saved["library_detail_width"]); }
             if (saved["e621_feeds"]) localStorage.setItem("e621_feeds", saved["e621_feeds"]);
           } catch (e) { console.warn("Failed to restore settings from library:", e); }
+          await invoke("auto_clean_trash").catch(() => {});
           await lib.loadData(false);
         } else { lib.setInitialLoading(false); }
         loadFeeds();
@@ -817,23 +817,32 @@ function FavoritesViewerInner() {
 
   // ─── Keyboard shortcuts ───
   const [showSettings, setShowSettings] = useState(false);
+  const toggleSettings = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
+    setShowSettings(prev => {
+      const next = typeof v === 'function' ? v(prev) : v;
+      if (next && !prev) setSettingsTab('general');
+      return next;
+    });
+  }, []);
   useKeyboardShortcuts({
     activeTab, viewerOverlay, feedViewerOverlay,
-    showSettings: false, showEditModal, showTrashModal, showAddFeedModal, showImportModal,
+    showSettings, showEditModal, showTrashModal, showAddFeedModal, showImportModal,
     showBulkTagModal: lib.showBulkTagModal,
     selectedPool, selectedFeedId, feedDetailOpen, selectedFeedPost,
     libraryDetailOpen: lib.libraryDetailOpen, confirmModal,
     selectedItemIds: lib.selectedItemIds, hasLock: lock.hasLock,
-    setShowSettings: (v: boolean | ((prev: boolean) => boolean)) => { if (typeof v === 'boolean') { setSettingsTab('general'); setShowSettings(v); } },
+    setShowSettings: toggleSettings,
     setShowEditModal, setShowTrashModal, setShowAddFeedModal, setShowImportModal,
     setShowBulkTagModal: lib.setShowBulkTagModal,
     setViewerOverlay, setFeedViewerOverlay,
     setConfirmModal: ((v: unknown) => { if (v === null || typeof v === 'object') setConfirmModal(v as ConfirmOpts | null); }) as (v: unknown) => void,
     setLibraryDetailOpen: lib.setLibraryDetailOpen,
     setFeedDetailOpen,
-  setSelectedFeedPost: ((v: unknown) => { setSelectedFeedPost(v as E621Post | null); }) as (v: unknown) => void,
-  setFeedPostIndex,
+    setSelectedFeedPost: ((v: unknown) => { setSelectedFeedPost(v as E621Post | null); }) as (v: unknown) => void,
+    setFeedPostIndex,
     setComicScale,
+    setAutoMuteVideos,
+    setWaitForVideoEnd,
     pokeHud, goToPrev: (manual: boolean) => goToPrev(manual),
     goToNext: (manual: boolean) => goToNext(manual),
     openEditModal, closePool, deselectAll: lib.deselectAll, selectAll: lib.selectAll,
@@ -864,12 +873,6 @@ function FavoritesViewerInner() {
       setTimeout(() => { lib.setCurrentIndex(prev => { const len = lib.itemsRef.current.length; return len === 0 ? 0 : (prev - 1 + len) % len; }); requestAnimationFrame(() => setFadeIn(true)); }, 200);
     } else { lib.setCurrentIndex(prev => { const len = lib.itemsRef.current.length; return len === 0 ? 0 : (prev - 1 + len) % len; }); }
   }, [viewerOverlay, pokeHud, lib]);
-
-  // Sync polling (e621)
-  useEffect(() => {
-    if (false) return; // Only poll when settings is shown
-    // Handled inside SettingsPanel parent
-  }, []);
 
   // Maintenance polling
   useEffect(() => {
@@ -993,6 +996,39 @@ function FavoritesViewerInner() {
     await sync.refreshE621CredInfo();
     await lib.loadData(false);
     try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache"); if (cachedPools?.length) setPools(cachedPools); } catch { /* no cache for new library */ }
+  }, [lib, sync]);
+
+  const unloadLibrary = useCallback(async () => {
+    await invoke("clear_library_root");
+    lib.setLibraryRoot("");
+    lib.setItems([]);
+    lib.itemsRef.current = [];
+    lib.setCurrentIndex(0);
+    lib.setTotalDatabaseItems(0);
+    lib.setLibraryDetailOpen(false);
+    lib.setCurrentPostPools([]);
+    lib.setSelectedItemIds(new Set());
+    setPools([]);
+    setSelectedPool(null);
+    setPoolPosts([]);
+    setFeeds([]);
+    setFeedPosts({});
+    setFeedPaging({});
+    setFeedSearchResults([]);
+    setFeedSearchQuery('');
+    setSelectedFeedId(null);
+    setSelectedFeedPost(null);
+    setFeedDetailOpen(false);
+    setFeedSearchInput('');
+    setTrashedItems([]);
+    setTrashCount(0);
+    sync.setE621CredInfo({ username: null, has_api_key: false });
+    sync.setApiUsername('');
+    sync.setApiKey('');
+    sync.setFaCredsSet(false);
+    sync.setTwitterCredsSet(false);
+    sync.setCredWarned(false);
+    sync.setCredScreenDismissed(false);
   }, [lib, sync]);
 
   const shouldHideAutoscroll = showSettings || showEditModal || showTrashModal || activeTab === 'comics';
@@ -1419,6 +1455,7 @@ function FavoritesViewerInner() {
         setBlacklist={setBlacklist}
         setGridColumns={lib.setGridColumns}
         changeLibraryRoot={changeLibraryRootFull}
+        unloadLibrary={unloadLibrary}
         handlePageSizeChange={lib.handlePageSizeChange}
         loadTrash={loadTrash}
         e621CredInfo={sync.e621CredInfo}
@@ -1538,47 +1575,13 @@ function FavoritesViewerInner() {
       />
 
       {/* Trash Modal */}
-      {showTrashModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setShowTrashModal(false)} />
-          <div className="relative z-10 w-full max-w-4xl max-h-[90vh] rounded-xl flex flex-col bg-[#161621] border border-[#1d1b2d]">
-            <div className="flex items-center justify-between p-5 border-b flex-shrink-0 border-[#1d1b2d]">
-              <h2 className="text-lg font-semibold flex items-center gap-2"><Trash2 className="w-5 h-5 text-[#9e98aa]" />Trash</h2>
-              <div className="flex gap-2">
-                <button onClick={handleEmptyTrash} disabled={trashedItems.length === 0} className="px-4 py-2 bg-red-600 hover:bg-red-700 rounded-xl disabled:opacity-50 text-sm font-medium">Empty Trash</button>
-                <button onClick={() => setShowTrashModal(false)} className="text-[#9e98aa] hover:text-white"><X className="w-5 h-5" /></button>
-              </div>
-            </div>
-            <div className="flex-1 overflow-y-auto p-5">
-              {trashedItems.length > 0 ? (
-                <Masonry breakpointCols={4} className="flex w-auto gap-3" columnClassName="flex flex-col gap-3">
-                  {trashedItems.map((item) => {
-                    const isVid = ["mp4", "webm"].includes((item.ext || "").toLowerCase());
-                    return (
-                      <div key={item.item_id} className="relative group rounded-lg overflow-hidden border bg-[#1c1b26] border-[#1d1b2d]">
-                        <div className="relative opacity-60">
-                          <Thumbnail item={item} className="w-full h-auto object-cover" />
-                          {isVid && (
-                            <div className="absolute top-2 right-2 bg-black/50 p-1 rounded-full pointer-events-none">
-                              <Play className="w-3 h-3 text-white" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="absolute inset-0 flex items-center justify-center gap-2 opacity-0 group-hover:opacity-100 bg-black/50 transition-opacity">
-                          <button onClick={() => handleRestore(item.item_id)} className="p-2 bg-green-600 hover:bg-green-700 rounded-full text-white" title="Restore"><Pencil className="w-5 h-5 hidden" /><UndoIcon /></button>
-                        </div>
-                        <div className="absolute bottom-0 left-0 right-0 p-1.5 text-xs text-center bg-[#0f0f17]/80 text-[#9e98aa]">{item.source} #{item.source_id}</div>
-                      </div>
-                    );
-                  })}
-                </Masonry>
-              ) : (
-                <div className="text-center py-20 text-[#4c4b5a]"><Trash2 className="w-16 h-16 mx-auto mb-4 opacity-20" /><p>Trash is empty</p></div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <TrashModal
+        isOpen={showTrashModal}
+        onClose={() => setShowTrashModal(false)}
+        trashedItems={trashedItems}
+        onEmptyTrash={handleEmptyTrash}
+        onRestore={handleRestore}
+      />
 
       {/* Bulk Tag Modal */}
       {lib.showBulkTagModal && (
@@ -1648,14 +1651,6 @@ function FavoritesViewerInner() {
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
-  );
-}
-
-function UndoIcon() {
-  return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <polyline points="1 4 1 10 7 10" /><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-    </svg>
   );
 }
 
