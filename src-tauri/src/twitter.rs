@@ -1,13 +1,8 @@
-use crate::{db, library, commands, chrome};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection};
-use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io::Write;
+use serde::Serialize;
 use std::sync::Arc;
-use std::time::Duration;
-use tauri::AppHandle;
-use tauri::Manager;
+#[cfg(not(feature = "experimental-scrapers"))]
+use tauri::{AppHandle, Manager};
 
 // --- Data Structures ---
 #[derive(Serialize, Clone, Default)]
@@ -41,6 +36,31 @@ impl Default for TwitterState {
         Self::new()
     }
 }
+
+#[cfg(not(feature = "experimental-scrapers"))]
+pub async fn run_sync(app: AppHandle, _username: String, _password: String, _stop_after: u32) {
+    let state = app.state::<TwitterState>();
+    let mut s = state.status.lock();
+    s.running = false;
+    s.last_error = Some(
+        "Twitter sync requires an experimental build (--features experimental-scrapers)."
+            .to_string(),
+    );
+}
+
+#[cfg(feature = "experimental-scrapers")]
+pub use scraper::run_sync;
+
+#[cfg(feature = "experimental-scrapers")]
+mod scraper {
+use super::{TwitterState, TwitterSyncStatus};
+use crate::{chrome, commands, db, library};
+use rusqlite::{params, Connection};
+use serde::Deserialize;
+use std::fs;
+use std::io::Write;
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
 
 // --- JS Snippets ---
 
@@ -598,4 +618,5 @@ async fn wait_for_tweets(page: &chrome::PageHandle, max_seconds: u64) -> bool {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     false
+}
 }

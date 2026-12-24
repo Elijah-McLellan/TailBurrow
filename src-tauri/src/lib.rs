@@ -2,6 +2,7 @@
 mod commands;
 mod config;
 mod db;
+#[cfg(feature = "experimental-scrapers")]
 mod chrome;
 mod e621;
 mod library;

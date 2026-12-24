@@ -1,13 +1,8 @@
-use crate::{db, library, chrome};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection};
-use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io::Write;
+use serde::Serialize;
 use std::sync::Arc;
-use std::time::Duration;
-use tauri::AppHandle;
-use tauri::Manager;
+#[cfg(not(feature = "experimental-scrapers"))]
+use tauri::{AppHandle, Manager};
 
 // --- Data Structures ---
 
@@ -24,6 +19,51 @@ pub struct FASyncStatus {
     pub last_error: Option<String>,
     pub started_at: Option<String>,
 }
+
+pub struct FAState {
+    pub status: Arc<Mutex<FASyncStatus>>,
+    pub should_cancel: Arc<Mutex<bool>>,
+}
+
+impl FAState {
+    pub fn new() -> Self {
+        Self {
+            status: Arc::new(Mutex::new(FASyncStatus::default())),
+            should_cancel: Arc::new(Mutex::new(false)),
+        }
+    }
+}
+
+impl Default for FAState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(not(feature = "experimental-scrapers"))]
+pub async fn run_sync(app: AppHandle, _cookie_a: String, _cookie_b: String, _stop_after: u32) {
+    let state = app.state::<FAState>();
+    let mut s = state.status.lock();
+    s.running = false;
+    s.last_error = Some(
+        "FurAffinity sync requires an experimental build (--features experimental-scrapers)."
+            .to_string(),
+    );
+}
+
+#[cfg(feature = "experimental-scrapers")]
+pub use scraper::run_sync;
+
+#[cfg(feature = "experimental-scrapers")]
+mod scraper {
+use super::{FAState, FASyncStatus};
+use crate::{chrome, db, library};
+use rusqlite::{params, Connection};
+use serde::Deserialize;
+use std::fs;
+use std::io::Write;
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
 
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -53,26 +93,6 @@ struct E621Post {
     rating: Option<String>,
     fav_count: Option<i64>,
     created_at: Option<String>,
-}
-
-pub struct FAState {
-    pub status: Arc<Mutex<FASyncStatus>>,
-    pub should_cancel: Arc<Mutex<bool>>,
-}
-
-impl FAState {
-    pub fn new() -> Self {
-        Self {
-            status: Arc::new(Mutex::new(FASyncStatus::default())),
-            should_cancel: Arc::new(Mutex::new(false)),
-        }
-    }
-}
-
-impl Default for FAState {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 // --- Helper Functions ---
@@ -727,4 +747,5 @@ async fn run_sync_inner(
 
     browser.close().await?;
     Ok(())
+}
 }
