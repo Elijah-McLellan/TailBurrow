@@ -158,6 +158,7 @@ pub fn run() {
       commands::list_items,
       commands::trash_item,
       commands::get_library_stats,
+      commands::get_library_detailed_stats,
       commands::clear_library_root,
       commands::update_item_tags,
       commands::fa_set_credentials,

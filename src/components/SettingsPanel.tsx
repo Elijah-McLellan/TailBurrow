@@ -1,5 +1,5 @@
 import {
-  Settings, Database, Shield, RefreshCw, X, Trash2, Pencil,
+  Settings, Database, Shield, RefreshCw, BarChart3, X, Trash2, Pencil,
   Loader2, Search, Star,
  } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
@@ -10,13 +10,16 @@ import type {
 import { APP_VERSION } from "../constants";
 import { HelpTooltip } from "./HelpTooltip";
 import { DarkSelect } from "./DarkSelect";
+import { StatsTab } from "./StatsTab";
 import { formatETA } from "../helpers";
 
 interface SettingsPanelProps {
   showSettings: boolean;
-  settingsTab: 'general' | 'credentials' | 'security' | 'maintenance';
-  setSettingsTab: (v: 'general' | 'credentials' | 'security' | 'maintenance') => void;
+  settingsTab: 'general' | 'credentials' | 'security' | 'maintenance' | 'stats';
+  setSettingsTab: (v: 'general' | 'credentials' | 'security' | 'maintenance' | 'stats') => void;
   setShowSettings: (v: boolean) => void;
+  safeMode: boolean;
+  onStatsSearchTag: (tag: string) => void;
 
   // General
   libraryRoot: string;
@@ -117,7 +120,7 @@ interface SettingsPanelProps {
 }
 
 export function SettingsPanel({
-  showSettings, settingsTab, setSettingsTab, setShowSettings,
+  showSettings, settingsTab, setSettingsTab, setShowSettings, safeMode, onStatsSearchTag,
   libraryRoot, trashCount, sortOrder, setSortOrder, itemsPerPage,
   gridColumns, blacklist, setBlacklist, setGridColumns,
   changeLibraryRoot, unloadLibrary, handlePageSizeChange, loadTrash, devToolsEnabled, setDevToolsEnabled,
@@ -157,6 +160,7 @@ export function SettingsPanel({
               { id: 'credentials' as const, label: 'Accounts', icon: Database },
               { id: 'security' as const, label: 'Security', icon: Shield },
               { id: 'maintenance' as const, label: 'Maintenance', icon: RefreshCw },
+              { id: 'stats' as const, label: 'Stats', icon: BarChart3 },
             ]).map(tab => (
               <button key={tab.id} onClick={() => setSettingsTab(tab.id)}
                 className={`w-full text-left px-3 py-2 rounded-lg text-sm flex items-center gap-2.5 transition-colors ${settingsTab === tab.id ? 'bg-[#967abc]/20 text-[#967abc] font-medium' : 'text-[#9e98aa] hover:text-white hover:bg-[#1d1b2d]'}`}>
@@ -560,6 +564,16 @@ export function SettingsPanel({
                   )}
                 </div>
               </>
+            )}
+            {/* STATS TAB */}
+            {settingsTab === 'stats' && (
+              <StatsTab
+                safeMode={safeMode}
+                onSearchTag={(tag) => {
+                  setShowSettings(false);
+                  onStatsSearchTag(tag);
+                }}
+              />
             )}
           </div>
         </div>

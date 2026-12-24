@@ -158,3 +158,59 @@ export type PoolSyncProgress = {
   total: number;
   message: string;
 };
+
+export type NamedCount = {
+  name: string;
+  count: number;
+};
+
+export type UnusualTagStat = {
+  name: string;
+  tag_type: string;
+  count: number;
+};
+
+export type MonthBucket = {
+  label: string;
+  count: number;
+};
+
+export type HighlightPost = {
+  item_id: number;
+  source_id: string;
+  artist: string;
+  value: number;
+  ext: string;
+};
+
+export type LibraryDetailedStats = {
+  total_items: number;
+  total_images: number;
+  total_gifs: number;
+  total_videos: number;
+  trashed_items: number;
+  total_pools: number;
+  unique_artists: number;
+  unique_tags: number;
+  avg_tags_per_item: number;
+  avg_score: number;
+  media_bytes: number;
+  thumb_cache_bytes: number;
+  remote_cache_bytes: number;
+  rating_safe: number;
+  rating_questionable: number;
+  rating_explicit: number;
+  by_format: NamedCount[];
+  by_source: NamedCount[];
+  added_by_month: MonthBucket[];
+  created_by_year: MonthBucket[];
+  top_artists: NamedCount[];
+  top_species: NamedCount[];
+  top_characters: NamedCount[];
+  top_general_tags: NamedCount[];
+  unusual_tags: UnusualTagStat[];
+  one_off_tags: UnusualTagStat[];
+  highest_scored: HighlightPost | null;
+  most_favorited: HighlightPost | null;
+  most_tagged: HighlightPost | null;
+};

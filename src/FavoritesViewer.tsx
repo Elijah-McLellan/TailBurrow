@@ -43,7 +43,7 @@ import { TrashModal } from "./components/TrashModal";
 import { TaskProgressDock } from "./components/TaskProgressDock";
 import type { ActiveProgressTask } from "./components/TaskProgressDock";
 
-type SettingsTab = 'general' | 'credentials' | 'security' | 'maintenance';
+type SettingsTab = 'general' | 'credentials' | 'security' | 'maintenance' | 'stats';
 
 function FavoritesViewerInner() {
   const { toasts, toast, dismissToast } = useToast();
@@ -1587,6 +1587,12 @@ function FavoritesViewerInner() {
         settingsTab={settingsTab}
         setSettingsTab={setSettingsTab}
         setShowSettings={setShowSettings}
+        safeMode={lock.safeMode}
+        onStatsSearchTag={(tag) => {
+          setActiveTab('viewer');
+          lib.pendingTagSearchRef.current = true;
+          lib.setSelectedTags(prev => (prev.includes(tag) ? prev : [...prev, tag]));
+        }}
         libraryRoot={lib.libraryRoot}
         trashCount={trashCount}
         sortOrder={lib.sortOrder}
