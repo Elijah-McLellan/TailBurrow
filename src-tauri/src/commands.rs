@@ -234,7 +234,7 @@ async fn fetch_posts_by_ids(
         let resp = client
             .get("https://e621.net/posts.json")
             .basic_auth(username, Some(api_key))
-            .header("User-Agent", "TailBurrow/0.3.3 (pools)")
+            .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (pools)"))
             .query(&[("tags", format!("id:{}", ids_param)), ("limit", "100".to_string())])
             .send()
             .await
@@ -598,7 +598,7 @@ pub async fn add_e621_post(app: AppHandle, post: E621PostInput) -> Result<Status
     let client = reqwest::Client::new();
     let resp = client
         .get(&post.file_url)
-        .header("User-Agent", "TailBurrow/0.3.3 (local archiver)")
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (local archiver)"))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -798,7 +798,7 @@ pub async fn e621_fetch_posts(tags: String, limit: u32, page: Option<String>) ->
   let mut req = client
     .get("https://e621.net/posts.json")
     .basic_auth(username, Some(api_key))
-    .header("User-Agent", "TailBurrow/0.3.3 (feeds)")
+    .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (feeds)"))
     .query(&[("tags", tags), ("limit", limit.to_string()), ("mode", "extended".to_string())]);
 
   if let Some(p) = page {
@@ -896,7 +896,7 @@ fn download_and_insert_e621_post(
 
     let resp = client
         .get(&post.file_url)
-        .header("User-Agent", "TailBurrow/0.3.3 (local archiver)")
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (local archiver)"))
         .send()
         .map_err(|e| e.to_string())?;
 
@@ -1034,7 +1034,7 @@ pub fn e621_sync_start(
         let resp = client
           .get("https://e621.net/favorites.json")
           .basic_auth(&username, Some(&api_key))
-          .header("User-Agent", "TailBurrow/0.3.3 (sync)")
+          .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (sync)"))
           .query(&[
             ("limit", "80"),
             ("page", &page.to_string()),
@@ -1240,7 +1240,7 @@ pub async fn e621_favorite(post_id: i64) -> Result<Status, String> {
   let resp = client
     .post("https://e621.net/favorites.json")
     .basic_auth(username, Some(api_key))
-    .header("User-Agent", "TailBurrow/0.3.3 (favorite)")
+    .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (favorite)"))
     .header("Content-Type", "application/x-www-form-urlencoded")
     .body(format!("post_id={}", post_id))
     .send()
@@ -2148,7 +2148,7 @@ pub async fn proxy_remote_media(app: AppHandle, url: String) -> Result<String, S
         }
         let resp = match MEDIA_CLIENT
             .get(&url)
-            .header("User-Agent", "TailBurrow/0.3.3 (media proxy)")
+            .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (media proxy)"))
             .send()
             .await
         {
@@ -2319,7 +2319,7 @@ pub async fn check_posts_for_pools(app: AppHandle, ids: Vec<i64>) -> Result<Vec<
     let resp = client
         .get("https://e621.net/posts.json")
         .basic_auth(&username, Some(&api_key))
-        .header("User-Agent", "TailBurrow/0.3.3 (pools)")
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (pools)"))
         .query(&[("tags", format!("id:{}", ids_param)), ("limit", "320".to_string())])
         .send()
         .await
@@ -2390,7 +2390,7 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
         let resp = client
             .get("https://e621.net/pools.json")
             .basic_auth(&username, Some(&api_key))
-            .header("User-Agent", "TailBurrow/0.3.3 (pools)")
+            .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (pools)"))
             .query(&[("search[id]", ids_str.as_str()), ("limit", "20")])
             .send()
             .await
@@ -2523,7 +2523,7 @@ pub async fn get_pool_posts(app: AppHandle, pool_id: i64, limit: Option<usize>, 
                 let resp = client
                     .get(format!("https://e621.net/pools/{}.json", pool_id))
                     .basic_auth(&username, Some(&api_key))
-                    .header("User-Agent", "TailBurrow/0.3.3 (pools)")
+                    .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (pools)"))
                     .send()
                     .await
                     .map_err(|e| e.to_string())?;
@@ -3004,7 +3004,7 @@ pub fn maintenance_start_deleted_check(
                 let resp = client
                     .get("https://e621.net/posts.json")
                     .basic_auth(&username, Some(&api_key))
-                    .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
+                    .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (maintenance)"))
                     .query(&[
                         ("tags", tags.as_str()),
                         ("limit", "320"),
@@ -3078,7 +3078,7 @@ pub fn maintenance_start_deleted_check(
                 // Fetch HTML page — explicitly request HTML, no auth (avoids JSON redirect)
                 let reason = match client
                     .get(format!("https://e621.net/posts/{}", post_id))
-                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TailBurrow/0.3.3")
+                    .header("User-Agent", concat!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) TailBurrow/", env!("CARGO_PKG_VERSION")))
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                     .send()
                 {
@@ -3238,7 +3238,7 @@ pub async fn e621_unfavorite(post_id: i64) -> Result<Status, String> {
     let resp = client
         .delete(format!("https://e621.net/favorites/{}.json", post_id))
         .basic_auth(username, Some(api_key))
-        .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (maintenance)"))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -3334,7 +3334,7 @@ pub fn maintenance_start_metadata_update(
                 let resp = client
                     .get("https://e621.net/posts.json")
                     .basic_auth(&username, Some(&api_key))
-                    .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
+                    .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (maintenance)"))
                     .query(&[
                         ("tags", format!("id:{}", ids_str)),
                         ("limit", "320".to_string()),
@@ -3828,7 +3828,7 @@ fn find_e621_by_md5(
     let resp = client
         .get("https://e621.net/posts.json")
         .basic_auth(username, Some(api_key))
-        .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (maintenance)"))
         .query(&[
             ("tags", format!("md5:{}", md5)),
             ("limit", "1".to_string()),
@@ -3899,7 +3899,7 @@ fn find_e621_by_iqdb(
     let resp = client
         .post("https://e621.net/iqdb_queries.json")
         .basic_auth(username, Some(api_key))
-        .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (maintenance)"))
         .multipart(form)
         .send()
         .map_err(|e| e.to_string())?;
@@ -3959,7 +3959,7 @@ fn find_e621_by_id(
     let resp = client
         .get("https://e621.net/posts.json")
         .basic_auth(username, Some(api_key))
-        .header("User-Agent", "TailBurrow/0.3.3 (maintenance)")
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (maintenance)"))
         .query(&[
             ("tags", format!("id:{}", post_id)),
             ("limit", "1".to_string()),

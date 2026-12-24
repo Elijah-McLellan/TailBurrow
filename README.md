@@ -1,59 +1,62 @@
 # TailBurrow 🦊
 
+[![CI](https://github.com/Elijah-McLellan/TailBurrow/actions/workflows/ci.yml/badge.svg)](https://github.com/Elijah-McLellan/TailBurrow/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Elijah-McLellan/TailBurrow)](https://github.com/Elijah-McLellan/TailBurrow/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-purple.svg)](LICENSE)
+
 > Just another vibe-code project.
 
-TailBurrow is a fast, local-first desktop media library for archiving and browsing your art favorites. It stores files and metadata in a local SQLite library, providing offline access, advanced tag-based searching, comics/pools reading, and a slideshow viewer.
+TailBurrow is a fast, local-first desktop media library for archiving and browsing your art favorites. It stores files and metadata in a local SQLite library, providing offline access, tag-based search, a comics/pools reader, and a slideshow viewer.
 
-It syncs with e621 (with experimental FurAffinity and Twitter/X support), ensuring your favorites stay accessible even if they disappear from the internet.
-
-Built with Tauri, React, and Rust for **Windows** and **Linux**.
+Currently supports **e621** syncing and **local file imports**, with more sources planned. Built with Tauri, React, and Rust for **Windows** and **Linux**.
 
 ---
 
 ## ✨ Features
 
-### Library & Sync
+### Library & Archiving
 
-- **Offline Archiving** — Downloads images/videos and metadata to your local drive.
-- **Sync All** — Top-bar button syncs all configured accounts sequentially and summarizes results in a toast.
-- **Hybrid Upgrade** — Imports from FurAffinity and cross-references e621 by MD5/similarity to upgrade files and metadata when available.
+- **e621 Sync (API v2)** — Archives your e621 favorites, metadata, tags, and sources to a local library so they stay accessible even if deleted online.
+- **Local Imports & Enrichment** — Import local images and videos with custom tags, ratings, and sources, and optionally match them against e621 metadata in Maintenance.
 - **Smart Thumbnails** — Caches static thumbnails for images, GIFs, and videos (via `ffmpeg` when installed), playing animations on hover to keep idle CPU and GPU usage low.
-- **Copy Original Image** — Right-click context menu copies the original full-resolution file to clipboard.
-- **Trash System** — Deleted items go to trash first with restore capability, manual empty, and automatic cleanup.
+- **ZIP Export** — Export any single item or multi-selected batch directly into a `.zip` archive from the bulk bar or right-click menu.
+- **Right-Click Context Menu** — Copy original full-resolution images to clipboard, open files in your default OS app, reveal them in your file manager, edit metadata, export as ZIP, open the original e621 post, or move to Trash.
+- **Trash System** — Deleted items move to Trash first with restore, manual empty, and automatic cleanup on startup.
 
 ### Browsing & Search
 
 - **Advanced Search** — SQL-powered search supports tags, negation (`-tag`), wildcards (`*`), type filters (`type:video`, `ext:png`), and rating filters (`rating:s`).
 - **Masonry Grid & Detail Pane** — Configurable column count (1–8) with infinite scroll and a resizable side detail pane.
 - **Tag Categories** — Color-coded tag sections: Artist, Character, Species, Copyright, General, Meta, Lore.
-- **Sort & Filter** — Sort by default, newest, oldest, score, or deterministic random shuffle. Filter by source (e621, FurAffinity, Local Import).
+- **Sort & Filter** — Sort by default, newest, oldest, score, or deterministic random shuffle. Filter by source.
 
 ### Viewer
 
-- **Slideshow Mode** — Configurable speed (1s–15s), with video-aware timing.
-- **Video Controls** — Local HTTP `Range` media streaming for reliable seeking on Linux/WebKitGTK, auto-mute toggle, wait-for-video-end option, and full playback controls.
+- **Slideshow Mode** — Configurable speed (1s–15s) with video-aware timing.
+- **Video Controls** — Local HTTP `Range` media streaming for reliable playback and seeking on Linux/WebKitGTK, auto-mute toggle, wait-for-video-end option, and full playback controls.
 - **Fullscreen** — Immersive fullscreen viewer with auto-hiding HUD controls.
 - **Autoscroll** — Hands-free scrolling with adjustable speed for grid and comic browsing.
-- **Metadata Editor** — Edit tags, ratings, and source URLs directly from the viewer, plus bulk tagging and bulk trash.
+- **Metadata Editor** — Edit tags, ratings, and source URLs directly from the viewer, plus multi-select bulk tagging and bulk trash.
 
 ### Discover (e621 Feeds)
 
-- **Saved Feeds** — Create and reorder custom feeds from any e621 search query.
-- **Live Search** — Search e621 directly from the app (e621 API v2 compatible).
-- **One-Click Favorite** — Favorite posts on e621 and download to your library simultaneously.
-- **Blacklist** — Hide posts matching specific tags from feed results.
+- **Saved Feeds** — Create, edit, and drag-reorder custom feeds from any e621 search query.
+- **Live Search** — Search e621 directly from the app.
+- **One-Click Favorite** — Favorite posts on e621 and download them to your library at the same time.
+- **Blacklist** — Hide posts matching specific tags from Discover feeds.
 
 ### Comics & Pools
 
-- **Pool Discovery** — Scan your e621 favorites to find pools (comics, series, collections).
+- **Pool Discovery** — Scan your e621 favorites to discover pools (comics, series, collections).
 - **Comic Reader** — Vertical-scroll reader with pages in pool order, paginated loading, and inline remote pages.
 - **Zoom & Autoscroll** — Scale from 10% to 100% via UI or keyboard, plus built-in reader autoscroll.
 - **Pool Cache** — Discovered pools and resolved page totals are cached for instant startup.
 
-### Security
+### Security & Privacy
 
-- **App Lock** — PIN-based lock that auto-locks when the window loses visibility.
-- **Safe Mode** — Separate PIN that opens the app showing only safe-rated content across Library, Discover, and Trash, with no visible indicator.
+- **App Lock** — PIN-based lock hashed with Argon2id; auto-locks when the window loses visibility.
+- **Safe Mode PIN** — Separate PIN that silently restricts Library, Discover, and Trash to safe-rated (`rating:s`) content with no visible indicator.
+- **Encrypted Local Credentials** — API credentials are verified before saving and encrypted at rest with AES-256-GCM using random per-write nonces.
 - **Quick Lock** — `Ctrl+L` to lock instantly.
 
 ---
@@ -73,28 +76,33 @@ Built with Tauri, React, and Rust for **Windows** and **Linux**.
 | `Escape` | Close modal / exit fullscreen / close detail pane / exit comic reader |
 | `Ctrl+A` | Select all visible library items |
 | `Ctrl+L` | Lock app |
-| `Ctrl++` / `Ctrl+-` | Zoom in/out (comic reader) |
+| `Ctrl++` / `Ctrl+-` | Zoom in / out (comic reader) |
 
 ---
 
-## 🚀 How to Use
+## 🚀 Getting Started
 
 1. Download the latest build from the [Releases](https://github.com/Elijah-McLellan/TailBurrow/releases) page:
    - **Windows**: `tail-burrow.exe` (standalone portable executable)
    - **Linux (Portable)**: `.AppImage` (`chmod +x TailBurrow_*.AppImage && ./TailBurrow_*.AppImage`)
    - **Debian / Ubuntu**: `.deb`
    - **Fedora / RHEL**: `.rpm`
-2. Launch TailBurrow and select or create a folder for your library.
+2. Launch TailBurrow and choose or create a folder for your library.
 3. **Connect e621**:
-   - Open **Settings → Accounts**.
-   - Enter your e621 **username** and **API Key** (_e621 Settings → Developer → API Keys_).
-4. **Sync**: Click the top-bar sync icon (or **Settings → Maintenance → e621 Sync**) to archive your favorites locally.
+   - Enter your e621 **username** and **API Key** (_e621 → Settings → Developer → API Keys → Manage API Keys_).
+   - TailBurrow verifies your credentials before saving (or you can skip to use local imports only).
+4. **Sync**: Click the top-bar sync icon (or open **Settings → Maintenance**) to archive your favorites locally.
+
+> **Linux notes**: On Wayland sessions, TailBurrow runs borderless without a GTK titlebar (native titlebars remain enabled on Windows and X11). Installing `ffmpeg` enables static poster thumbnails for local MP4/WebM videos in the grid.
 
 ---
 
-## 🐾 Experimental Sources (FurAffinity / Twitter)
+## 🗺️ Roadmap
 
-Enable **Experimental Features** in **Settings → General** to configure FurAffinity cookies (`a` and `b`) or Twitter/X bookmark syncing.
+- **More sources** *(not yet supported)*: FurAffinity, Twitter/X, and Bluesky archiving.
+- **Viewer upgrades**: Image zoom & pan, remembered video volume, frame-stepping.
+- **Library organization**: Custom local collections/albums, drag-and-drop import, and extended local search filters (`score:>`, `~or`, `has:pool`).
+- **Large-library scale**: Virtualized masonry grid with stored media dimensions and a storage/duplicate maintenance dashboard.
 
 ---
 

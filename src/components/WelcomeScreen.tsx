@@ -16,7 +16,7 @@ export function WelcomeScreen({ changeLibraryRoot }: WelcomeScreenProps) {
           Welcome to TailBurrow
         </h1>
         <p className="text-sm text-[#9e98aa] mb-4">
-          Your personal e621, FurAffinity, and local media archive.
+          Your personal e621 and local media archive.
         </p>
         <div className="bg-[#161621] rounded-xl border border-[#1d1b2d] p-4 mb-4 text-left">
           <div className="space-y-2">

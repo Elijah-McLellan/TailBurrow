@@ -1,8 +1,8 @@
 [package]
 name = "tail-burrow"
 version = "0.4.0"
-description = "Your cozy local home for online art favorites. Syncs, deduplicates, and organizes your collections from e621 and FurAffinity. "
-authors = ["Elijah McLellan "]
+description = "Your cozy local home for online art favorites. Syncs, deduplicates, and organizes your e621 and local collections."
+authors = ["Elijah McLellan"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

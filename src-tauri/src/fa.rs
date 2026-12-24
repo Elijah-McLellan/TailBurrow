@@ -96,7 +96,7 @@ fn check_local_md5(conn: &Connection, hash: &str) -> bool {
 async fn check_e621_md5(client: &reqwest::Client, hash: &str) -> Option<E621Post> {
     let resp = client
         .get("https://e621.net/posts.json")
-        .header("User-Agent", "TailBurrow/0.3.3")
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION")))
         .query(&[
             ("tags", format!("md5:{}", hash)),
             ("limit", "1".to_string()),
@@ -583,7 +583,7 @@ async fn run_sync_inner(
                 if let Some(file_url) = e621_post.file.url {
                     let e621_bytes = match e621_client
                         .get(&file_url)
-                        .header("User-Agent", "TailBurrow/0.3.3")
+                        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION")))
                         .send()
                         .await
                     {
