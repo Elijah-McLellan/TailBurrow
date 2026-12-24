@@ -8,6 +8,7 @@ import {
   mapItemDto,
   getDisplayArtists,
   getSocialMediaName,
+  getItemSourceLinks,
   parsePositiveInt,
   formatETA,
 } from "./helpers";
@@ -79,6 +80,29 @@ describe("getSocialMediaName", () => {
     expect(getSocialMediaName("https://furaffinity.net/view/123")).toBe("FurAffinity");
     expect(getSocialMediaName("https://x.com/user/status/1")).toBe("Twitter");
     expect(getSocialMediaName("not-a-url")).toBe("Source");
+  });
+});
+
+describe("getItemSourceLinks", () => {
+  it("stacks e621 and all deduplicated HTTP source links", () => {
+    const links = getItemSourceLinks({
+      source: "e621",
+      source_id: "999",
+      sources: [
+        "https://e621.net/posts/999",
+        "https://www.furaffinity.net/view/12345/",
+        "https://www.furaffinity.net/view/12345",
+        "https://x.com/artist/status/555",
+        "https://bsky.app/profile/artist/post/abc",
+        "ftp://ignored.example.com/file",
+      ],
+    });
+    expect(links).toEqual([
+      { label: "Open on e621", url: "https://e621.net/posts/999" },
+      { label: "Open on FurAffinity", url: "https://www.furaffinity.net/view/12345/" },
+      { label: "Open on Twitter", url: "https://x.com/artist/status/555" },
+      { label: "Open on Bluesky", url: "https://bsky.app/profile/artist/post/abc" },
+    ]);
   });
 });
 

@@ -9,6 +9,7 @@ import {
   Globe,
 } from "lucide-react";
 import type { LibraryItem } from "../types";
+import { getItemSourceLinks } from "../helpers";
 
 export type ImageMenuState = {
   x: number;
@@ -84,7 +85,7 @@ export function ImageContextMenu({
 
   const { item, isVideo } = menu;
   const exportSelection = isInSelection && selectedCount > 1;
-  const hasE621Source = item.source === "e621" && !!item.source_id;
+  const sourceLinks = getItemSourceLinks(item);
 
   return (
     <div
@@ -138,18 +139,26 @@ export function ImageContextMenu({
         <Archive className="w-4 h-4 text-[#967abc] flex-shrink-0" />
         {exportSelection ? `Export ${selectedCount} selected as ZIP` : "Export as ZIP"}
       </button>
-      {hasE621Source && (
-        <button
-          type="button"
-          onClick={() => {
-            onClose();
-            onOpenExternalUrl(`https://e621.net/posts/${item.source_id}`);
-          }}
-          className="w-full flex items-center gap-2.5 px-3 py-1.5 text-sm text-left text-gray-200 hover:bg-[#1d1b2d] transition-colors"
-        >
-          <Globe className="w-4 h-4 text-[#9e98aa] flex-shrink-0" />
-          Open on e621
-        </button>
+
+      {sourceLinks.length > 0 && (
+        <>
+          <div className="my-1 border-t border-[#1d1b2d]" />
+          {sourceLinks.map((src) => (
+            <button
+              key={src.url}
+              type="button"
+              title={src.url}
+              onClick={() => {
+                onClose();
+                onOpenExternalUrl(src.url);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 text-sm text-left text-gray-200 hover:bg-[#1d1b2d] transition-colors"
+            >
+              <Globe className="w-4 h-4 text-[#9e98aa] flex-shrink-0" />
+              <span className="truncate">{src.label}</span>
+            </button>
+          ))}
+        </>
       )}
 
       <div className="my-1 border-t border-[#1d1b2d]" />

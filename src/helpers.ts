@@ -86,6 +86,40 @@ export function getSocialMediaName(url: string): string {
   }
 }
 
+export type SourceLink = { label: string; url: string };
+
+export function getItemSourceLinks(
+  item: { source: string; source_id: string; sources?: string[] },
+  maxLinks = 6,
+): SourceLink[] {
+  const out: SourceLink[] = [];
+  const seenUrls = new Set<string>();
+
+  const pushUnique = (label: string, url: string) => {
+    const trimmed = url.trim();
+    if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return;
+    const key = trimmed.replace(/\/+$/, "").toLowerCase();
+    if (seenUrls.has(key)) return;
+    seenUrls.add(key);
+    out.push({ label, url: trimmed });
+  };
+
+  if (item.source === "e621" && item.source_id) {
+    pushUnique("Open on e621", `https://e621.net/posts/${item.source_id}`);
+  }
+
+  for (const raw of item.sources || []) {
+    if (out.length >= maxLinks) break;
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) continue;
+    if (item.source === "e621" && trimmed.includes("e621.net/posts")) continue;
+    const platform = getSocialMediaName(trimmed);
+    pushUnique(`Open on ${platform}`, trimmed);
+  }
+
+  return out;
+}
+
 export function getDisplayArtists(item: { artist?: string[]; tags_artist?: string[] }): string {
   const artists = (item.artist && item.artist.length > 0) ? item.artist : (item.tags_artist || []);
   const filtered = artists.filter(a => !ARTIST_DENY_LIST.includes(a));
