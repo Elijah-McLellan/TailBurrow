@@ -1,6 +1,6 @@
 [package]
 name = "tail-burrow"
-version = "0.4.0"
+version = "0.5.0"
 description = "Your cozy local home for online art favorites. Syncs, deduplicates, and organizes your e621 and local collections."
 authors = ["Elijah McLellan"]
 edition = "2021"
