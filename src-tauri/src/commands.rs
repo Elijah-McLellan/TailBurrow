@@ -5478,4 +5478,109 @@ mod tests {
         assert_eq!(safe.rating_explicit, 0);
         assert_eq!(safe.highest_scored.as_ref().unwrap().value, 150);
     }
+
+    #[test]
+    fn zip_export_respects_cancel_and_cleans_up_temp_file() {
+        let base = std::env::temp_dir().join(format!("tailburrow-zip-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let file1 = base.join("sample.png");
+        std::fs::write(&file1, vec![0xABu8; 256 * 1024]).unwrap();
+        let out_zip = base.join("cancelled.zip");
+
+        let cancel = AtomicBool::new(true);
+        let res = write_files_to_zip(&[file1], &out_zip, Some(&cancel), |_, _, _| {});
+        assert!(res.is_err());
+        assert!(!out_zip.exists(), "cancelled export must not leave partial zip");
+
+        let leftover_tmps: Vec<_> = std::fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmps.is_empty(), "cancelled export must remove temp files");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sleep_interruptible_wakes_immediately_on_cancel() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel2 = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            cancel2.store(true, Ordering::SeqCst);
+        });
+
+        let start = std::time::Instant::now();
+        let cancelled = sleep_interruptible(std::time::Duration::from_secs(5), &cancel);
+        assert!(cancelled);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(500),
+            "expected prompt wake-up on cancel, took {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn detailed_stats_scales_cleanly_on_large_library() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+
+        let tx = conn.transaction().unwrap();
+        for t in 1..=150i64 {
+            let tag_type = if t <= 20 { "artist" } else { "general" };
+            tx.execute(
+                "INSERT INTO tags (tag_id, name, type) VALUES (?1, ?2, ?3)",
+                params![t, format!("tag_item_{t:04}"), tag_type],
+            )
+            .unwrap();
+        }
+        for id in 1..=2_500i64 {
+            let rating = match id % 3 {
+                0 => "s",
+                1 => "q",
+                _ => "e",
+            };
+            tx.execute(
+                "INSERT INTO items (item_id, source, source_id, file_rel, ext, rating, score_total, fav_count, created_at, added_at)
+                 VALUES (?1, 'e621', ?2, ?3, 'png', ?4, ?5, ?6, '2025-05-01T00:00:00Z', '2026-01-15T00:00:00Z')",
+                params![id, id.to_string(), format!("media/{id}.png"), rating, id % 500, id % 300],
+            )
+            .unwrap();
+            let artist_tag = (id % 20) + 1;
+            let common_tag = 21 + (id % 10);
+            tx.execute(
+                "INSERT OR IGNORE INTO item_tags (item_id, tag_id) VALUES (?1, ?2), (?1, ?3)",
+                params![id, artist_tag, common_tag],
+            )
+            .unwrap();
+            if id <= 5 {
+                // Rare recurring tag (count = 5)
+                tx.execute(
+                    "INSERT OR IGNORE INTO item_tags (item_id, tag_id) VALUES (?1, 140)",
+                    params![id],
+                )
+                .unwrap();
+            }
+            if id == 1 {
+                // 1-of-1 deep cut tag
+                tx.execute(
+                    "INSERT OR IGNORE INTO item_tags (item_id, tag_id) VALUES (1, 150)",
+                    [],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+
+        let stats = compute_library_detailed_stats(&conn, None, false).unwrap();
+        assert_eq!(stats.total_items, 2_500);
+        assert_eq!(stats.unique_artists, 20);
+        assert!(stats.top_artists.len() <= 10);
+        assert!(stats.unusual_tags.len() <= 14);
+        assert!(stats.unusual_tags.iter().any(|t| t.name == "tag_item_0140"));
+        assert!(stats.one_off_tags.iter().any(|t| t.name == "tag_item_0150"));
+    }
 }

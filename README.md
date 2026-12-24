@@ -20,7 +20,9 @@ Currently supports **e621** syncing and **local file imports**, with more source
 - **Local Imports & Enrichment** — Import local images and videos with custom tags, ratings, and sources, and optionally match them against e621 metadata in Maintenance.
 - **Smart Thumbnails** — Caches static thumbnails for images, GIFs, and videos (via `ffmpeg` when installed), playing animations on hover to keep idle CPU and GPU usage low.
 - **ZIP Export** — Export any single item or multi-selected batch directly into a `.zip` archive from the bulk bar or right-click menu.
-- **Right-Click Context Menu** — Copy original full-resolution images to clipboard, open files in your default OS app, reveal them in your file manager, edit metadata, export as ZIP, open the original e621 post, or move to Trash.
+- **Right-Click Context Menu** — Copy original full-resolution images to clipboard, open files in your default OS app, reveal them in your file manager, edit metadata, export as ZIP (with live progress), open any linked source (e621, FurAffinity, Twitter, Bluesky, etc.), or move to Trash.
+- **Library Statistics** — Interactive **Settings → Stats** dashboard with storage usage, rating breakdown, artwork era & archiving charts, top artists/species/characters/tags, unusual/niche tags, and Hall of Fame highlights.
+- **Safe Shutdown** — Prompts before closing if a sync, ZIP export, or maintenance job is still running so active tasks can stop cleanly and remove temporary files.
 - **Trash System** — Deleted items move to Trash first with restore, manual empty, and automatic cleanup on startup.
 
 ### Browsing & Search
@@ -47,7 +49,7 @@ Currently supports **e621** syncing and **local file imports**, with more source
 
 ### Comics & Pools
 
-- **Pool Discovery** — Scan your e621 favorites to discover pools (comics, series, collections).
+- **Automatic Pool Discovery** — Comics and pools are discovered automatically during e621 sync and when favoriting posts in Discover, with live progress in the bottom-right dock.
 - **Comic Reader** — Vertical-scroll reader with pages in pool order, paginated loading, and inline remote pages.
 - **Zoom & Autoscroll** — Scale from 10% to 100% via UI or keyboard, plus built-in reader autoscroll.
 - **Pool Cache** — Discovered pools and resolved page totals are cached for instant startup.
@@ -103,6 +105,12 @@ Currently supports **e621** syncing and **local file imports**, with more source
 - **Viewer upgrades**: Image zoom & pan, remembered video volume, frame-stepping.
 - **Library organization**: Custom local collections/albums, drag-and-drop import, and extended local search filters (`score:>`, `~or`, `has:pool`).
 - **Large-library scale**: Virtualized masonry grid with stored media dimensions and a storage/duplicate maintenance dashboard.
+
+---
+
+## 🧪 Development & Testing
+
+See [`docs/TESTING.md`](docs/TESTING.md) for the canonical test suites, verification commands (`npm test`, `npm run build`, `cd src-tauri && cargo test`), and architectural invariants.
 
 ---
 
