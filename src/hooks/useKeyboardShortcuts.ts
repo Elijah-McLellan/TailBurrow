@@ -5,12 +5,14 @@ export interface KBShortcutParams {
   viewerOverlay: boolean;
   feedViewerOverlay: boolean;
   showSettings: boolean;
+  showShortcutsModal: boolean;
   showEditModal: boolean;
   showTrashModal: boolean;
   showAddFeedModal: boolean;
   showImportModal: boolean;
   showBulkTagModal: boolean;
   selectedPool: unknown;
+  comicReadingMode: "strip" | "single";
   selectedFeedId: number | null;
   feedDetailOpen: boolean;
   selectedFeedPost: unknown;
@@ -20,6 +22,7 @@ export interface KBShortcutParams {
   hasLock: boolean;
 
   setShowSettings: (v: boolean | ((prev: boolean) => boolean)) => void;
+  setShowShortcutsModal: (v: boolean | ((prev: boolean) => boolean)) => void;
   setShowEditModal: (v: boolean) => void;
   setShowTrashModal: (v: boolean) => void;
   setShowAddFeedModal: (v: boolean) => void;
@@ -41,6 +44,8 @@ export interface KBShortcutParams {
   goToNext: (manual: boolean) => void;
   openEditModal: () => void;
   closePool: () => void;
+  goToPrevComicPage: () => void;
+  goToNextComicPage: () => void;
   deselectAll: () => void;
   selectAll: () => void;
   goToPrevFeedPost: () => void;
@@ -71,6 +76,7 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
       if (e.key === "Escape") {
         e.preventDefault();
         if (params.confirmModal) { params.setConfirmModal(null); return; }
+        if (params.showShortcutsModal) { params.setShowShortcutsModal(false); return; }
         if (params.showSettings) { params.setShowSettings(false); return; }
         if (params.showEditModal) { params.setShowEditModal(false); return; }
         if (params.showTrashModal) { params.setShowTrashModal(false); return; }
@@ -104,10 +110,27 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
         return;
       }
 
-      // Comic zoom
-      if (params.activeTab === 'comics' && params.selectedPool && (e.ctrlKey || e.metaKey)) {
-        if (key === '=' || key === '+') { e.preventDefault(); params.setComicScale(s => Math.min(100, s + 10)); return; }
-        if (key === '-') { e.preventDefault(); params.setComicScale(s => Math.max(10, s - 10)); return; }
+      // Keyboard shortcuts cheatsheet (?)
+      if (e.key === "?") {
+        e.preventDefault();
+        params.setShowShortcutsModal(prev => !prev);
+        return;
+      }
+
+      if (params.showShortcutsModal) {
+        return;
+      }
+
+      // Comic zoom & single-page navigation
+      if (params.activeTab === 'comics' && params.selectedPool) {
+        if (e.ctrlKey || e.metaKey) {
+          if (key === '=' || key === '+') { e.preventDefault(); params.setComicScale(s => Math.min(100, s + 10)); return; }
+          if (key === '-') { e.preventDefault(); params.setComicScale(s => Math.max(10, s - 10)); return; }
+        }
+        if (params.comicReadingMode === "single" && !params.showSettings) {
+          if (key === "a" || e.key === "ArrowLeft") { e.preventDefault(); params.goToPrevComicPage(); return; }
+          if (key === "d" || e.key === "ArrowRight") { e.preventDefault(); params.goToNextComicPage(); return; }
+        }
       }
 
       // Shortcuts
@@ -213,16 +236,17 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
   }, [
     params.activeTab, params.viewerOverlay, params.feedViewerOverlay,
     params.pokeHud, params.goToPrev, params.goToNext, params.openEditModal,
-    params.showSettings, params.showEditModal, params.showTrashModal,
+    params.showSettings, params.showShortcutsModal, params.showEditModal, params.showTrashModal,
     params.showAddFeedModal, params.showImportModal,
-    params.selectedPool, params.closePool, params.confirmModal,
+    params.selectedPool, params.comicReadingMode, params.closePool,
+    params.goToPrevComicPage, params.goToNextComicPage, params.confirmModal,
     params.libraryDetailOpen, params.setLibraryDetailOpen,
     params.selectedItemIds, params.deselectAll, params.selectAll,
     params.showBulkTagModal, params.setShowBulkTagModal,
     params.feedDetailOpen, params.selectedFeedPost,
     params.goToPrevFeedPost, params.goToNextFeedPost,
     params.ensureFavorite, params.selectedFeedId,
-    params.setShowSettings, params.setShowEditModal,
+    params.setShowSettings, params.setShowShortcutsModal, params.setShowEditModal,
     params.setShowTrashModal, params.setShowAddFeedModal,
     params.setShowImportModal, params.setViewerOverlay,
     params.setFeedViewerOverlay, params.setConfirmModal,

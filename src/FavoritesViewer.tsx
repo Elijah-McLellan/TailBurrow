@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -6,21 +6,22 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import {
   Search, Upload, Rss, BookOpen, Database, Settings, X, Star,
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock,
-  Trash2, Loader2, Maximize, RefreshCw,
+  Loader2, Maximize, RefreshCw,
 } from "lucide-react";
 import type {
-  AppConfig, ItemDto, LibraryItem, E621Post, PoolInfo, PoolPost, PoolPostsPage,
+  AppConfig, ItemDto, LibraryItem, E621Post, PoolInfo,
   Feed, FeedPagingState, SyncStatus, DeletedPostInfo,
   MaintenanceProgress, ZipExportProgress, PoolSyncProgress,
-  UpdateCheckResult, UpdateDownloadProgress, UpdateDownloadResult,
 } from "./types";
-import { APP_VERSION, FEED_PAGE_LIMIT, VIDEO_EXTENSIONS } from "./constants";
+import { FEED_PAGE_LIMIT, VIDEO_EXTENSIONS } from "./constants";
 import { mapItemDto } from "./helpers";
 import { useToast } from "./hooks/useToast";
 import { useAppLock } from "./hooks/useAppLock";
 import { useLibraryData } from "./hooks/useLibraryData";
 import { useSyncState } from "./hooks/useSyncState";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useUpdater } from "./hooks/useUpdater";
+import { useComicsState } from "./hooks/useComicsState";
 
 import { ToastContainer } from "./components/ToastContainer";
 import { AutoscrollWidget } from "./components/AutoscrollWidget";
@@ -43,6 +44,9 @@ import { DarkSelect } from "./components/DarkSelect";
 import { TrashModal } from "./components/TrashModal";
 import { TaskProgressDock } from "./components/TaskProgressDock";
 import type { ActiveProgressTask } from "./components/TaskProgressDock";
+import { SafeShutdownModal } from "./components/SafeShutdownModal";
+import { ShortcutsModal } from "./components/ShortcutsModal";
+import { FooterBar } from "./components/FooterBar";
 
 type SettingsTab = 'general' | 'credentials' | 'security' | 'maintenance' | 'stats';
 
@@ -363,161 +367,12 @@ function FavoritesViewerInner() {
     return () => clearTimeout(timeout);
   }, [feedSlideshow, slideshowSpeed, waitForVideoEnd, selectedFeedPost, feedPostIndex, getCurrentFeedPosts]);
 
-  // ─── Pools / Comics ───
-  const [pools, setPools] = useState<PoolInfo[]>([]);
-  const poolsRef = useRef<PoolInfo[]>([]);
-  useEffect(() => { poolsRef.current = pools; }, [pools]);
-  const [comicVisibleCount, setComicVisibleCount] = useState(lib.itemsPerPage);
-  const [comicSearchInput, setComicSearchInput] = useState('');
-  const [selectedPool, setSelectedPool] = useState<PoolInfo | null>(null);
-  const [poolPosts, setPoolPosts] = useState<PoolPost[]>([]);
-  const [poolPostsLoading, setPoolPostsLoading] = useState(false);
-  const [poolPostsLoadingMore, setPoolPostsLoadingMore] = useState(false);
-  const [poolPostsTotal, setPoolPostsTotal] = useState(0);
-  const [comicScale, setComicScale] = useState(100);
-  const [comicAutoscroll, setComicAutoscroll] = useState(false);
-  const [comicAutoscrollSpeed, setComicAutoscrollSpeed] = useState(1);
-  const [poolPostsCache, setPoolPostsCache] = useState<Record<number, { posts: PoolPost[]; total: number }>>({});
+  // ─── Pools / Comics & Updater ───
+  const comics = useComicsState(lib.itemsPerPage, toast);
+  const updater = useUpdater(toast);
   const [devToolsEnabled, setDevToolsEnabled] = useState(() => localStorage.getItem('dev_tools_enabled') === 'true');
   useEffect(() => { localStorage.setItem('dev_tools_enabled', String(devToolsEnabled)); }, [devToolsEnabled]);
-  const [autoCheckUpdates, setAutoCheckUpdates] = useState(() => localStorage.getItem('auto_check_updates') !== 'false');
-  useEffect(() => { localStorage.setItem('auto_check_updates', String(autoCheckUpdates)); }, [autoCheckUpdates]);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
-  const [updateDownloadProgress, setUpdateDownloadProgress] = useState<UpdateDownloadProgress | null>(null);
-  const [downloadedUpdate, setDownloadedUpdate] = useState<UpdateDownloadResult | null>(null);
-
-  const checkForUpdates = useCallback(async (manual = false) => {
-    setCheckingUpdate(true);
-    try {
-      const res = await invoke<UpdateCheckResult>("check_for_updates");
-      setUpdateInfo(res);
-      if (manual) {
-        if (res.update_available) {
-          toast(`Update v${res.latest_version} is available!`, "success");
-        } else {
-          toast(`TailBurrow v${res.current_version} is up to date.`, "success");
-        }
-      }
-    } catch (e) {
-      if (manual) {
-        toast("Update check failed: " + (e instanceof Error ? e.message : String(e)), "error");
-      }
-    } finally {
-      setCheckingUpdate(false);
-    }
-  }, [toast]);
-
-  const downloadRecommendedUpdate = useCallback(async () => {
-    const asset = updateInfo?.recommended_asset;
-    if (!asset || downloadingUpdate) return;
-    setDownloadingUpdate(true);
-    setUpdateDownloadProgress({ downloaded_bytes: 0, total_bytes: asset.size, filename: asset.name });
-    try {
-      const res = await invoke<UpdateDownloadResult>("download_update_asset", {
-        downloadUrl: asset.download_url,
-        filename: asset.name,
-        checksumsUrl: updateInfo?.checksums_url ?? null,
-      });
-      setDownloadedUpdate(res);
-      toast(
-        res.verified
-          ? `Downloaded ${asset.name} (SHA-256 verified).`
-          : `Downloaded ${asset.name} to your Downloads folder.`,
-        "success",
-      );
-    } catch (e) {
-      toast("Update download failed: " + (e instanceof Error ? e.message : String(e)), "error");
-    } finally {
-      setDownloadingUpdate(false);
-      setUpdateDownloadProgress(null);
-    }
-  }, [updateInfo, downloadingUpdate, toast]);
-
-  useEffect(() => {
-    if (!autoCheckUpdates) return;
-    const t = setTimeout(() => {
-      checkForUpdates(false);
-    }, 2500);
-    return () => clearTimeout(t);
-  }, []);
-  const comicContainerRef = useRef<HTMLDivElement>(null);
-  const poolScrollPositions = useRef<Map<number, number>>(new Map());
-
-  const filteredPools = useMemo(() => {
-    if (!comicSearchInput.trim()) return pools;
-    const lower = comicSearchInput.toLowerCase().trim();
-    if (lower.startsWith('pool:')) { const idStr = lower.replace('pool:', '').trim(); return pools.filter(p => p.pool_id.toString() === idStr); }
-    return pools.filter(p => p.name.toLowerCase().includes(lower) || p.pool_id.toString() === lower);
-  }, [pools, comicSearchInput]);
-
-  const visiblePools = filteredPools.slice(0, comicVisibleCount);
-  const loadMoreComics = useCallback(() => {
-    setComicVisibleCount(prev => Math.min(prev + lib.itemsPerPage, filteredPools.length));
-  }, [lib.itemsPerPage, filteredPools.length]);
-
-  useEffect(() => {
-    setComicVisibleCount(lib.itemsPerPage);
-  }, [comicSearchInput, pools, lib.itemsPerPage]);
-
-  const POOL_PAGE_SIZE = 50;
-
-  const openPool = useCallback(async (pool: PoolInfo) => {
-    setSelectedPool(pool);
-    // Use cached posts if available (stored as Record<id, {posts, total}>)
-    const cached = poolPostsCache[pool.pool_id];
-    if (cached) {
-      setPoolPosts(cached.posts);
-      setPoolPostsTotal(cached.total);
-      requestAnimationFrame(() => { const saved = poolScrollPositions.current.get(pool.pool_id); if (saved && comicContainerRef.current) comicContainerRef.current.scrollTop = saved; });
-      return;
-    }
-    setPoolPostsLoading(true);
-    try {
-      const page = await invoke<PoolPostsPage>("get_pool_posts", { poolId: pool.pool_id, limit: POOL_PAGE_SIZE, offset: 0 });
-      const { posts, total } = page;
-      setPoolPosts(posts);
-      setPoolPostsTotal(total);
-      setPoolPostsCache(prev => ({ ...prev, [pool.pool_id]: { posts, total } }));
-      if (total !== pool.post_count || !pool.post_count_exact) {
-        const next = poolsRef.current.map(p => p.pool_id === pool.pool_id ? { ...p, post_count: total, post_count_exact: true } : p);
-        poolsRef.current = next;
-        setPools(next);
-        invoke("save_pools_cache", { pools: next }).catch(console.error);
-        setSelectedPool(prev => prev && prev.pool_id === pool.pool_id ? { ...prev, post_count: total, post_count_exact: true } : prev);
-      }
-      requestAnimationFrame(() => { const saved = poolScrollPositions.current.get(pool.pool_id); if (saved && comicContainerRef.current) comicContainerRef.current.scrollTop = saved; });
-    } catch (e) { toast("Failed to load pool posts: " + String(e), "error"); }
-    finally { setPoolPostsLoading(false); }
-  }, [poolPostsCache, toast]);
-
-  const loadMorePoolPosts = useCallback(async () => {
-    if (!selectedPool || poolPostsLoadingMore) return;
-    const cached = poolPostsCache[selectedPool.pool_id];
-    if (!cached) return;
-    const loadedCount = cached.posts.length;
-    if (loadedCount >= cached.total) return;
-    setPoolPostsLoadingMore(true);
-    try {
-      const page = await invoke<PoolPostsPage>("get_pool_posts", { poolId: selectedPool.pool_id, limit: POOL_PAGE_SIZE, offset: loadedCount });
-      const newCache = { posts: [...cached.posts, ...page.posts], total: page.total };
-      setPoolPostsCache(prev => ({ ...prev, [selectedPool.pool_id]: newCache }));
-      setPoolPosts(newCache.posts);
-      setPoolPostsTotal(page.total);
-    } catch { /* ignore */ }
-    finally { setPoolPostsLoadingMore(false); }
-  }, [selectedPool, poolPostsCache, poolPostsLoadingMore]);
-
-  const closePool = useCallback(() => {
-    if (selectedPool && comicContainerRef.current) {
-      poolScrollPositions.current.set(selectedPool.pool_id, comicContainerRef.current.scrollTop);
-      setPoolPostsCache(prev => ({ ...prev, [selectedPool.pool_id]: { posts: poolPosts, total: poolPostsTotal || poolPosts.length } }));
-    }
-    setSelectedPool(null);
-    setPoolPosts([]);
-    setComicAutoscroll(false);
-  }, [selectedPool, poolPosts, poolPostsTotal]);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
 
   // ─── Trash ───
   const [showTrashModal, setShowTrashModal] = useState(false);
@@ -702,21 +557,6 @@ function FavoritesViewerInner() {
     return () => { cancelAnimationFrame(frameId); autoscrollTargetRef.current = null; };
   }, [autoscroll, autoscrollSpeed, activeTab]);
 
-  // Comic autoscroll
-  useEffect(() => {
-    if (!comicAutoscroll || !comicContainerRef.current) return;
-    let frameId: number;
-    let lastTime = performance.now();
-    const scroll = (now: number) => {
-      const delta = (now - lastTime) / 16.667;
-      lastTime = now;
-      comicContainerRef.current?.scrollBy(0, Math.round(comicAutoscrollSpeed * delta));
-      frameId = requestAnimationFrame(scroll);
-    };
-    frameId = requestAnimationFrame(scroll);
-    return () => cancelAnimationFrame(frameId);
-  }, [comicAutoscroll, comicAutoscrollSpeed]);
-
   // Sort order/blacklist persist
   useEffect(() => { try { localStorage.setItem('preferred_sort_order', lib.sortOrder); } catch { /* ignore */ } }, [lib.sortOrder]);
   useEffect(() => { persistSettings(); }, [blacklist]);
@@ -796,7 +636,7 @@ function FavoritesViewerInner() {
         await sync.refreshE621CredInfo();
         await sync.refreshFaCreds();
         await sync.refreshTwitterCreds();
-        try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache"); if (cachedPools && cachedPools.length > 0 && !cancelled) setPools(cachedPools); } catch { console.warn("No pools cache found"); }
+        try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache"); if (cachedPools && cachedPools.length > 0 && !cancelled) comics.setPools(cachedPools); } catch { console.warn("No pools cache found"); }
       } catch (error) { if (!cancelled) console.error("Failed to initialize:", error); }
       finally { if (!cancelled) lib.setInitialLoading(false); }
     })();
@@ -819,8 +659,8 @@ function FavoritesViewerInner() {
 
     listen<PoolInfo[]>("pools-updated", (e) => {
       if (active && Array.isArray(e.payload)) {
-        poolsRef.current = e.payload;
-        setPools(e.payload);
+        comics.poolsRef.current = e.payload;
+        comics.setPools(e.payload);
       }
     }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
 
@@ -828,10 +668,6 @@ function FavoritesViewerInner() {
       if (active && Array.isArray(e.payload) && e.payload.length > 0) {
         setPendingCloseTasks(e.payload);
       }
-    }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
-
-    listen<UpdateDownloadProgress>("update-download-progress", (e) => {
-      if (active) setUpdateDownloadProgress(e.payload);
     }).then(fn => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
 
     return () => {
@@ -868,12 +704,13 @@ function FavoritesViewerInner() {
   }, []);
   useKeyboardShortcuts({
     activeTab, viewerOverlay, feedViewerOverlay,
-    showSettings, showEditModal, showTrashModal, showAddFeedModal, showImportModal,
+    showSettings, showShortcutsModal, showEditModal, showTrashModal, showAddFeedModal, showImportModal,
     showBulkTagModal: lib.showBulkTagModal,
-    selectedPool, selectedFeedId, feedDetailOpen, selectedFeedPost,
+    selectedPool: comics.selectedPool, comicReadingMode: comics.readingMode,
+    selectedFeedId, feedDetailOpen, selectedFeedPost,
     libraryDetailOpen: lib.libraryDetailOpen, confirmModal,
     selectedItemIds: lib.selectedItemIds, hasLock: lock.hasLock,
-    setShowSettings: toggleSettings,
+    setShowSettings: toggleSettings, setShowShortcutsModal,
     setShowEditModal, setShowTrashModal, setShowAddFeedModal, setShowImportModal,
     setShowBulkTagModal: lib.setShowBulkTagModal,
     setViewerOverlay, setFeedViewerOverlay,
@@ -882,12 +719,15 @@ function FavoritesViewerInner() {
     setFeedDetailOpen,
     setSelectedFeedPost: ((v: unknown) => { setSelectedFeedPost(v as E621Post | null); }) as (v: unknown) => void,
     setFeedPostIndex,
-    setComicScale,
+    setComicScale: comics.setComicScale,
     setAutoMuteVideos,
     setWaitForVideoEnd,
     pokeHud, goToPrev: (manual: boolean) => goToPrev(manual),
     goToNext: (manual: boolean) => goToNext(manual),
-    openEditModal, closePool, deselectAll: lib.deselectAll, selectAll: lib.selectAll,
+    openEditModal, closePool: comics.closePool,
+    goToPrevComicPage: comics.goToPrevComicPage,
+    goToNextComicPage: comics.goToNextComicPage,
+    deselectAll: lib.deselectAll, selectAll: lib.selectAll,
     goToPrevFeedPost, goToNextFeedPost,
     ensureFavorite: ensureFavorite as (feedId: number, post: unknown) => Promise<void>,
     setIsLockedTrue: lock.setIsLockedTrue,
@@ -1103,9 +943,7 @@ function FavoritesViewerInner() {
     if (!dir || Array.isArray(dir)) return;
     await invoke("set_library_root", { libraryRoot: dir });
     await lib.refreshLibraryRoot();
-    setPools([]);
-    setSelectedPool(null);
-    setPoolPosts([]);
+    comics.resetComics();
     setFeeds([]);
     setFeedPosts({});
     setFeedPaging({});
@@ -1121,7 +959,7 @@ function FavoritesViewerInner() {
     sync.setCredScreenDismissed(false);
     await sync.refreshE621CredInfo();
     await lib.loadData(false);
-    try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache"); if (cachedPools?.length) setPools(cachedPools); } catch { /* no cache for new library */ }
+    try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache"); if (cachedPools?.length) comics.setPools(cachedPools); } catch { /* no cache for new library */ }
   }, [lib, sync]);
 
   const unloadLibrary = useCallback(async () => {
@@ -1134,9 +972,7 @@ function FavoritesViewerInner() {
     lib.setLibraryDetailOpen(false);
     lib.setCurrentPostPools([]);
     lib.setSelectedItemIds(new Set());
-    setPools([]);
-    setSelectedPool(null);
-    setPoolPosts([]);
+    comics.resetComics();
     setFeeds([]);
     setFeedPosts({});
     setFeedPaging({});
@@ -1211,7 +1047,7 @@ function FavoritesViewerInner() {
                   <div className="flex-1 min-w-[150px] relative">
                     {activeTab === 'comics' ? (
                       <><Search className="absolute left-3 top-2 w-3.5 h-3.5 text-[#4c4b5a]" />
-                      <input type="text" placeholder="Search comics by name or pool:12345" value={comicSearchInput} onChange={(e) => setComicSearchInput(e.target.value)}
+                      <input type="text" placeholder="Search comics by name or pool:12345" value={comics.comicSearchInput} onChange={(e) => comics.setComicSearchInput(e.target.value)}
                         className="w-full pl-9 pr-3 py-1.5 text-sm rounded-xl focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc] text-white placeholder-[#4c4b5a]" /></>
                     ) : (
                       <div className="w-full relative flex items-center flex-wrap gap-1 min-h-[34px] pl-9 pr-3 py-1 rounded-xl bg-[#1c1b26] border border-[#1d1b2d] focus-within:border-[#967abc] transition-colors">
@@ -1466,7 +1302,7 @@ function FavoritesViewerInner() {
           exportingZip={exportingZip}
           zipProgress={zipProgress}
           deleteCurrentItem={deleteCurrentItem}
-          openPool={openPool}
+          openPool={comics.openPool}
           toggleTagAndSearch={lib.toggleTagAndSearch}
           changeLibraryRoot={changeLibraryRootFull}
           detailVideoRef={detailVideoRef}
@@ -1559,25 +1395,33 @@ function FavoritesViewerInner() {
       {activeTab === 'comics' && (
         <ComicsPanel
           activeTab={activeTab}
-          selectedPool={selectedPool}
+          selectedPool={comics.selectedPool}
           autoPoolSyncing={!!autoPoolProgress?.running}
-          poolPosts={poolPosts}
-          poolPostsLoading={poolPostsLoading}
-          poolPostsTotal={poolPostsTotal}
-          poolPostsLoadingMore={poolPostsLoadingMore}
-          filteredPools={filteredPools}
-          visiblePools={visiblePools}
-          comicScale={comicScale}
-          comicAutoscroll={comicAutoscroll}
-          comicAutoscrollSpeed={comicAutoscrollSpeed}
-          setComicScale={setComicScale}
-          setComicAutoscroll={setComicAutoscroll}
-          setComicAutoscrollSpeed={setComicAutoscrollSpeed}
-          loadMoreComics={loadMoreComics}
-          openPool={openPool}
-          closePool={closePool}
-          loadMorePoolPosts={loadMorePoolPosts}
-          comicContainerRef={comicContainerRef}
+          poolPosts={comics.poolPosts}
+          poolPostsLoading={comics.poolPostsLoading}
+          poolPostsTotal={comics.poolPostsTotal}
+          poolPostsLoadingMore={comics.poolPostsLoadingMore}
+          filteredPools={comics.filteredPools}
+          visiblePools={comics.visiblePools}
+          comicScale={comics.comicScale}
+          comicAutoscroll={comics.comicAutoscroll}
+          comicAutoscrollSpeed={comics.comicAutoscrollSpeed}
+          readingMode={comics.readingMode}
+          currentPageIndex={comics.currentPageIndex}
+          comicProgress={comics.comicProgress}
+          setComicScale={comics.setComicScale}
+          setComicAutoscroll={comics.setComicAutoscroll}
+          setComicAutoscrollSpeed={comics.setComicAutoscrollSpeed}
+          setReadingMode={comics.setReadingMode}
+          updateCurrentPage={comics.updateCurrentPage}
+          toggleBookmarkPage={comics.toggleBookmarkPage}
+          goToPrevComicPage={comics.goToPrevComicPage}
+          goToNextComicPage={comics.goToNextComicPage}
+          loadMoreComics={comics.loadMoreComics}
+          openPool={comics.openPool}
+          closePool={comics.closePool}
+          loadMorePoolPosts={comics.loadMorePoolPosts}
+          comicContainerRef={comics.comicContainerRef}
         />
       )}
 
@@ -1680,14 +1524,14 @@ function FavoritesViewerInner() {
         unfavoriteDeletedPosts={sync.unfavoriteDeletedPosts}
         devToolsEnabled={devToolsEnabled}
         setDevToolsEnabled={setDevToolsEnabled}
-        autoCheckUpdates={autoCheckUpdates}
-        setAutoCheckUpdates={setAutoCheckUpdates}
-        updateInfo={updateInfo}
-        checkingUpdate={checkingUpdate}
-        downloadingUpdate={downloadingUpdate}
-        downloadedUpdate={downloadedUpdate}
-        checkForUpdates={checkForUpdates}
-        downloadRecommendedUpdate={downloadRecommendedUpdate}
+        autoCheckUpdates={updater.autoCheckUpdates}
+        setAutoCheckUpdates={updater.setAutoCheckUpdates}
+        updateInfo={updater.updateInfo}
+        checkingUpdate={updater.checkingUpdate}
+        downloadingUpdate={updater.downloadingUpdate}
+        downloadedUpdate={updater.downloadedUpdate}
+        checkForUpdates={updater.checkForUpdates}
+        downloadRecommendedUpdate={updater.downloadRecommendedUpdate}
         openExternalUrl={openExternalUrl}
         setConfirmModal={setConfirmModal as (v: unknown) => void}
       />
@@ -1791,55 +1635,21 @@ function FavoritesViewerInner() {
       {/* Confirm Modal */}
       <ConfirmModal confirmModal={confirmModal} setConfirmModal={setConfirmModal as (v: ConfirmOpts | null) => void} />
 
-      {/* Safe Shutdown Modal when closing while background tasks are running */}
-      {pendingCloseTasks && (
-        <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4">
-          <div
-            className="absolute inset-0 bg-black/70"
-            onClick={() => { if (!shuttingDown) setPendingCloseTasks(null); }}
-          />
-          <div className="relative z-10 w-full max-w-md rounded-xl p-6 shadow-2xl bg-[#161621] border border-[#1d1b2d]">
-            <h3 className="text-lg font-bold text-white mb-2">Background tasks in progress</h3>
-            <p className="text-sm text-[#9e98aa] mb-3">
-              Closing now will safely stop these running tasks and clean up any temporary files before exiting:
-            </p>
-            <ul className="mb-5 space-y-1.5 rounded-lg bg-[#0f0f17] border border-[#1d1b2d] p-3">
-              {pendingCloseTasks.map((task) => (
-                <li key={task} className="text-xs text-gray-200 flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#967abc] flex-shrink-0" />
-                  <span>{task}</span>
-                </li>
-              ))}
-            </ul>
-            <div className="flex justify-end gap-2.5">
-              <button
-                type="button"
-                disabled={shuttingDown}
-                onClick={() => setPendingCloseTasks(null)}
-                className="px-4 py-2 rounded-xl text-sm bg-[#1d1b2d] hover:bg-[#4c4b5a] text-gray-200 disabled:opacity-40"
-              >
-                Keep Running
-              </button>
-              <button
-                type="button"
-                disabled={shuttingDown}
-                onClick={async () => {
-                  setShuttingDown(true);
-                  try {
-                    await invoke("confirm_safe_shutdown");
-                  } catch {
-                    setShuttingDown(false);
-                  }
-                }}
-                className="px-4 py-2 rounded-xl text-sm font-medium bg-red-600 hover:bg-red-700 text-white disabled:opacity-60 flex items-center gap-2"
-              >
-                {shuttingDown && <Loader2 className="w-4 h-4 animate-spin" />}
-                {shuttingDown ? "Stopping safely..." : "Stop & Close Safely"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Safe Shutdown & Shortcuts Modals */}
+      <SafeShutdownModal
+        pendingTasks={pendingCloseTasks}
+        shuttingDown={shuttingDown}
+        onKeepRunning={() => setPendingCloseTasks(null)}
+        onConfirmClose={async () => {
+          setShuttingDown(true);
+          try {
+            await invoke("confirm_safe_shutdown");
+          } catch {
+            setShuttingDown(false);
+          }
+        }}
+      />
+      <ShortcutsModal isOpen={showShortcutsModal} onClose={() => setShowShortcutsModal(false)} />
 
       <ImageContextMenu
         menu={imageMenu}
@@ -1855,30 +1665,21 @@ function FavoritesViewerInner() {
         onTrash={trashItemFromMenu}
       />
 
-      {/* Footer */}
-      <div className="flex items-center justify-between px-4 py-2 text-xs border-t flex-shrink-0 bg-[#161621] border-[#1d1b2d] text-[#4c4b5a]">
-        <div className="flex items-center gap-2">
-          <span>TailBurrow v{APP_VERSION}</span>
-          {updateInfo?.update_available && (
-            <button
-              type="button"
-              onClick={() => { setSettingsTab("general"); setShowSettings(true); }}
-              className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#967abc]/20 text-[#d4c2ef] border border-[#967abc]/40 hover:bg-[#967abc]/35 transition-colors"
-              title={`Update to v${updateInfo.latest_version}`}
-            >
-              Update v{updateInfo.latest_version} available
-            </button>
-          )}
-        </div>
-        <span>
-          {activeTab === 'comics'
-            ? selectedPool
-              ? `${poolPosts.length} / ${poolPostsTotal} pages loaded`
-              : `${visiblePools.length} loaded • ${filteredPools.length} total`
-            : `${lib.itemCount} loaded • ${lib.totalDatabaseItems} total`}
-        </span>
-        <button onClick={loadTrash} className="flex items-center gap-1.5 transition-colors hover:text-[#967abc]"><Trash2 className="w-3.5 h-3.5" />Trash ({trashCount})</button>
-      </div>
+      <FooterBar
+        activeTab={activeTab}
+        selectedPool={comics.selectedPool}
+        poolPostsLength={comics.poolPosts.length}
+        poolPostsTotal={comics.poolPostsTotal}
+        visiblePoolsLength={comics.visiblePools.length}
+        filteredPoolsLength={comics.filteredPools.length}
+        itemCount={lib.itemCount}
+        totalDatabaseItems={lib.totalDatabaseItems}
+        trashCount={trashCount}
+        updateInfo={updater.updateInfo}
+        onOpenUpdates={() => { setSettingsTab("general"); setShowSettings(true); }}
+        onOpenShortcuts={() => setShowShortcutsModal(true)}
+        onLoadTrash={loadTrash}
+      />
 
       <AutoscrollWidget active={true} autoscroll={autoscroll} setAutoscroll={setAutoscroll} autoscrollSpeed={autoscrollSpeed} setAutoscrollSpeed={setAutoscrollSpeed}
         hidden={shouldHideAutoscroll}
@@ -1908,18 +1709,18 @@ function FavoritesViewerInner() {
                 detail: autoPoolProgress.message,
               }
             : null,
-          downloadingUpdate && updateDownloadProgress
+          updater.downloadingUpdate && updater.updateDownloadProgress
             ? {
                 id: "app-update",
                 kind: "update" as const,
                 title: "Downloading Update",
-                current: updateDownloadProgress.downloaded_bytes,
-                total: updateDownloadProgress.total_bytes,
+                current: updater.updateDownloadProgress.downloaded_bytes,
+                total: updater.updateDownloadProgress.total_bytes,
                 progressLabel:
-                  updateDownloadProgress.total_bytes > 0
-                    ? `${(updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} / ${(updateDownloadProgress.total_bytes / (1024 * 1024)).toFixed(1)} MB`
-                    : `${(updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} MB`,
-                detail: updateDownloadProgress.filename,
+                  updater.updateDownloadProgress.total_bytes > 0
+                    ? `${(updater.updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} / ${(updater.updateDownloadProgress.total_bytes / (1024 * 1024)).toFixed(1)} MB`
+                    : `${(updater.updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} MB`,
+                detail: updater.updateDownloadProgress.filename,
               }
             : null,
         ].filter(Boolean) as ActiveProgressTask[])}
