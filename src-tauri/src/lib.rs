@@ -139,8 +139,16 @@ pub fn run() {
         if let Some(fa_state) = app.try_state::<crate::fa::FAState>() {
           *fa_state.should_cancel.lock() = true;
         }
-        // Give threads a moment to finish current operation
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        // Cancel Twitter sync
+        if let Some(twitter_state) = app.try_state::<crate::twitter::TwitterState>() {
+          *twitter_state.should_cancel.lock() = true;
+        }
+        // Cancel background maintenance jobs
+        if let Some(maint_state) = app.try_state::<Arc<commands::MaintenanceState>>() {
+          if let Ok(mut cancel) = maint_state.cancel_requested.lock() {
+            *cancel = true;
+          }
+        }
       }
     })
     .invoke_handler(tauri::generate_handler![

@@ -2588,25 +2588,62 @@ pub fn clear_pools_cache(app: AppHandle) -> Result<(), String> {
 }
 
 fn hash_pin(pin: &str, prefix: &str) -> String {
-    let salt: [u8; 16] = rand::random();
-    let salted = format!("{}:{}:{}", prefix, hex::encode(salt), pin);
-    let hash = Sha256::digest(salted.as_bytes());
-    format!("{}${}", hex::encode(salt), hex::encode(hash))
+    use argon2::{
+        password_hash::{rand_core::OsRng, PasswordHasher, SaltString},
+        Argon2,
+    };
+    let salt = SaltString::generate(&mut OsRng);
+    let domain_input = format!("{}:{}", prefix, pin);
+    Argon2::default()
+        .hash_password(domain_input.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .unwrap_or_else(|_| {
+            // Unreachable with default Argon2 params; fall back to salted SHA-256
+            let raw_salt: [u8; 16] = rand::random();
+            let salted = format!("{}:{}:{}", prefix, hex::encode(raw_salt), pin);
+            let hash = Sha256::digest(salted.as_bytes());
+            format!("{}${}", hex::encode(raw_salt), hex::encode(hash))
+        })
 }
 
 fn verify_pin_hash(pin: &str, prefix: &str, stored: &str) -> bool {
-    // Support legacy MD5 hashes during migration
+    // Current Argon2id PHC format ($argon2id$...)
+    if stored.starts_with("$argon2") {
+        use argon2::{
+            password_hash::{PasswordHash, PasswordVerifier},
+            Argon2,
+        };
+        let Ok(parsed) = PasswordHash::new(stored) else {
+            return false;
+        };
+        let domain_input = format!("{}:{}", prefix, pin);
+        return Argon2::default()
+            .verify_password(domain_input.as_bytes(), &parsed)
+            .is_ok();
+    }
+
+    // Legacy MD5 hashes during migration
     if !stored.contains('$') {
         let legacy_salted = format!("{}_{}", prefix, pin);
         let legacy_hash = format!("{:x}", md5::compute(legacy_salted.as_bytes()));
         return legacy_hash == stored;
     }
 
+    // Legacy salted SHA-256 hashes during migration
     let parts: Vec<&str> = stored.splitn(2, '$').collect();
     if parts.len() != 2 { return false; }
     let salted = format!("{}:{}:{}", prefix, parts[0], pin);
     let hash = Sha256::digest(salted.as_bytes());
     format!("{}${}", parts[0], hex::encode(hash)) == stored
+}
+
+fn verify_and_upgrade_pin(secret_key: &str, pin: &str, prefix: &str, stored: &str) -> bool {
+    let ok = verify_pin_hash(pin, prefix, stored);
+    if ok && !stored.starts_with("$argon2") {
+        let upgraded = hash_pin(pin, prefix);
+        let _ = crate::secrets::set_secret(secret_key, &upgraded);
+    }
+    ok
 }
 
 #[tauri::command]
@@ -2631,7 +2668,7 @@ pub fn verify_app_lock(pin: String) -> Result<bool, String> {
         Some(h) => h,
         None => return Ok(true),
     };
-    Ok(verify_pin_hash(pin.trim(), "tailburrow_lock", &stored))
+    Ok(verify_and_upgrade_pin("app_lock_hash", pin.trim(), "tailburrow_lock", &stored))
 }
 
 #[tauri::command]
@@ -2667,7 +2704,7 @@ pub fn verify_safe_pin(pin: String) -> Result<bool, String> {
         Some(h) => h,
         None => return Ok(false),
     };
-    Ok(verify_pin_hash(pin.trim(), "tailburrow_safe", &stored))
+    Ok(verify_and_upgrade_pin("app_safe_hash", pin.trim(), "tailburrow_safe", &stored))
 }
 
 #[tauri::command]
@@ -4166,5 +4203,29 @@ mod tests {
         }
         assert_eq!(total, 25);
         assert_eq!(seen.len(), 25);
+    }
+
+    #[test]
+    fn argon2_pin_hashing_and_legacy_migration_work() {
+        let hash = hash_pin("1234", "tailburrow_lock");
+        assert!(hash.starts_with("$argon2id$"), "expected Argon2id PHC hash, got {hash}");
+        assert!(verify_pin_hash("1234", "tailburrow_lock", &hash));
+        assert!(!verify_pin_hash("9999", "tailburrow_lock", &hash));
+        assert!(!verify_pin_hash("1234", "tailburrow_safe", &hash), "cross-prefix PIN must fail");
+
+        // Legacy salted SHA-256 format still verifies
+        let legacy_sha_salt = "00112233445566778899aabbccddeeff";
+        let legacy_sha = format!(
+            "{}${}",
+            legacy_sha_salt,
+            hex::encode(Sha256::digest(format!("tailburrow_lock:{legacy_sha_salt}:4321").as_bytes()))
+        );
+        assert!(verify_pin_hash("4321", "tailburrow_lock", &legacy_sha));
+        assert!(!verify_pin_hash("0000", "tailburrow_lock", &legacy_sha));
+
+        // Legacy MD5 format still verifies
+        let legacy_md5 = format!("{:x}", md5::compute(b"tailburrow_lock_5678"));
+        assert!(verify_pin_hash("5678", "tailburrow_lock", &legacy_md5));
+        assert!(!verify_pin_hash("0000", "tailburrow_lock", &legacy_md5));
     }
 }
