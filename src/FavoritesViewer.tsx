@@ -316,6 +316,7 @@ function FavoritesViewerInner() {
   const [showHud, setShowHud] = useState(true);
   const hudHoverRef = useRef(false);
   const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const feedHudLastMouseRef = useRef<{ x: number; y: number } | null>(null);
   const [showSpeedSlider, setShowSpeedSlider] = useState(false);
   const speedSliderRef = useRef<HTMLDivElement>(null);
   const savedVideoTimeRef = useRef(0);
@@ -323,12 +324,21 @@ function FavoritesViewerInner() {
 
   const scheduleHudHide = useCallback(() => {
     if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
-    hudTimerRef.current = setTimeout(() => { if (!hudHoverRef.current) setShowHud(false); }, 3000);
+    hudTimerRef.current = setTimeout(() => { if (!hudHoverRef.current) setShowHud(false); }, 2500);
   }, []);
 
   const pokeHud = useCallback(() => { setShowHud(true); scheduleHudHide(); }, [scheduleHudHide]);
 
-  useEffect(() => { if (viewerOverlay) pokeHud(); }, [viewerOverlay, pokeHud]);
+  useEffect(() => {
+    if (viewerOverlay || feedViewerOverlay) {
+      hudHoverRef.current = false;
+      feedHudLastMouseRef.current = null;
+      pokeHud();
+    } else {
+      hudHoverRef.current = false;
+      if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+    }
+  }, [viewerOverlay, feedViewerOverlay, pokeHud]);
   useEffect(() => { return () => { if (hudTimerRef.current) clearTimeout(hudTimerRef.current); }; }, []);
   useEffect(() => {
     if (!showSpeedSlider) return;
@@ -1223,17 +1233,28 @@ function FavoritesViewerInner() {
 
       {/* Feed Fullscreen Overlay */}
       {feedViewerOverlay && selectedFeedPost && (
-        <div className="fixed inset-0 z-50 bg-black" onMouseMove={pokeHud} onMouseDown={pokeHud} onWheel={pokeHud} onTouchStart={pokeHud}>
+        <div
+          className={`fixed inset-0 z-50 bg-black ${showHud ? "" : "cursor-none"}`}
+          onMouseMove={(e) => {
+            const last = feedHudLastMouseRef.current;
+            if (last && Math.abs(e.clientX - last.x) < 3 && Math.abs(e.clientY - last.y) < 3) return;
+            feedHudLastMouseRef.current = { x: e.clientX, y: e.clientY };
+            pokeHud();
+          }}
+          onMouseDown={pokeHud}
+          onWheel={pokeHud}
+          onTouchStart={pokeHud}
+        >
           <div className="relative w-full h-full">
-            <div className="absolute inset-y-0 left-0 w-1/5 z-10 cursor-pointer" onClick={goToPrevFeedPost} />
-            <div className="absolute inset-y-0 right-0 w-1/5 z-10 cursor-pointer" onClick={goToNextFeedPost} />
+            <div className={`absolute inset-y-0 left-0 w-1/5 z-10 ${showHud ? "cursor-pointer" : "cursor-none"}`} onClick={goToPrevFeedPost} />
+            <div className={`absolute inset-y-0 right-0 w-1/5 z-10 ${showHud ? "cursor-pointer" : "cursor-none"}`} onClick={goToNextFeedPost} />
             <div className="w-full h-full flex items-center justify-center relative">
               {selectedFeedPost.file.ext !== 'webm' && selectedFeedPost.file.ext !== 'mp4' && (
                 <div className="absolute inset-0 scale-110 blur-2xl opacity-15" style={{ backgroundImage: `url(${selectedFeedPost.preview.url || selectedFeedPost.sample.url || selectedFeedPost.file.url || ''})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
               )}
               {selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4' ? (
-                <video ref={feedFullscreenVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls autoPlay playsInline loop={!waitForVideoEnd || !feedSlideshow} muted={lock.globalMute || autoMuteVideos}
-                  className={`w-full h-full object-contain transition-opacity duration-300 ${feedFadeIn ? "opacity-100" : "opacity-0"}`} style={{ pointerEvents: 'none' }}
+                <video ref={feedFullscreenVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls={showHud} autoPlay playsInline loop={!waitForVideoEnd || !feedSlideshow} muted={lock.globalMute || autoMuteVideos}
+                  className="w-full h-full object-contain"
                   onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; const shouldMute = lock.globalMute || autoMuteVideos; vid.muted = shouldMute; if (!shouldMute) vid.volume = 1.0; if (savedFeedVideoTimeRef.current > 0) { vid.currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
                   onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
                   onEnded={() => { if (waitForVideoEnd && feedSlideshow) goToNextFeedPost(); }} />
@@ -1243,9 +1264,9 @@ function FavoritesViewerInner() {
                   onLoad={() => setFeedImageLoading(false)} referrerPolicy="no-referrer" />
               )}
             </div>
-            <div className={`absolute bottom-6 left-1/2 -translate-x-1/2 transition-all duration-300 ease-out ${showHud ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4 pointer-events-none"}`}
+            <div className={`absolute bottom-6 left-1/2 -translate-x-1/2 z-20 transition-all duration-300 ease-out ${showHud ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4 pointer-events-none"}`}
               onMouseEnter={() => { hudHoverRef.current = true; setShowHud(true); }} onMouseLeave={() => { hudHoverRef.current = false; scheduleHudHide(); }}>
-              <div className="relative z-20 px-6 py-4 bg-gray-900/80 backdrop-blur-md rounded-2xl border border-gray-700/50 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+              <div className="relative z-20 px-6 py-4 bg-[#12121c]/90 rounded-2xl border border-[#2a283d] shadow-2xl" onClick={(e) => e.stopPropagation()}>
                 <div className="flex items-center justify-center gap-1.5">
                   <button onClick={goToPrevFeedPost} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded"><ChevronLeft className="w-4 h-4" /></button>
                   <button onClick={() => setFeedSlideshow(!feedSlideshow)} className="p-1.5 bg-[#967abc] hover:bg-[#967abc]/80 rounded">{feedSlideshow ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}</button>
@@ -1761,7 +1782,7 @@ function FavoritesViewerInner() {
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       <TaskProgressDock
-        tasks={([
+        tasks={viewerOverlay || feedViewerOverlay ? [] : ([
           exportingZip && zipProgress
             ? {
                 id: "zip-export",

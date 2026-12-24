@@ -247,13 +247,15 @@ export function LibraryPanel({
                   <div className="absolute inset-0 flex items-center justify-center z-10"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" /></div>
                 )}
                 {isVideo ? (
-                  <video ref={detailVideoRef} key={currentItem.url} src={currentItem.url} controls autoPlay playsInline loop={!waitForVideoEnd || !isSlideshow} muted={shouldMuteDetailVideo}
-                    className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${fadeIn ? "opacity-100" : "opacity-0"} ${viewerOverlay ? 'opacity-0 pointer-events-none' : ''}`}
-                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onImageContextMenu(currentItem, e); }}
-                    onCanPlay={(e) => { if (viewerOverlay) return; const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteDetailVideo; if (!shouldMuteDetailVideo) vid.volume = 1.0; if (savedVideoTimeRef.current > 0) { vid.currentTime = savedVideoTimeRef.current; savedVideoTimeRef.current = 0; vid.play().catch(() => {}); } }}
-                    onLoadedData={() => setImageLoading(false)} onError={() => setImageLoading(false)}
-                    onEnded={() => { if (!viewerOverlay && waitForVideoEnd && isSlideshow) goToNext(false); }}
-                  />
+                  !viewerOverlay ? (
+                    <video ref={detailVideoRef} key={currentItem.url} src={currentItem.url} controls autoPlay playsInline loop={!waitForVideoEnd || !isSlideshow} muted={shouldMuteDetailVideo}
+                      className="max-w-full max-h-full object-contain"
+                      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onImageContextMenu(currentItem, e); }}
+                      onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteDetailVideo; if (!shouldMuteDetailVideo) vid.volume = 1.0; if (savedVideoTimeRef.current > 0) { vid.currentTime = savedVideoTimeRef.current; savedVideoTimeRef.current = 0; vid.play().catch(() => {}); } }}
+                      onLoadedData={() => setImageLoading(false)} onError={() => setImageLoading(false)}
+                      onEnded={() => { if (waitForVideoEnd && isSlideshow) goToNext(false); }}
+                    />
+                  ) : null
                 ) : (
                   <img key={currentItem.url} src={currentItem.url} alt=""
                     className={`max-w-full max-h-full object-contain transition-opacity duration-200 ${fadeIn ? "opacity-100" : "opacity-0"}`}

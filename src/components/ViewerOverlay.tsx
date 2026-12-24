@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import {
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock, Maximize
 } from "lucide-react";
@@ -45,6 +45,7 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
   } = props;
 
   const shouldMute = globalMute || autoMuteVideos;
+  const lastMousePosRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     const video = fullscreenVideoRef.current;
@@ -54,6 +55,13 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
       video.volume = 1.0;
     }
   }, [shouldMute, viewerOverlay, currentItem?.url, fullscreenVideoRef]);
+
+  useEffect(() => {
+    if (!viewerOverlay) {
+      hudHoverRef.current = false;
+      lastMousePosRef.current = null;
+    }
+  }, [viewerOverlay, hudHoverRef]);
 
   useEffect(() => {
     const video = fullscreenVideoRef.current;
@@ -68,17 +76,32 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
 
   if (!viewerOverlay || !currentItem) return null;
 
+  const handleMouseMove = (e: React.MouseEvent) => {
+    const last = lastMousePosRef.current;
+    if (last && Math.abs(e.clientX - last.x) < 3 && Math.abs(e.clientY - last.y) < 3) {
+      return;
+    }
+    lastMousePosRef.current = { x: e.clientX, y: e.clientY };
+    pokeHud();
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black"
-      onMouseMove={pokeHud}
+      className={`fixed inset-0 z-50 bg-black ${showHud ? "" : "cursor-none"}`}
+      onMouseMove={handleMouseMove}
       onMouseDown={pokeHud}
       onWheel={pokeHud}
       onTouchStart={pokeHud}
     >
       <div className="relative w-full h-full">
-        <div className="absolute inset-y-0 left-0 w-1/5 z-10 cursor-pointer" onClick={() => goToPrev(true)} />
-        <div className="absolute inset-y-0 right-0 w-1/5 z-10 cursor-pointer" onClick={() => goToNext(true)} />
+        <div
+          className={`absolute inset-y-0 left-0 w-1/5 z-10 ${showHud ? "cursor-pointer" : "cursor-none"}`}
+          onClick={() => goToPrev(true)}
+        />
+        <div
+          className={`absolute inset-y-0 right-0 w-1/5 z-10 ${showHud ? "cursor-pointer" : "cursor-none"}`}
+          onClick={() => goToNext(true)}
+        />
 
         <div className="w-full h-full flex items-center justify-center relative">
           {!isVideo && currentItem && (
@@ -92,13 +115,13 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
               ref={fullscreenVideoRef}
               key={currentItem.url}
               src={currentItem.url}
-              controls
+              controls={showHud}
               autoPlay
+              playsInline
               loop={!waitForVideoEnd || !isSlideshow}
               muted={shouldMute}
-              className={`w-full h-full object-contain transition-opacity duration-300 ${fadeIn ? "opacity-100" : "opacity-0"}`}
-              style={{ pointerEvents: 'none' }}
-              onCanPlay={(e) => {
+              className="w-full h-full object-contain"
+              onLoadedMetadata={(e) => {
                 const vid = e.target as HTMLVideoElement;
                 vid.muted = shouldMute;
                 if (!shouldMute) vid.volume = 1.0;
@@ -127,11 +150,11 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
         </div>
 
         <div
-          className={`absolute bottom-6 left-1/2 -translate-x-1/2 transition-all duration-300 ease-out ${showHud ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4 pointer-events-none"}`}
+          className={`absolute bottom-6 left-1/2 -translate-x-1/2 z-20 transition-all duration-300 ease-out ${showHud ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4 pointer-events-none"}`}
           onMouseEnter={() => { hudHoverRef.current = true; }}
           onMouseLeave={() => { hudHoverRef.current = false; scheduleHudHide(); }}
         >
-          <div className="relative z-20 px-6 py-4 bg-gray-900/80 backdrop-blur-md rounded-2xl border border-gray-700/50 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+          <div className="relative z-20 px-6 py-4 bg-[#12121c]/90 rounded-2xl border border-[#2a283d] shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-center gap-1.5">
               <button onClick={() => goToPrev(true)} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded"><ChevronLeft className="w-4 h-4" /></button>
               <button onClick={() => setIsSlideshow(!isSlideshow)} className="p-1.5 bg-[#967abc] hover:bg-[#967abc]/80 rounded">{isSlideshow ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}</button>
@@ -147,7 +170,7 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
               <span className="text-xs text-[#9e98aa] font-mono w-6">{slideshowSpeed / 1000}s</span>
               <button onClick={() => setAutoMuteVideos(!autoMuteVideos)} className={`p-1.5 rounded ${autoMuteVideos ? 'bg-[#967abc] hover:bg-[#967abc]/80' : 'bg-[#1d1b2d] hover:bg-[#4c4b5a]'}`}>{autoMuteVideos ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}</button>
               <button onClick={() => setWaitForVideoEnd(!waitForVideoEnd)} className={`p-1.5 rounded ${waitForVideoEnd ? 'bg-[#967abc] hover:bg-[#967abc]/80' : 'bg-[#1d1b2d] hover:bg-[#4c4b5a]'}`}><Clock className="w-4 h-4" /></button>
-              <button onClick={async () => { await document.exitFullscreen(); setViewerOverlay(false); }} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded"><Maximize className="w-4 h-4" /></button>
+              <button onClick={async () => { if (document.fullscreenElement) await document.exitFullscreen(); setViewerOverlay(false); }} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded"><Maximize className="w-4 h-4" /></button>
               <button onClick={() => goToNext(true)} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded"><ChevronRight className="w-4 h-4" /></button>
               <span className="text-xs text-[#4c4b5a] ml-1">{currentIndex + 1}/{itemCount}</span>
             </div>
