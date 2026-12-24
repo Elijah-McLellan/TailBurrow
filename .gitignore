@@ -9,7 +9,7 @@ lerna-debug.log*
 
 # ---- Node / Vite ----
 node_modules/
-t/dis
+dist/
 dist-ssr/
 *.local
 
@@ -46,6 +46,7 @@ CLAUDE.md
 .cursorrules
 .windsurfrules
 .github/copilot-instructions.md
+plan.md
 
 # ---- Environment / Secrets ----
 .env

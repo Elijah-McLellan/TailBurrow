@@ -2,11 +2,11 @@
 
 > Just another vibe-code project.
 
-TailBurrow is a lightning-fast, local-first desktop media library for archiving and browsing your furry art favorites. It stores files and metadata in a local SQLite library, providing offline access, advanced tag-based searching, and a slideshow viewer.
+TailBurrow is a fast, local-first desktop media library for archiving and browsing your art favorites. It stores files and metadata in a local SQLite library, providing offline access, advanced tag-based searching, comics/pools reading, and a slideshow viewer.
 
-It seamlessly syncs with e621 and FurAffinity, ensuring your favorites stay accessible even if they disappear from the internet.
+It syncs with e621 (with experimental FurAffinity and Twitter/X support), ensuring your favorites stay accessible even if they disappear from the internet.
 
-Built with Tauri, React, and Rust. Windows only.
+Built with Tauri, React, and Rust for **Windows** and **Linux**.
 
 ---
 
@@ -15,110 +15,86 @@ Built with Tauri, React, and Rust. Windows only.
 ### Library & Sync
 
 - **Offline Archiving** — Downloads images/videos and metadata to your local drive.
-- **Hybrid Sync** — Smartly imports from FurAffinity and e621, prioritizing higher-quality e621 metadata when duplicates are found.
-- **Thumbnail Generation** — Automatically creates and caches thumbnails for fast grid browsing.
-- **Trash System** — Deleted items go to trash first, with restore capability and manual empty.
+- **Sync All** — Top-bar button syncs all configured accounts sequentially and summarizes results in a toast.
+- **Hybrid Upgrade** — Imports from FurAffinity and cross-references e621 by MD5/similarity to upgrade files and metadata when available.
+- **Smart Thumbnails** — Caches static thumbnails for images, GIFs, and videos (via `ffmpeg` when installed), playing animations on hover to keep idle CPU and GPU usage low.
+- **Copy Original Image** — Right-click context menu copies the original full-resolution file to clipboard.
+- **Trash System** — Deleted items go to trash first with restore capability, manual empty, and automatic cleanup.
 
 ### Browsing & Search
 
 - **Advanced Search** — SQL-powered search supports tags, negation (`-tag`), wildcards (`*`), type filters (`type:video`, `ext:png`), and rating filters (`rating:s`).
-- **Two Layouts** — Classic single-column view or Studio three-pane layout with resizable panels.
-- **Masonry Grid** — Configurable column count (1–8) with infinite scroll loading.
+- **Masonry Grid & Detail Pane** — Configurable column count (1–8) with infinite scroll and a resizable side detail pane.
 - **Tag Categories** — Color-coded tag sections: Artist, Character, Species, Copyright, General, Meta, Lore.
-- **Sort & Filter** — Sort by newest, oldest, score, random. Filter by source (e621/FurAffinity).
+- **Sort & Filter** — Sort by default, newest, oldest, score, or deterministic random shuffle. Filter by source (e621, FurAffinity, Local Import).
 
 ### Viewer
 
-- **Slideshow Mode** — Configurable speed (1s–10s), with video-aware timing.
-- **Video Controls** — Auto-mute toggle, wait-for-video-end option, full playback controls.
+- **Slideshow Mode** — Configurable speed (1s–15s), with video-aware timing.
+- **Video Controls** — Local HTTP `Range` media streaming for reliable seeking on Linux/WebKitGTK, auto-mute toggle, wait-for-video-end option, and full playback controls.
 - **Fullscreen** — Immersive fullscreen viewer with auto-hiding HUD controls.
-- **Autoscroll** — Hands-free scrolling with adjustable speed for grid browsing.
-- **Metadata Editor** — Edit tags, ratings, and source URLs directly from the viewer.
+- **Autoscroll** — Hands-free scrolling with adjustable speed for grid and comic browsing.
+- **Metadata Editor** — Edit tags, ratings, and source URLs directly from the viewer, plus bulk tagging and bulk trash.
 
-### e621 Feeds
+### Discover (e621 Feeds)
 
-- **Feed System** — Create saved feeds from any e621 search query.
-- **Live Search** — Search e621 directly from the app with real-time results.
+- **Saved Feeds** — Create and reorder custom feeds from any e621 search query.
+- **Live Search** — Search e621 directly from the app (e621 API v2 compatible).
 - **One-Click Favorite** — Favorite posts on e621 and download to your library simultaneously.
-- **Detail Panel** — Resizable side panel showing full post info, tags, and sources.
 - **Blacklist** — Hide posts matching specific tags from feed results.
 
 ### Comics & Pools
 
 - **Pool Discovery** — Scan your e621 favorites to find pools (comics, series, collections).
-- **Comic Reader** — Full vertical-scroll reader with pages in correct pool order.
-- **Remote Pages** — Pages not in your library are fetched from e621 and displayed inline. Remote videos are proxied and cached locally.
-- **Zoom Controls** — Scale from 10% to 100% in 10% increments via UI or keyboard.
-- **Reader Autoscroll** — Built-in autoscroll with adjustable speed for hands-free reading.
-- **Pool Cache** — Discovered pools are cached for instant loading on startup.
+- **Comic Reader** — Vertical-scroll reader with pages in pool order, paginated loading, and inline remote pages.
+- **Zoom & Autoscroll** — Scale from 10% to 100% via UI or keyboard, plus built-in reader autoscroll.
+- **Pool Cache** — Discovered pools and resolved page totals are cached for instant startup.
 
 ### Security
 
-- **App Lock** — PIN-based lock with SHA-256 hashing. Auto-locks when the window loses visibility.
-- **Safe Mode** — Separate PIN that opens the app showing only safe-rated content, with no visible indicator.
+- **App Lock** — PIN-based lock that auto-locks when the window loses visibility.
+- **Safe Mode** — Separate PIN that opens the app showing only safe-rated content across Library, Discover, and Trash, with no visible indicator.
 - **Quick Lock** — `Ctrl+L` to lock instantly.
 
 ---
 
 ## ⌨️ Keyboard Shortcuts
 
-|Key|Action|
+| Key | Action |
 |---|---|
-|`A` / `←`|Previous image|
-|`D` / `→`|Next image|
-|`F`|Toggle fullscreen|
-|`M`|Toggle auto-mute|
-|`V`|Toggle wait-for-video|
-|`E`|Edit metadata|
-|`S`|Toggle settings|
-|`Escape`|Close modal / exit viewer / exit comic reader|
-|`Ctrl+L`|Lock app|
-|`Ctrl+` / `Ctrl-`|Zoom in/out (comic reader)|
+| `A` / `←` | Previous item |
+| `D` / `→` | Next item |
+| `F` | Toggle fullscreen |
+| `Space` | Play / pause video (Library) or favorite post (Discover) |
+| `M` | Toggle auto-mute videos |
+| `V` | Toggle wait-for-video-end |
+| `E` | Edit metadata |
+| `S` | Toggle settings (Library/Comics) or favorite post (Discover) |
+| `Escape` | Close modal / exit fullscreen / close detail pane / exit comic reader |
+| `Ctrl+A` | Select all visible library items |
+| `Ctrl+L` | Lock app |
+| `Ctrl++` / `Ctrl+-` | Zoom in/out (comic reader) |
 
 ---
 
 ## 🚀 How to Use
 
-1. Download the latest installer from the [Releases](https://arena.ai/releases) page.
-2. Install & launch TailBurrow.
-3. **Library Setup:** On first run, create or select a folder to store your library.
-4. **Connect e621:**
-    - Go to **Settings** (gear icon).
-    - Enter your e621 **username** and **API Key**.
-    - _(To find your Key: e621 Settings → Basic → Account → API Keys)_
-5. **Sync:** Click **Start Import** to begin downloading your favorites.
-6. **Enjoy:** Once finished, your collection is ready for offline browsing!
+1. Download the latest build from the [Releases](https://github.com/Elijah-McLellan/TailBurrow/releases) page:
+   - **Windows**: `tail-burrow.exe` (standalone portable executable)
+   - **Linux (Portable)**: `.AppImage` (`chmod +x TailBurrow_*.AppImage && ./TailBurrow_*.AppImage`)
+   - **Debian / Ubuntu**: `.deb`
+   - **Fedora / RHEL**: `.rpm`
+2. Launch TailBurrow and select or create a folder for your library.
+3. **Connect e621**:
+   - Open **Settings → Accounts**.
+   - Enter your e621 **username** and **API Key** (_e621 Settings → Developer → API Keys_).
+4. **Sync**: Click the top-bar sync icon (or **Settings → Maintenance → e621 Sync**) to archive your favorites locally.
 
 ---
 
-## 🐾 Importing from FurAffinity
+## 🐾 Experimental Sources (FurAffinity / Twitter)
 
-TailBurrow can scrape your FA favorites using your session cookies.
-
-1. Log into FurAffinity in your web browser.
-2. Press `F12` (Developer Tools) and go to the **Application** (or **Storage**) tab.
-3. Expand **Cookies** and look for `furaffinity.net`.
-4. Copy the values for cookie **a** and cookie **b**.
-5. Paste them into **TailBurrow Settings → FurAffinity**.
-
----
-
-## 🛠️ How Sync Works
-
-TailBurrow uses a "Hybrid Upgrade" strategy to ensure the best possible metadata:
-
-1. **Scanning:** The app uses your session cookies to locally scan your FA favorites.
-2. **Hashing:** It calculates the MD5 hash of every image found.
-3. **Cross-Reference:** It checks the e621 database for that hash.
-    - **Match Found:** The app "upgrades" the import — it downloads the file from e621 instead (often higher quality) and applies rich tags, ratings, and source links.
-    - **No Match:** The image is preserved as a **FurAffinity Exclusive**, with the artist name and rating scraped directly from the submission page.
-
----
-
-## 🗺️ Roadmap
-
-- More sources: Twitter/X and Bluesky archiving.
-- Cross-platform: macOS and Linux support.
+Enable **Experimental Features** in **Settings → General** to configure FurAffinity cookies (`a` and `b`) or Twitter/X bookmark syncing.
 
 ---
 
