@@ -583,16 +583,26 @@ function FavoritesViewerInner() {
     }
   }, [lib.currentIndex, lib.itemCount, lib.hasMoreItems, lib.loadMoreItems]);
 
-  // Image preloading (only when viewing an item in detail pane or fullscreen)
-  const imageCacheRef = useRef<Record<string, boolean>>({});
+  // Image preloading (only when viewing an item in detail pane or fullscreen, bounded cache)
+  const imageCacheRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (lib.itemCount === 0 || (!lib.libraryDetailOpen && !viewerOverlay)) return;
     const preloadIndexes = [lib.currentIndex, (lib.currentIndex + 1) % lib.itemCount, (lib.currentIndex + 2) % lib.itemCount, (lib.currentIndex - 1 + lib.itemCount) % lib.itemCount];
     const images: HTMLImageElement[] = [];
     preloadIndexes.forEach(idx => {
       const item = lib.items[idx];
-      if (!item || imageCacheRef.current[item.url] || ["mp4", "webm"].includes((item.ext || "").toLowerCase())) return;
-      const img = new Image(); img.src = item.url; img.onload = () => { imageCacheRef.current[item.url] = true; }; images.push(img);
+      if (!item || imageCacheRef.current.has(item.url) || ["mp4", "webm"].includes((item.ext || "").toLowerCase())) return;
+      const img = new Image();
+      img.src = item.url;
+      img.onload = () => {
+        const cache = imageCacheRef.current;
+        cache.add(item.url);
+        if (cache.size > 64) {
+          const oldest = cache.values().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+      };
+      images.push(img);
     });
     return () => { images.forEach(img => { img.onload = null; img.onerror = null; img.src = "data:,"; }); };
   }, [lib.currentIndex, lib.itemCount, lib.items, lib.libraryDetailOpen, viewerOverlay]);
@@ -1115,18 +1125,18 @@ function FavoritesViewerInner() {
 
       {/* Header */}
       <div className="border-b flex-shrink-0 border-[#1d1b2d] bg-[#161621]">
-        <div className="px-4">
-          <div className="flex items-center gap-4 py-2">
+        <div className="px-3 lg:px-4">
+          <div className="flex items-center gap-2 lg:gap-4 py-2">
             <div className="flex gap-1 flex-shrink-0">
-              <button onClick={() => setActiveTab('viewer')} className={`px-3 py-1.5 font-medium border-b-2 transition flex items-center gap-1.5 text-sm ${activeTab === 'viewer' ? 'border-[#967abc] text-[#967abc]' : 'border-transparent text-[#9e98aa] hover:text-white'}`}><Database className="w-3.5 h-3.5" />Library</button>
-              <button onClick={() => { setActiveTab('feeds'); if (feeds.length > 0 && !selectedFeedId && !feedSearchInput) { const f = feeds[0]; setSelectedFeedId(f.id); if (!feedPosts[f.id] || feedPosts[f.id].length === 0) fetchFeedPosts(f.id, f.query, { reset: true }); } }} className={`px-3 py-1.5 font-medium border-b-2 transition flex items-center gap-1.5 text-sm ${activeTab === 'feeds' ? 'border-[#967abc] text-[#967abc]' : 'border-transparent text-[#9e98aa] hover:text-white'}`}><Rss className="w-3.5 h-3.5" />Discover</button>
-              <button onClick={() => setActiveTab('comics')} className={`px-3 py-1.5 font-medium border-b-2 transition flex items-center gap-1.5 text-sm ${activeTab === 'comics' ? 'border-[#967abc] text-[#967abc]' : 'border-transparent text-[#9e98aa] hover:text-white'}`}><BookOpen className="w-3.5 h-3.5" />Comics</button>
+              <button onClick={() => setActiveTab('viewer')} title="Library" aria-label="Library" className={`px-2.5 lg:px-3 py-1.5 font-medium border-b-2 transition flex items-center gap-1.5 text-sm ${activeTab === 'viewer' ? 'border-[#967abc] text-[#967abc]' : 'border-transparent text-[#9e98aa] hover:text-white'}`}><Database className="w-4 h-4 lg:w-3.5 lg:h-3.5" /><span className="hidden lg:inline">Library</span></button>
+              <button onClick={() => { setActiveTab('feeds'); if (feeds.length > 0 && !selectedFeedId && !feedSearchInput) { const f = feeds[0]; setSelectedFeedId(f.id); if (!feedPosts[f.id] || feedPosts[f.id].length === 0) fetchFeedPosts(f.id, f.query, { reset: true }); } }} title="Discover" aria-label="Discover" className={`px-2.5 lg:px-3 py-1.5 font-medium border-b-2 transition flex items-center gap-1.5 text-sm ${activeTab === 'feeds' ? 'border-[#967abc] text-[#967abc]' : 'border-transparent text-[#9e98aa] hover:text-white'}`}><Rss className="w-4 h-4 lg:w-3.5 lg:h-3.5" /><span className="hidden lg:inline">Discover</span></button>
+              <button onClick={() => setActiveTab('comics')} title="Comics" aria-label="Comics" className={`px-2.5 lg:px-3 py-1.5 font-medium border-b-2 transition flex items-center gap-1.5 text-sm ${activeTab === 'comics' ? 'border-[#967abc] text-[#967abc]' : 'border-transparent text-[#9e98aa] hover:text-white'}`}><BookOpen className="w-4 h-4 lg:w-3.5 lg:h-3.5" /><span className="hidden lg:inline">Comics</span></button>
             </div>
 
             <div className="flex flex-1 items-center gap-2 min-w-0">
               {(activeTab === 'viewer' || activeTab === 'comics') ? (
                 <>
-                  <div className="flex-1 min-w-[150px] relative">
+                  <div className="flex-1 min-w-[120px] relative">
                     {activeTab === 'comics' ? (
                       <><Search className="absolute left-3 top-2 w-3.5 h-3.5 text-[#4c4b5a]" />
                       <input type="text" placeholder="Search comics by name or pool:12345" value={comics.comicSearchInput} onChange={(e) => comics.setComicSearchInput(e.target.value)}

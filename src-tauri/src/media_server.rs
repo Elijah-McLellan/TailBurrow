@@ -244,7 +244,7 @@ fn handle_connection(
      Accept-Ranges: bytes\r\n\
      Access-Control-Allow-Origin: *\r\n\
      Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n\
-     Cache-Control: no-store\r\n\
+     Cache-Control: private, max-age=3600\r\n\
      Connection: close\r\n\r\n"
   );
   stream.write_all(headers.as_bytes())?;

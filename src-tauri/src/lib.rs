@@ -32,49 +32,70 @@ fn is_wayland_session() -> bool {
 
 #[cfg(target_os = "linux")]
 fn configure_linux_media_env() {
+  // Respect explicit user overrides for GStreamer decoder ranking.
+  if std::env::var_os("GST_PLUGIN_FEATURE_RANK").is_some() {
+    return;
+  }
+
+  // Prefer FFmpeg's multi-threaded SIMD VP9/VP8 decoders (avdec_vp9/avdec_vp8)
+  // over libvpx (vp9dec/vp8dec), whose default rank is PRIMARY while running
+  // single-threaded by default and dropping frames on high-res 60fps WebM clips.
+  // Hardware VA-API decoders (gst-plugin-va: vavp9dec/vah264dec/etc.) rank at
+  // PRIMARY+1, so Intel/AMD hardware decode still wins whenever installed.
+  let mut ranks: Vec<&str> = vec![
+    "vp9dec:MARGINAL",
+    "avdec_vp9:PRIMARY",
+    "vp8dec:MARGINAL",
+    "avdec_vp8:PRIMARY",
+  ];
+
   // On hybrid iGPU + NVIDIA laptops where the desktop runs on the iGPU,
   // GStreamer's nvcodec decoders (nvh264dec, nvvp8dec, nvvp9dec) wake the
   // discrete NVIDIA GPU into P0 (~20W) and allocate persistent CUDA VRAM
   // inside WebKitWebProcess, ramping up laptop fans even on short previews.
-  // Unless the user explicitly configured GStreamer ranks or PRIME offload,
-  // disable nvcodec decoders so playback stays on iGPU VA-API or CPU decode.
-  if std::env::var_os("GST_PLUGIN_FEATURE_RANK").is_some()
-    || std::env::var_os("__NV_PRIME_RENDER_OFFLOAD").is_some()
-  {
-    return;
-  }
-
-  let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-    return;
-  };
-  let mut has_nvidia = false;
-  let mut has_igpu = false;
-  for entry in entries.flatten() {
-    let name = entry.file_name();
-    let Some(name_str) = name.to_str() else { continue };
-    if !name_str.starts_with("card") || name_str.contains('-') {
-      continue;
-    }
-    let uevent_path = entry.path().join("device").join("uevent");
-    if let Ok(content) = std::fs::read_to_string(uevent_path) {
-      for line in content.lines() {
-        if let Some(driver) = line.strip_prefix("DRIVER=") {
-          match driver {
-            "nvidia" => has_nvidia = true,
-            "i915" | "xe" | "amdgpu" => has_igpu = true,
-            _ => {}
+  // Unless PRIME offload is explicitly requested, keep playback on iGPU VA-API
+  // or multi-threaded CPU decode.
+  if std::env::var_os("__NV_PRIME_RENDER_OFFLOAD").is_none() {
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+      let mut has_nvidia = false;
+      let mut has_igpu = false;
+      for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else { continue };
+        if !name_str.starts_with("card") || name_str.contains('-') {
+          continue;
+        }
+        let uevent_path = entry.path().join("device").join("uevent");
+        if let Ok(content) = std::fs::read_to_string(uevent_path) {
+          for line in content.lines() {
+            if let Some(driver) = line.strip_prefix("DRIVER=") {
+              match driver {
+                "nvidia" => has_nvidia = true,
+                "i915" | "xe" | "amdgpu" => has_igpu = true,
+                _ => {}
+              }
+            }
           }
         }
+      }
+
+      if has_nvidia && has_igpu {
+        ranks.extend_from_slice(&[
+          "nvh264dec:NONE",
+          "nvh265dec:NONE",
+          "nvvp8dec:NONE",
+          "nvvp9dec:NONE",
+          "nvav1dec:NONE",
+          "nvmpeg2videodec:NONE",
+          "nvmpeg4videodec:NONE",
+          "nvmpegvideodec:NONE",
+          "nvjpegdec:NONE",
+        ]);
       }
     }
   }
 
-  if has_nvidia && has_igpu {
-    std::env::set_var(
-      "GST_PLUGIN_FEATURE_RANK",
-      "nvh264dec:NONE,nvh265dec:NONE,nvvp8dec:NONE,nvvp9dec:NONE,nvav1dec:NONE,nvmpeg2videodec:NONE,nvmpeg4videodec:NONE,nvmpegvideodec:NONE,nvjpegdec:NONE",
-    );
-  }
+  std::env::set_var("GST_PLUGIN_FEATURE_RANK", ranks.join(","));
 }
 
 pub fn run() {

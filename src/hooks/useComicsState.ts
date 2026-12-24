@@ -14,6 +14,24 @@ export type ComicReadingMode = "strip" | "single";
 const COMIC_PROGRESS_KEY = "tailburrow_comic_progress_v1";
 const COMIC_MODE_KEY = "tailburrow_comic_mode";
 const POOL_PAGE_SIZE = 50;
+const MAX_CACHED_POOLS = 3;
+
+function putBoundedPoolCache(
+  prev: Record<number, { posts: PoolPost[]; total: number }>,
+  poolId: number,
+  entry: { posts: PoolPost[]; total: number },
+): Record<number, { posts: PoolPost[]; total: number }> {
+  const next: Record<number, { posts: PoolPost[]; total: number }> = {};
+  const keys = Object.keys(prev)
+    .map(Number)
+    .filter((k) => k !== poolId);
+  const keep = keys.slice(-(MAX_CACHED_POOLS - 1));
+  for (const k of keep) {
+    next[k] = prev[k];
+  }
+  next[poolId] = entry;
+  return next;
+}
 
 function loadStoredProgress(): Record<number, ComicProgressEntry> {
   try {
@@ -165,7 +183,7 @@ export function useComicsState(
         const { posts, total } = page;
         setPoolPosts(posts);
         setPoolPostsTotal(total);
-        setPoolPostsCache((prev) => ({ ...prev, [pool.pool_id]: { posts, total } }));
+        setPoolPostsCache((prev) => putBoundedPoolCache(prev, pool.pool_id, { posts, total }));
         setCurrentPageIndex(Math.min(resumePage, Math.max(0, posts.length - 1)));
         if (total !== pool.post_count || !pool.post_count_exact) {
           const next = poolsRef.current.map((p) =>
@@ -207,7 +225,7 @@ export function useComicsState(
         offset: loadedCount,
       });
       const newCache = { posts: [...cached.posts, ...page.posts], total: page.total };
-      setPoolPostsCache((prev) => ({ ...prev, [selectedPool.pool_id]: newCache }));
+      setPoolPostsCache((prev) => putBoundedPoolCache(prev, selectedPool.pool_id, newCache));
       setPoolPosts(newCache.posts);
       setPoolPostsTotal(page.total);
     } catch {
@@ -220,13 +238,12 @@ export function useComicsState(
   const closePool = useCallback(() => {
     if (selectedPool && comicContainerRef.current) {
       poolScrollPositions.current.set(selectedPool.pool_id, comicContainerRef.current.scrollTop);
-      setPoolPostsCache((prev) => ({
-        ...prev,
-        [selectedPool.pool_id]: {
+      setPoolPostsCache((prev) =>
+        putBoundedPoolCache(prev, selectedPool.pool_id, {
           posts: poolPosts,
           total: poolPostsTotal || poolPosts.length,
-        },
-      }));
+        }),
+      );
     }
     setSelectedPool(null);
     setPoolPosts([]);

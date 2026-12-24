@@ -5,7 +5,12 @@ import { VIDEO_EXTENSIONS } from "../constants";
 import { getDisplayArtists } from "../helpers";
 import { Thumbnail } from "./Thumbnail";
 
-export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMultiSelected, onMultiClick, onImageContextMenu }: {
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (cb: () => void) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
+
+export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMultiSelected, onMultiClick, onImageContextMenu, observeVisibility }: {
   item: LibraryItem;
   index: number;
   onSelect: (index: number, itemId: number) => void;
@@ -13,6 +18,7 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
   isMultiSelected?: boolean;
   onMultiClick?: (index: number, e: React.MouseEvent) => void;
   onImageContextMenu?: (item: LibraryItem, e: React.MouseEvent) => void;
+  observeVisibility?: (el: Element, cb: (isNear: boolean) => void) => () => void;
 }) => {
   const ext = (item.ext || "").toLowerCase();
   const isVid = VIDEO_EXTENSIONS.includes(ext);
@@ -20,17 +26,84 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
   const isAnimated = isVid || isGif;
 
   const [hoverPreview, setHoverPreview] = useState(false);
+  const [previewReady, setPreviewReady] = useState(false);
+  const [isNearViewport, setIsNearViewport] = useState(true);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const aspectRatioRef = useRef<string | null>(null);
+  const thumbLoadedRef = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const revealRafRef = useRef<number | null>(null);
+  const revealRaf2Ref = useRef<number | null>(null);
+  const vfcHandleRef = useRef<number | null>(null);
+  const previewSessionRef = useRef(0);
+
+  const measureCard = useCallback(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    if (w > 20 && h > 20) {
+      aspectRatioRef.current = `${w} / ${h}`;
+    }
+  }, []);
+
+  const handleThumbnailLoad = useCallback(() => {
+    thumbLoadedRef.current = true;
+    measureCard();
+  }, [measureCard]);
+
+  const cancelPendingReveal = useCallback(() => {
+    previewSessionRef.current += 1;
+    if (revealRafRef.current !== null) {
+      cancelAnimationFrame(revealRafRef.current);
+      revealRafRef.current = null;
+    }
+    if (revealRaf2Ref.current !== null) {
+      cancelAnimationFrame(revealRaf2Ref.current);
+      revealRaf2Ref.current = null;
+    }
+    const video = videoRef.current as VideoWithFrameCallback | null;
+    if (video && vfcHandleRef.current !== null && video.cancelVideoFrameCallback) {
+      video.cancelVideoFrameCallback(vfcHandleRef.current);
+      vfcHandleRef.current = null;
+    }
+  }, []);
 
   const releaseVideo = useCallback(() => {
+    cancelPendingReveal();
     const video = videoRef.current;
     if (video) {
       video.pause();
       video.removeAttribute("src");
       video.load();
     }
-  }, []);
+  }, [cancelPendingReveal]);
+
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || !observeVisibility) return;
+    return observeVisibility(el, (visible) => {
+      if (!visible && thumbLoadedRef.current) {
+        measureCard();
+      }
+      setIsNearViewport(visible);
+    });
+  }, [observeVisibility, measureCard]);
+
+  // Reset hover preview if the item scrolls far off-screen or its URL changes
+  useEffect(() => {
+    if (!isNearViewport && hoverPreview) {
+      releaseVideo();
+      setHoverPreview(false);
+      setPreviewReady(false);
+    }
+  }, [isNearViewport, hoverPreview, releaseVideo]);
+
+  useEffect(() => {
+    setPreviewReady(false);
+    cancelPendingReveal();
+  }, [item.url, cancelPendingReveal]);
 
   useEffect(() => {
     return () => {
@@ -41,10 +114,72 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
     };
   }, [releaseVideo]);
 
+  const scheduleReveal = useCallback(() => {
+    const session = previewSessionRef.current;
+    revealRafRef.current = requestAnimationFrame(() => {
+      revealRafRef.current = null;
+      revealRaf2Ref.current = requestAnimationFrame(() => {
+        revealRaf2Ref.current = null;
+        if (previewSessionRef.current === session) {
+          setPreviewReady(true);
+        }
+      });
+    });
+  }, []);
+
+  const handleVideoFrameReady = useCallback(() => {
+    const video = videoRef.current as VideoWithFrameCallback | null;
+    if (!video || previewReady) return;
+    if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+
+    // Avoid scheduling twice for the same hover session
+    if (revealRafRef.current !== null || revealRaf2Ref.current !== null || vfcHandleRef.current !== null) {
+      return;
+    }
+
+    const session = previewSessionRef.current;
+    if (typeof video.requestVideoFrameCallback === "function") {
+      vfcHandleRef.current = video.requestVideoFrameCallback(() => {
+        vfcHandleRef.current = null;
+        if (previewSessionRef.current !== session) return;
+        revealRafRef.current = requestAnimationFrame(() => {
+          revealRafRef.current = null;
+          if (previewSessionRef.current === session) {
+            setPreviewReady(true);
+          }
+        });
+      });
+    } else {
+      scheduleReveal();
+    }
+  }, [previewReady, scheduleReveal]);
+
+  const handleGifLoad = useCallback((e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+    const session = previewSessionRef.current;
+    const finish = () => {
+      if (previewSessionRef.current !== session) return;
+      revealRafRef.current = requestAnimationFrame(() => {
+        revealRafRef.current = null;
+        if (previewSessionRef.current === session) {
+          setPreviewReady(true);
+        }
+      });
+    };
+    if (typeof img.decode === "function") {
+      img.decode().then(finish, finish);
+    } else {
+      finish();
+    }
+  }, []);
+
   const handleMouseEnter = useCallback(() => {
     if (!isAnimated) return;
     if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
     hoverTimeoutRef.current = setTimeout(() => {
+      previewSessionRef.current += 1;
+      setPreviewReady(false);
       setHoverPreview(true);
     }, 260);
   }, [isAnimated]);
@@ -57,6 +192,7 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
     }
     releaseVideo();
     setHoverPreview(false);
+    setPreviewReady(false);
   }, [isAnimated, releaseVideo]);
 
   const handleClick = useCallback((e: React.MouseEvent) => {
@@ -73,8 +209,30 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
     onImageContextMenu?.(item, e);
   }, [item, onImageContextMenu]);
 
+  // Unmount off-screen card DOM and decoded thumbnail bitmaps while preserving exact height
+  // via aspect-ratio so WebKitWebProcess memory stays flat across huge 30k+ libraries.
+  const shouldRenderContent = isNearViewport || isSelected || hoverPreview || !aspectRatioRef.current;
+  if (!shouldRenderContent) {
+    return (
+      <div
+        ref={cardRef}
+        style={{
+          aspectRatio: aspectRatioRef.current ?? undefined,
+          maxHeight: 600,
+          contain: "layout style paint",
+        }}
+        className={`w-full rounded-lg bg-[#161621]/70 ${
+          isMultiSelected
+            ? 'ring-2 ring-yellow-400 border border-yellow-400'
+            : 'border border-gray-800/70'
+        }`}
+      />
+    );
+  }
+
   return (
     <div
+      ref={cardRef}
       onClick={handleClick}
       onContextMenu={handleContextMenu}
       onMouseEnter={isAnimated ? handleMouseEnter : undefined}
@@ -115,24 +273,33 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
         </div>
       )}
 
-      <div className="relative">
-        <Thumbnail item={item} className="w-full h-auto object-cover max-h-[600px]" />
+      <div className="relative overflow-hidden">
+        <Thumbnail item={item} className="w-full h-auto object-cover max-h-[600px]" onLoad={handleThumbnailLoad} />
         {isVid && hoverPreview && (
           <video
             ref={videoRef}
             src={item.url}
-            className="absolute inset-0 w-full h-full object-cover"
+            preload="auto"
+            className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-100 ${
+              previewReady ? "opacity-100" : "opacity-0"
+            }`}
             autoPlay
             muted
             loop
             playsInline
+            onLoadedData={handleVideoFrameReady}
+            onPlaying={handleVideoFrameReady}
+            onTimeUpdate={handleVideoFrameReady}
           />
         )}
         {isGif && hoverPreview && (
           <img
             src={item.url}
-            className="absolute inset-0 w-full h-full object-cover"
+            className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-100 ${
+              previewReady ? "opacity-100" : "opacity-0"
+            }`}
             alt=""
+            onLoad={handleGifLoad}
           />
         )}
         {isVid && (

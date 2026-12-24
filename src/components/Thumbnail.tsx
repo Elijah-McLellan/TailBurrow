@@ -71,8 +71,9 @@ export const Thumbnail = ({ item, className, onLoad }: { item: LibraryItem; clas
     if (src && img && img.complete && img.naturalWidth > 0) {
       loadedSrcRef.current = src;
       setLoaded(true);
+      onLoad?.();
     }
-  }, [src]);
+  }, [src, onLoad]);
 
   const handleLoad = useCallback(() => {
     loadedSrcRef.current = src;

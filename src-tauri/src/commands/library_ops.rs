@@ -795,9 +795,9 @@ fn generate_video_thumbnail(
     // First pass: pick a representative non-black frame from the first 30 frames (avoids black fade-in intros).
     // Fallback passes: direct single-frame seeks for ultra-short or unusual clips.
     let attempts: &[&[&str]] = &[
-        &["-vf", "thumbnail=30,scale='min(400,iw)':-2"],
-        &["-ss", "0.1", "-vf", "scale='min(400,iw)':-2"],
-        &["-ss", "0", "-vf", "scale='min(400,iw)':-2"],
+        &["-vf", "thumbnail=30,scale='min(400,iw*sar)':-2,setsar=1"],
+        &["-ss", "0.1", "-vf", "scale='min(400,iw*sar)':-2,setsar=1"],
+        &["-ss", "0", "-vf", "scale='min(400,iw*sar)':-2,setsar=1"],
     ];
 
     for extra_args in attempts {

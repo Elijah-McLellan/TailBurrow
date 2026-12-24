@@ -114,6 +114,45 @@ export function LibraryPanel({
   const hasSelectionRef = useRef(selectedItemIds.size > 0);
   hasSelectionRef.current = selectedItemIds.size > 0;
 
+  // Shared IntersectionObserver for viewport-culling off-screen GridItems so
+  // scrolling deep into 30k+ libraries does not accumulate gigabytes of DOM & bitmaps.
+  const visibilityCallbacksRef = useRef<Map<Element, (isNear: boolean) => void>>(new Map());
+  const visibilityObserverRef = useRef<IntersectionObserver | null>(null);
+
+  useEffect(() => {
+    const root = gridScrollRef.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    const callbacks = visibilityCallbacksRef.current;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const cb = callbacks.get(entry.target);
+          if (cb) cb(entry.isIntersecting);
+        }
+      },
+      { root, rootMargin: "1400px 0px", threshold: 0 }
+    );
+    visibilityObserverRef.current = observer;
+    for (const el of callbacks.keys()) {
+      observer.observe(el);
+    }
+    return () => {
+      observer.disconnect();
+      if (visibilityObserverRef.current === observer) {
+        visibilityObserverRef.current = null;
+      }
+    };
+  }, [gridScrollRef]);
+
+  const observeVisibility = useCallback((el: Element, cb: (isNear: boolean) => void) => {
+    visibilityCallbacksRef.current.set(el, cb);
+    visibilityObserverRef.current?.observe(el);
+    return () => {
+      visibilityCallbacksRef.current.delete(el);
+      visibilityObserverRef.current?.unobserve(el);
+    };
+  }, []);
+
   const handleGridItemSelect = useCallback((i: number, itemId: number) => {
     if (hasSelectionRef.current) {
       setSelectedItemIds(new Set());
@@ -184,6 +223,7 @@ export function LibraryPanel({
                     isMultiSelected={selectedItemIds.has(item.item_id)}
                     onMultiClick={handleGridClick}
                     onImageContextMenu={onImageContextMenu}
+                    observeVisibility={observeVisibility}
                   />
                 ))}
                 {isLoadingMore && Array.from({ length: effectiveCols * 2 }).map((_, i) => (
