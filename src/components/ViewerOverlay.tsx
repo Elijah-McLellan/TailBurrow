@@ -2,9 +2,11 @@ import React, { useEffect, useRef } from "react";
 import {
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock, Maximize
 } from "lucide-react";
+import { restartVideoCleanly } from "../helpers";
+import { SwfViewer } from "./SwfViewer";
 
 interface ViewerOverlayProps {
-  currentItem: { url: string; thumbUrl?: string; ext?: string } | null;
+  currentItem: { url: string; thumbUrl?: string; ext?: string; file_rel?: string; source?: string; source_id?: string } | null;
   viewerOverlay: boolean;
   fadeIn: boolean;
   setImageLoading: (v: boolean) => void;
@@ -104,13 +106,20 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
         />
 
         <div className="w-full h-full flex items-center justify-center relative">
-          {!isVideo && currentItem && (
+          {!isVideo && currentItem && (currentItem.ext || "").toLowerCase() !== "swf" && (
             <div
               className="absolute inset-0 scale-110 blur-2xl opacity-15"
               style={{ backgroundImage: `url(${currentItem.thumbUrl || currentItem.url})`, backgroundSize: 'cover', backgroundPosition: 'center' }}
             />
           )}
-          {isVideo ? (
+          {(currentItem.ext || "").toLowerCase() === "swf" && currentItem.file_rel ? (
+            <SwfViewer
+              fileRel={currentItem.file_rel}
+              source={currentItem.source}
+              sourceId={currentItem.source_id}
+              onReady={() => setImageLoading(false)}
+            />
+          ) : isVideo ? (
             <video
               ref={fullscreenVideoRef}
               key={currentItem.url}
@@ -118,7 +127,6 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
               controls={showHud}
               autoPlay
               playsInline
-              loop={!waitForVideoEnd || !isSlideshow}
               muted={shouldMute}
               className="w-full h-full object-contain"
               onLoadedMetadata={(e) => {
@@ -132,7 +140,13 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
               }}
               onLoadedData={() => setImageLoading(false)}
               onError={() => setImageLoading(false)}
-              onEnded={() => { if (waitForVideoEnd && isSlideshow) goToNext(false); }}
+              onEnded={(e) => {
+                if (waitForVideoEnd && isSlideshow) {
+                  goToNext(false);
+                } else {
+                  restartVideoCleanly(e.currentTarget);
+                }
+              }}
             />
           ) : (
             <img

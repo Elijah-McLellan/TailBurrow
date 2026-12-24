@@ -139,6 +139,17 @@ export type MaintenanceProgress = {
   started_at?: string | null;
 };
 
+export type QueuedMaintenanceJob = {
+  id: number;
+  kind: string;
+  label: string;
+};
+
+export type MaintenanceQueueSnapshot = {
+  active: QueuedMaintenanceJob | null;
+  queued: QueuedMaintenanceJob[];
+};
+
 export type DeletedPostInfo = {
   post_id: number;
   item_id: number;
@@ -221,6 +232,8 @@ export type FfmpegStatus = {
   available: boolean;
   version: string | null;
   platform: string;
+  av1_fast_decoder?: string | null;
+  vaapi_available?: boolean;
 };
 
 export type UpdateAssetInfo = {
@@ -273,4 +286,20 @@ export type LibraryHealthReport = {
   duplicate_extra_files: number;
   thumb_cache_bytes: number;
   remote_cache_bytes: number;
+};
+
+export type RelatedPostDto = {
+  source_id: string;
+  item_id: number | null;
+  in_library: boolean;
+  thumb_abs: string | null;
+  file_abs: string | null;
+  preview_url: string | null;
+  ext: string | null;
+  rating: string | null;
+};
+
+export type PostRelationsDto = {
+  parent: RelatedPostDto | null;
+  children: RelatedPostDto[];
 };

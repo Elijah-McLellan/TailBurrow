@@ -47,6 +47,7 @@ CLAUDE.md
 .windsurfrules
 .github/copilot-instructions.md
 plan.md
+perf-report.md
 
 # ---- Environment / Secrets ----
 .env

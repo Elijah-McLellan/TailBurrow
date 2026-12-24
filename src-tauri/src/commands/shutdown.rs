@@ -101,11 +101,12 @@ pub fn request_cancel_all_background_tasks(app: &tauri::AppHandle) {
     }
 
     if let Some(maint_state) = app.try_state::<Arc<MaintenanceState>>() {
-        if let Ok(mut cancel) = maint_state.cancel_requested.lock() {
-            *cancel = true;
-        }
+        maint_state.deleted_cancel.store(true, Ordering::SeqCst);
+        maint_state.metadata_cancel.store(true, Ordering::SeqCst);
+        maint_state.fa_upgrade_cancel.store(true, Ordering::SeqCst);
         maint_state.thumb_cancel.store(true, Ordering::SeqCst);
         maint_state.health_repair_cancel.store(true, Ordering::SeqCst);
+        maint_state.cancel_all_queued();
     }
 }
 

@@ -1,4 +1,6 @@
 use super::*;
+use std::collections::{HashSet, VecDeque};
+use std::sync::Condvar;
 
 #[derive(Serialize, Clone, Default)]
 pub struct MaintenanceProgress {
@@ -8,6 +10,28 @@ pub struct MaintenanceProgress {
     pub message: String,
     pub started_at: Option<String>,
 }
+
+#[derive(Serialize, Clone)]
+pub struct QueuedMaintenanceJob {
+    pub id: u64,
+    pub kind: String,
+    pub label: String,
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct MaintenanceQueueSnapshot {
+    pub active: Option<QueuedMaintenanceJob>,
+    pub queued: Vec<QueuedMaintenanceJob>,
+}
+
+#[derive(Default)]
+pub(super) struct MaintenanceQueueInner {
+    pub active: Option<QueuedMaintenanceJob>,
+    pub queued: VecDeque<QueuedMaintenanceJob>,
+    pub cancelled_ids: HashSet<u64>,
+    pub next_id: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct DeletedPostInfo {
     pub post_id: i64,
@@ -18,30 +42,194 @@ pub struct DeletedPostInfo {
 
 pub struct MaintenanceState {
     pub deleted_check: Mutex<MaintenanceProgress>,
+    pub deleted_cancel: Arc<AtomicBool>,
     pub deleted_results: Mutex<Vec<DeletedPostInfo>>,
     pub metadata_update: Mutex<MaintenanceProgress>,
+    pub metadata_cancel: Arc<AtomicBool>,
     pub fa_upgrade: Mutex<MaintenanceProgress>,
+    pub fa_upgrade_cancel: Arc<AtomicBool>,
     pub thumb_backfill: Mutex<MaintenanceProgress>,
     pub thumb_cancel: Arc<AtomicBool>,
     pub health_repair: Mutex<MaintenanceProgress>,
     pub health_repair_cancel: Arc<AtomicBool>,
-    pub cancel_requested: Mutex<bool>,
+    pub(super) queue: Mutex<MaintenanceQueueInner>,
+    pub(super) queue_cv: Condvar,
 }
 
 impl Default for MaintenanceState {
     fn default() -> Self {
         Self {
             deleted_check: Mutex::new(MaintenanceProgress::default()),
+            deleted_cancel: Arc::new(AtomicBool::new(false)),
             deleted_results: Mutex::new(Vec::new()),
             metadata_update: Mutex::new(MaintenanceProgress::default()),
+            metadata_cancel: Arc::new(AtomicBool::new(false)),
             fa_upgrade: Mutex::new(MaintenanceProgress::default()),
+            fa_upgrade_cancel: Arc::new(AtomicBool::new(false)),
             thumb_backfill: Mutex::new(MaintenanceProgress::default()),
             thumb_cancel: Arc::new(AtomicBool::new(false)),
             health_repair: Mutex::new(MaintenanceProgress::default()),
             health_repair_cancel: Arc::new(AtomicBool::new(false)),
-            cancel_requested: Mutex::new(false),
+            queue: Mutex::new(MaintenanceQueueInner::default()),
+            queue_cv: Condvar::new(),
         }
     }
+}
+
+struct MaintenanceTurnGuard {
+    state: Arc<MaintenanceState>,
+    app: AppHandle,
+    job_id: u64,
+}
+
+impl Drop for MaintenanceTurnGuard {
+    fn drop(&mut self) {
+        let snapshot = {
+            if let Ok(mut q) = self.state.queue.lock() {
+                if q.active.as_ref().map(|a| a.id) == Some(self.job_id) {
+                    q.active = None;
+                }
+                q.cancelled_ids.remove(&self.job_id);
+                self.state.queue_cv.notify_all();
+                Some(MaintenanceQueueSnapshot {
+                    active: q.active.clone(),
+                    queued: q.queued.iter().cloned().collect(),
+                })
+            } else {
+                None
+            }
+        };
+        if let Some(snap) = snapshot {
+            let _ = self.app.emit("maintenance-queue-changed", &snap);
+        }
+    }
+}
+
+impl MaintenanceState {
+    pub fn queue_snapshot(&self) -> MaintenanceQueueSnapshot {
+        match self.queue.lock() {
+            Ok(q) => MaintenanceQueueSnapshot {
+                active: q.active.clone(),
+                queued: q.queued.iter().cloned().collect(),
+            },
+            Err(_) => MaintenanceQueueSnapshot::default(),
+        }
+    }
+
+    fn enqueue_job(&self, app: &AppHandle, kind: &str, label: &str) -> Result<(u64, Option<String>), String> {
+        let (job_id, waiting_for, snap) = {
+            let mut q = self.queue.lock().map_err(|_| "Lock poisoned")?;
+            q.next_id = q.next_id.wrapping_add(1).max(1);
+            let id = q.next_id;
+            let waiting_for = q.active.as_ref().map(|a| a.label.clone()).or_else(|| {
+                q.queued.front().map(|f| f.label.clone())
+            });
+            q.queued.push_back(QueuedMaintenanceJob {
+                id,
+                kind: kind.to_string(),
+                label: label.to_string(),
+            });
+            let snap = MaintenanceQueueSnapshot {
+                active: q.active.clone(),
+                queued: q.queued.iter().cloned().collect(),
+            };
+            (id, waiting_for, snap)
+        };
+        let _ = app.emit("maintenance-queue-changed", &snap);
+        Ok((job_id, waiting_for))
+    }
+
+    fn acquire_turn(self: &Arc<Self>, app: &AppHandle, job_id: u64) -> Option<MaintenanceTurnGuard> {
+        let mut q = self.queue.lock().ok()?;
+        loop {
+            if q.cancelled_ids.remove(&job_id) {
+                q.queued.retain(|j| j.id != job_id);
+                let snap = MaintenanceQueueSnapshot {
+                    active: q.active.clone(),
+                    queued: q.queued.iter().cloned().collect(),
+                };
+                drop(q);
+                let _ = app.emit("maintenance-queue-changed", &snap);
+                return None;
+            }
+            let is_next = q.active.is_none() && q.queued.front().map(|j| j.id) == Some(job_id);
+            if is_next {
+                let job = q.queued.pop_front()?;
+                q.active = Some(job);
+                let snap = MaintenanceQueueSnapshot {
+                    active: q.active.clone(),
+                    queued: q.queued.iter().cloned().collect(),
+                };
+                drop(q);
+                let _ = app.emit("maintenance-queue-changed", &snap);
+                return Some(MaintenanceTurnGuard {
+                    state: Arc::clone(self),
+                    app: app.clone(),
+                    job_id,
+                });
+            }
+            q = self.queue_cv.wait(q).ok()?;
+        }
+    }
+
+    pub fn cancel_queued_by_kind(&self, app: Option<&AppHandle>, kind: &str) {
+        let snap = {
+            let Ok(mut q) = self.queue.lock() else { return };
+            let ids: Vec<u64> = q
+                .queued
+                .iter()
+                .filter(|job| job.kind == kind)
+                .map(|job| job.id)
+                .collect();
+            for id in ids {
+                q.cancelled_ids.insert(id);
+            }
+            self.queue_cv.notify_all();
+            MaintenanceQueueSnapshot {
+                active: q.active.clone(),
+                queued: q.queued.iter().cloned().collect(),
+            }
+        };
+        if let Some(a) = app {
+            let _ = a.emit("maintenance-queue-changed", &snap);
+        }
+    }
+
+    pub fn cancel_all_queued(&self) {
+        if let Ok(mut q) = self.queue.lock() {
+            let ids: Vec<u64> = q.queued.iter().map(|job| job.id).collect();
+            for id in ids {
+                q.cancelled_ids.insert(id);
+            }
+            self.queue_cv.notify_all();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn maintenance_queue_status(
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<MaintenanceQueueSnapshot, String> {
+    Ok(state.queue_snapshot())
+}
+
+#[tauri::command]
+pub fn maintenance_cancel_queued(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+    job_id: u64,
+) -> Result<(), String> {
+    let snap = {
+        let mut q = state.queue.lock().map_err(|_| "Lock poisoned")?;
+        q.cancelled_ids.insert(job_id);
+        state.queue_cv.notify_all();
+        MaintenanceQueueSnapshot {
+            active: q.active.clone(),
+            queued: q.queued.iter().cloned().collect(),
+        }
+    };
+    let _ = app.emit("maintenance-queue-changed", &snap);
+    Ok(())
 }
 
 fn strip_html_tags(input: &str) -> String {
@@ -202,11 +390,18 @@ pub fn maintenance_start_deleted_check(
     app: AppHandle,
     state: tauri::State<'_, Arc<MaintenanceState>>,
 ) -> Result<(), String> {
-    {
+    let job_id = {
         let mut st = state.deleted_check.lock().map_err(|_| "Lock poisoned")?;
         if st.running { return Err("Already running".into()); }
-        *st = MaintenanceProgress { running: true, current: 0, total: 0, message: "Starting...".into(), started_at: Some(Utc::now().to_rfc3339()) };
-    }
+        state.deleted_cancel.store(false, Ordering::SeqCst);
+        let (job_id, waiting_for) = state.enqueue_job(&app, "deleted_check", "Check Deleted Posts")?;
+        let msg = match waiting_for {
+            Some(active) => format!("Queued (waiting for {})...", active),
+            None => "Starting...".into(),
+        };
+        *st = MaintenanceProgress { running: true, current: 0, total: 0, message: msg, started_at: Some(Utc::now().to_rfc3339()) };
+        job_id
+    };
     {
         let mut res = state.deleted_results.lock().map_err(|_| "Lock poisoned")?;
         res.clear();
@@ -214,8 +409,19 @@ pub fn maintenance_start_deleted_check(
 
     let state2 = state.inner().clone();
     let app2 = app.clone();
+    let cancel_flag = state.deleted_cancel.clone();
 
     std::thread::spawn(move || {
+        let Some(_turn_guard) = state2.acquire_turn(&app2, job_id) else {
+            if let Ok(mut st) = state2.deleted_check.lock() {
+                st.running = false;
+                st.message = "Cancelled while queued.".into();
+            }
+            return;
+        };
+        if let Ok(mut st) = state2.deleted_check.lock() {
+            st.started_at = Some(Utc::now().to_rfc3339());
+        }
         let result: Result<(), String> = (|| {
             let root = get_root(&app2)?;
             let conn = db::open(&library::db_path(&root))?;
@@ -267,8 +473,7 @@ pub fn maintenance_start_deleted_check(
 
                 if posts.len() < 320 { break; }
                 page += 1;
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                if *state2.cancel_requested.lock().map_err(|_| "Lock poisoned")? {
+                if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
                     return Err("Cancelled by user.".into());
                 }
             }
@@ -382,8 +587,7 @@ pub fn maintenance_start_deleted_check(
                 }
 
                 // Rate limit — be gentle with HTML pages
-                std::thread::sleep(std::time::Duration::from_millis(700));
-                if *state2.cancel_requested.lock().map_err(|_| "Lock poisoned")? {
+                if sleep_interruptible(std::time::Duration::from_millis(700), &cancel_flag) {
                     return Err("Cancelled by user.".into());
                 }
             }
@@ -434,23 +638,32 @@ pub fn maintenance_start_deleted_check(
 }
 
 #[tauri::command]
-pub fn maintenance_cancel_deleted_check(state: tauri::State<'_, Arc<MaintenanceState>>) -> Result<(), String> {
-    let mut cancel = state.cancel_requested.lock().map_err(|_| "Lock poisoned")?;
-    *cancel = true;
+pub fn maintenance_cancel_deleted_check(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<(), String> {
+    state.deleted_cancel.store(true, Ordering::SeqCst);
+    state.cancel_queued_by_kind(Some(&app), "deleted_check");
     Ok(())
 }
 
 #[tauri::command]
-pub fn maintenance_cancel_metadata_update(state: tauri::State<'_, Arc<MaintenanceState>>) -> Result<(), String> {
-    let mut cancel = state.cancel_requested.lock().map_err(|_| "Lock poisoned")?;
-    *cancel = true;
+pub fn maintenance_cancel_metadata_update(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<(), String> {
+    state.metadata_cancel.store(true, Ordering::SeqCst);
+    state.cancel_queued_by_kind(Some(&app), "metadata_update");
     Ok(())
 }
 
 #[tauri::command]
-pub fn maintenance_cancel_fa_upgrade(state: tauri::State<'_, Arc<MaintenanceState>>) -> Result<(), String> {
-    let mut cancel = state.cancel_requested.lock().map_err(|_| "Lock poisoned")?;
-    *cancel = true;
+pub fn maintenance_cancel_fa_upgrade(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<MaintenanceState>>,
+) -> Result<(), String> {
+    state.fa_upgrade_cancel.store(true, Ordering::SeqCst);
+    state.cancel_queued_by_kind(Some(&app), "fa_upgrade");
     Ok(())
 }
 
@@ -476,16 +689,34 @@ pub fn maintenance_start_metadata_update(
     app: AppHandle,
     state: tauri::State<'_, Arc<MaintenanceState>>,
 ) -> Result<(), String> {
-    {
+    let job_id = {
         let mut st = state.metadata_update.lock().map_err(|_| "Lock poisoned")?;
         if st.running { return Err("Already running".into()); }
-        *st = MaintenanceProgress { running: true, current: 0, total: 0, message: "Starting...".into(), started_at: Some(Utc::now().to_rfc3339()) };
-    }
+        state.metadata_cancel.store(false, Ordering::SeqCst);
+        let (job_id, waiting_for) = state.enqueue_job(&app, "metadata_update", "Update Metadata")?;
+        let msg = match waiting_for {
+            Some(active) => format!("Queued (waiting for {})...", active),
+            None => "Starting...".into(),
+        };
+        *st = MaintenanceProgress { running: true, current: 0, total: 0, message: msg, started_at: Some(Utc::now().to_rfc3339()) };
+        job_id
+    };
 
     let state2 = state.inner().clone();
     let app2 = app.clone();
+    let cancel_flag = state.metadata_cancel.clone();
 
     std::thread::spawn(move || {
+        let Some(_turn_guard) = state2.acquire_turn(&app2, job_id) else {
+            if let Ok(mut st) = state2.metadata_update.lock() {
+                st.running = false;
+                st.message = "Cancelled while queued.".into();
+            }
+            return;
+        };
+        if let Ok(mut st) = state2.metadata_update.lock() {
+            st.started_at = Some(Utc::now().to_rfc3339());
+        }
         let result: Result<(), String> = (|| {
             let root = get_root(&app2)?;
             let mut conn = db::open(&library::db_path(&root))?;
@@ -574,11 +805,13 @@ pub fn maintenance_start_metadata_update(
                                 let rating = post.get("rating")
                                     .and_then(|r| r.as_str())
                                     .map(|s| s.to_string());
+                                let (parent_id, children) = crate::e621::extract_relationships(post);
+                                let children_json = serde_json::to_string(&children).unwrap_or_else(|_| "[]".into());
 
                                 // Update item fields
                                 tx.execute(
-                                    "UPDATE items SET score_total=?, fav_count=?, rating=? WHERE item_id=?",
-                                    params![score_total, fav_count, rating, item_id],
+                                    "UPDATE items SET score_total=?, fav_count=?, rating=?, parent_id=?, children_json=? WHERE item_id=?",
+                                    params![score_total, fav_count, rating, parent_id, children_json, item_id],
                                 ).ok();
 
                                 // Parse tags
@@ -655,8 +888,7 @@ pub fn maintenance_start_metadata_update(
                     st.message = format!("Updated {}/{}...", updated, total);
                 }
 
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                if *state2.cancel_requested.lock().map_err(|_| "Lock poisoned")? {
+                if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
                     return Err("Cancelled by user.".into());
                 }
             }
@@ -700,16 +932,34 @@ pub fn maintenance_start_fa_upgrade(
     app: AppHandle,
     state: tauri::State<'_, Arc<MaintenanceState>>,
 ) -> Result<(), String> {
-    {
+    let job_id = {
         let mut st = state.fa_upgrade.lock().map_err(|_| "Lock poisoned")?;
         if st.running { return Err("Already running".into()); }
-        *st = MaintenanceProgress { running: true, current: 0, total: 0, message: "Starting...".into(), started_at: Some(Utc::now().to_rfc3339()) };
-    }
+        state.fa_upgrade_cancel.store(false, Ordering::SeqCst);
+        let (job_id, waiting_for) = state.enqueue_job(&app, "fa_upgrade", "Enrich from e621")?;
+        let msg = match waiting_for {
+            Some(active) => format!("Queued (waiting for {})...", active),
+            None => "Starting...".into(),
+        };
+        *st = MaintenanceProgress { running: true, current: 0, total: 0, message: msg, started_at: Some(Utc::now().to_rfc3339()) };
+        job_id
+    };
 
     let state2 = state.inner().clone();
     let app2 = app.clone();
+    let cancel_flag = state.fa_upgrade_cancel.clone();
 
     std::thread::spawn(move || {
+        let Some(_turn_guard) = state2.acquire_turn(&app2, job_id) else {
+            if let Ok(mut st) = state2.fa_upgrade.lock() {
+                st.running = false;
+                st.message = "Cancelled while queued.".into();
+            }
+            return;
+        };
+        if let Ok(mut st) = state2.fa_upgrade.lock() {
+            st.started_at = Some(Utc::now().to_rfc3339());
+        }
         let result: Result<(), String> = (|| {
             let root = get_root(&app2)?;
             let conn = db::open(&library::db_path(&root))?;
@@ -924,6 +1174,8 @@ pub fn maintenance_start_fa_upgrade(
                         sources: e6_sources,
                         tags: e6_tags,
                         pools: vec![],
+                        parent_id: crate::e621::extract_relationships(&e621_post).0,
+                        children: crate::e621::extract_relationships(&e621_post).1,
                     };
 
                     match download_and_insert_e621_post(&app2, &client, &post_input, None) {
@@ -1000,8 +1252,7 @@ pub fn maintenance_start_fa_upgrade(
                 }
 
                 update_enrich_progress(&state2, checked, total, enriched, skipped);
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                if *state2.cancel_requested.lock().map_err(|_| "Lock poisoned")? {
+                if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
                     return Err("Cancelled by user.".into());
                 }
             }
@@ -1235,9 +1486,11 @@ pub fn maintenance_thumb_backfill_status(
 
 #[tauri::command]
 pub fn maintenance_cancel_thumb_backfill(
+    app: AppHandle,
     state: tauri::State<'_, Arc<MaintenanceState>>,
 ) -> Result<(), String> {
     state.thumb_cancel.store(true, Ordering::SeqCst);
+    state.cancel_queued_by_kind(Some(&app), "thumb_backfill");
     Ok(())
 }
 
@@ -1246,20 +1499,26 @@ pub fn maintenance_start_thumb_backfill(
     app: AppHandle,
     state: tauri::State<'_, Arc<MaintenanceState>>,
 ) -> Result<(), String> {
-    {
+    let job_id = {
         let mut prog = state.thumb_backfill.lock().map_err(|_| "Lock poisoned")?;
         if prog.running {
             return Err("Thumbnail backfill is already running.".into());
         }
         state.thumb_cancel.store(false, Ordering::SeqCst);
+        let (job_id, waiting_for) = state.enqueue_job(&app, "thumb_backfill", "Thumbnail Backfill")?;
+        let msg = match waiting_for {
+            Some(active) => format!("Queued (waiting for {})...", active),
+            None => "Scanning library for missing thumbnails...".into(),
+        };
         *prog = MaintenanceProgress {
             running: true,
             current: 0,
             total: 0,
-            message: "Scanning library for missing thumbnails...".into(),
+            message: msg,
             started_at: Some(Utc::now().to_rfc3339()),
         };
-    }
+        job_id
+    };
 
     let app2 = app.clone();
     let state2 = state.inner().clone();
@@ -1269,6 +1528,21 @@ pub fn maintenance_start_thumb_backfill(
         let emit_progress = |p: &MaintenanceProgress| {
             let _ = app2.emit("thumb-backfill-progress", p);
         };
+
+        let Some(_turn_guard) = state2.acquire_turn(&app2, job_id) else {
+            if let Ok(mut p) = state2.thumb_backfill.lock() {
+                p.running = false;
+                p.message = "Cancelled while queued.".into();
+                emit_progress(&p);
+            }
+            return;
+        };
+
+        if let Ok(mut p) = state2.thumb_backfill.lock() {
+            p.started_at = Some(Utc::now().to_rfc3339());
+            p.message = "Scanning library for missing thumbnails...".into();
+            emit_progress(&p);
+        }
 
         struct ThumbBackfillSummary {
             generated: u32,
@@ -1310,63 +1584,101 @@ pub fn maintenance_start_thumb_backfill(
                 });
             }
 
+            let workers = std::thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(2, 6))
+                .unwrap_or(4)
+                .min(missing.len());
+
             {
                 if let Ok(mut p) = state2.thumb_backfill.lock() {
                     p.total = total;
-                    p.message = format!("Generating 0/{} thumbnails...", total);
+                    p.message = format!("Generating 0/{} thumbnails ({} workers)...", total, workers);
                     emit_progress(&p);
                 }
             }
 
-            let mut generated = 0u32;
-            let mut skipped_no_ffmpeg = 0u32;
-            let mut skipped_by_ext: HashMap<String, u32> = HashMap::new();
-            let mut cancelled = false;
-            let mut last_emit = std::time::Instant::now();
+            let next_idx = AtomicUsize::new(0);
+            let done_count = AtomicUsize::new(0);
+            let gen_count = AtomicUsize::new(0);
+            let no_ffmpeg_count = AtomicUsize::new(0);
+            let skipped_ext_map: Mutex<HashMap<String, u32>> = Mutex::new(HashMap::new());
+            let last_emit = Mutex::new(std::time::Instant::now());
+            let started_instant = std::time::Instant::now();
 
-            for (idx, rel) in missing.iter().enumerate() {
-                if cancel_flag.load(Ordering::Relaxed) {
-                    cancelled = true;
-                    break;
+            std::thread::scope(|s| {
+                for _ in 0..workers {
+                    s.spawn(|| loop {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if i >= missing.len() {
+                            break;
+                        }
+                        let rel = &missing[i];
+                        match generate_thumbnail_sync(&root, rel) {
+                            Ok(ThumbGenOutcome::Generated(_)) => {
+                                gen_count.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Ok(ThumbGenOutcome::FfmpegMissing) => {
+                                no_ffmpeg_count.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Ok(ThumbGenOutcome::Unsupported(ext)) => {
+                                if let Ok(mut m) = skipped_ext_map.lock() {
+                                    *m.entry(ext).or_insert(0) += 1;
+                                }
+                            }
+                            Err(_) => {
+                                let ext = std::path::Path::new(rel)
+                                    .extension()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("unknown")
+                                    .to_lowercase();
+                                if let Ok(mut m) = skipped_ext_map.lock() {
+                                    *m.entry(ext).or_insert(0) += 1;
+                                }
+                            }
+                        }
+
+                        let done = done_count.fetch_add(1, Ordering::Relaxed) + 1;
+                        let should_emit = if done == total as usize {
+                            true
+                        } else if let Ok(mut t) = last_emit.try_lock() {
+                            if t.elapsed() >= std::time::Duration::from_millis(120) {
+                                *t = std::time::Instant::now();
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+
+                        if should_emit {
+                            let generated = gen_count.load(Ordering::Relaxed) as u32;
+                            let elapsed = started_instant.elapsed().as_secs_f64().max(0.1);
+                            let rate = (done as f64 / elapsed).round() as u32;
+                            if let Ok(mut p) = state2.thumb_backfill.lock() {
+                                p.current = done as u32;
+                                p.total = total;
+                                p.message = format!(
+                                    "Generated {}/{} thumbnails (~{}/s, {} workers)...",
+                                    generated, total, rate.max(1), workers
+                                );
+                                emit_progress(&p);
+                            }
+                        }
+                    });
                 }
+            });
 
-                match generate_thumbnail_sync(&root, rel) {
-                    Ok(ThumbGenOutcome::Generated(_)) => generated += 1,
-                    Ok(ThumbGenOutcome::FfmpegMissing) => skipped_no_ffmpeg += 1,
-                    Ok(ThumbGenOutcome::Unsupported(ext)) => {
-                        *skipped_by_ext.entry(ext).or_insert(0) += 1;
-                    }
-                    Err(_) => {
-                        let ext = std::path::Path::new(rel)
-                            .extension()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("unknown")
-                            .to_lowercase();
-                        *skipped_by_ext.entry(ext).or_insert(0) += 1;
-                    }
-                }
-
-                let done = (idx + 1) as u32;
-                if last_emit.elapsed() >= std::time::Duration::from_millis(120) || done == total {
-                    last_emit = std::time::Instant::now();
-                    if let Ok(mut p) = state2.thumb_backfill.lock() {
-                        p.current = done;
-                        p.total = total;
-                        p.message = format!("Generated {}/{} thumbnails...", generated, total);
-                        emit_progress(&p);
-                    }
-                }
-
-                // Gentle yield so the desktop stays responsive & cool
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-
+            let skipped_by_ext = skipped_ext_map.into_inner().unwrap_or_default();
             Ok(ThumbBackfillSummary {
-                generated,
-                skipped_no_ffmpeg,
+                generated: gen_count.load(Ordering::Relaxed) as u32,
+                skipped_no_ffmpeg: no_ffmpeg_count.load(Ordering::Relaxed) as u32,
                 skipped_by_ext,
                 total,
-                cancelled,
+                cancelled: cancel_flag.load(Ordering::Relaxed),
             })
         })();
 
@@ -1606,9 +1918,12 @@ pub fn maintenance_health_repair_status(
 
 #[tauri::command]
 pub fn maintenance_cancel_health_repair(
+    app: AppHandle,
     state: tauri::State<'_, Arc<MaintenanceState>>,
 ) -> Result<(), String> {
     state.health_repair_cancel.store(true, Ordering::SeqCst);
+    state.cancel_queued_by_kind(Some(&app), "repair_missing");
+    state.cancel_queued_by_kind(Some(&app), "orphan_import");
     Ok(())
 }
 
@@ -1617,20 +1932,26 @@ pub fn maintenance_start_repair_missing(
     app: AppHandle,
     state: tauri::State<'_, Arc<MaintenanceState>>,
 ) -> Result<(), String> {
-    {
+    let job_id = {
         let mut prog = state.health_repair.lock().map_err(|_| "Lock poisoned")?;
         if prog.running {
             return Err("A library repair task is already running.".into());
         }
         state.health_repair_cancel.store(false, Ordering::SeqCst);
+        let (job_id, waiting_for) = state.enqueue_job(&app, "repair_missing", "Re-download Missing Files")?;
+        let msg = match waiting_for {
+            Some(active) => format!("Queued (waiting for {})...", active),
+            None => "Scanning for missing files...".into(),
+        };
         *prog = MaintenanceProgress {
             running: true,
             current: 0,
             total: 0,
-            message: "Scanning for missing files...".into(),
+            message: msg,
             started_at: Some(Utc::now().to_rfc3339()),
         };
-    }
+        job_id
+    };
 
     let app2 = app.clone();
     let state2 = state.inner().clone();
@@ -1640,6 +1961,20 @@ pub fn maintenance_start_repair_missing(
         let emit_progress = |p: &MaintenanceProgress| {
             let _ = app2.emit("health-repair-progress", p);
         };
+
+        let Some(_turn_guard) = state2.acquire_turn(&app2, job_id) else {
+            if let Ok(mut p) = state2.health_repair.lock() {
+                p.running = false;
+                p.message = "Cancelled while queued.".into();
+                emit_progress(&p);
+            }
+            return;
+        };
+        if let Ok(mut p) = state2.health_repair.lock() {
+            p.started_at = Some(Utc::now().to_rfc3339());
+            p.message = "Scanning for missing files...".into();
+            emit_progress(&p);
+        }
 
         let run_result: Result<String, String> = (|| {
             let (root, conn) = open_reader_for_app(&app2)?;
@@ -1874,20 +2209,26 @@ pub fn maintenance_start_orphan_import(
     app: AppHandle,
     state: tauri::State<'_, Arc<MaintenanceState>>,
 ) -> Result<(), String> {
-    {
+    let job_id = {
         let mut prog = state.health_repair.lock().map_err(|_| "Lock poisoned")?;
         if prog.running {
             return Err("A library repair task is already running.".into());
         }
         state.health_repair_cancel.store(false, Ordering::SeqCst);
+        let (job_id, waiting_for) = state.enqueue_job(&app, "orphan_import", "Match & Import Orphans")?;
+        let msg = match waiting_for {
+            Some(active) => format!("Queued (waiting for {})...", active),
+            None => "Scanning media/ for orphaned files...".into(),
+        };
         *prog = MaintenanceProgress {
             running: true,
             current: 0,
             total: 0,
-            message: "Scanning media/ for orphaned files...".into(),
+            message: msg,
             started_at: Some(Utc::now().to_rfc3339()),
         };
-    }
+        job_id
+    };
 
     let app2 = app.clone();
     let state2 = state.inner().clone();
@@ -1897,6 +2238,20 @@ pub fn maintenance_start_orphan_import(
         let emit_progress = |p: &MaintenanceProgress| {
             let _ = app2.emit("health-repair-progress", p);
         };
+
+        let Some(_turn_guard) = state2.acquire_turn(&app2, job_id) else {
+            if let Ok(mut p) = state2.health_repair.lock() {
+                p.running = false;
+                p.message = "Cancelled while queued.".into();
+                emit_progress(&p);
+            }
+            return;
+        };
+        if let Ok(mut p) = state2.health_repair.lock() {
+            p.started_at = Some(Utc::now().to_rfc3339());
+            p.message = "Scanning media/ for orphaned files...".into();
+            emit_progress(&p);
+        }
 
         let run_result: Result<String, String> = (|| {
             let (root, conn) = open_reader_for_app(&app2)?;

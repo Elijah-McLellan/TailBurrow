@@ -1,12 +1,13 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { Film } from "lucide-react";
+import { Film, Gamepad2 } from "lucide-react";
 import type { LibraryItem } from "../types";
 import { VIDEO_EXTENSIONS } from "../constants";
 
 export const Thumbnail = ({ item, className, onLoad }: { item: LibraryItem; className?: string; onLoad?: () => void }) => {
   const ext = (item.ext || "").toLowerCase();
   const isVideo = VIDEO_EXTENSIONS.includes(ext);
+  const isSwf = ext === "swf";
   const fileRel = item.file_rel;
   const fallbackUrl = item.url;
   const cachedThumbUrl = item.thumbUrl;
@@ -19,6 +20,11 @@ export const Thumbnail = ({ item, className, onLoad }: { item: LibraryItem; clas
   const loadedSrcRef = useRef<string>("");
 
   useEffect(() => {
+    if (isSwf) {
+      setLoaded(true);
+      onLoad?.();
+      return;
+    }
     let active = true;
     setTriedFallback(false);
     setVideoPosterMissing(false);
@@ -62,7 +68,7 @@ export const Thumbnail = ({ item, className, onLoad }: { item: LibraryItem; clas
     };
     fetchThumb();
     return () => { active = false; };
-  }, [fileRel, fallbackUrl, cachedThumbUrl, isVideo]);
+  }, [fileRel, fallbackUrl, cachedThumbUrl, isVideo, isSwf, onLoad]);
 
   // If the image already finished loading from cache (e.g. StrictMode remount or cached URL),
   // mark it loaded immediately so it never stays hidden behind opacity-0.
@@ -94,6 +100,15 @@ export const Thumbnail = ({ item, className, onLoad }: { item: LibraryItem; clas
       setLoaded(true);
     }
   }, [isVideo, triedFallback, fallbackUrl, src]);
+
+  if (isSwf) {
+    return (
+      <div className={`${className} aspect-[4/3] bg-gradient-to-br from-[#1d1b2d] via-[#161621] to-[#231b2c] flex flex-col items-center justify-center gap-2 text-amber-300/85 p-4`}>
+        <Gamepad2 className="w-9 h-9" />
+        <span className="text-[11px] font-semibold tracking-wider uppercase text-[#c7c2d2]">Flash (SWF)</span>
+      </div>
+    );
+  }
 
   if (isVideo && videoPosterMissing) {
     return (

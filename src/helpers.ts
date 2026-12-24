@@ -148,3 +148,21 @@ export function formatETA(startedAt: string | undefined | null, current: number,
     return `~${Math.floor(remaining / 3600)}h ${Math.ceil((remaining % 3600) / 60)}m left`;
   } catch { return null; }
 }
+
+/**
+ * Cleanly restarts a `<video>` from 0 on `ended` instead of relying on the
+ * native HTML `loop` attribute, which triggers a GStreamer segment-seek
+ * flicker/stall bug on short clips in WebKitGTK.
+ */
+export function restartVideoCleanly(video: HTMLVideoElement): void {
+  try {
+    video.pause();
+    video.currentTime = 0;
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {});
+    }
+  } catch {
+    // ignore errors on detached video elements
+  }
+}

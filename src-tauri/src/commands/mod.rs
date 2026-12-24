@@ -12,20 +12,24 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use crate::fa::{FAState, FASyncStatus};
 
+mod diagnostics;
 mod export;
 mod library_ops;
 mod maintenance;
 mod pools;
+mod relations;
 mod security;
 mod shutdown;
 mod stats;
 mod sync;
 mod updater;
 
+pub use diagnostics::*;
 pub use export::*;
 pub use library_ops::*;
 pub use maintenance::*;
 pub use pools::*;
+pub use relations::*;
 pub use security::*;
 pub use shutdown::*;
 pub use stats::*;
@@ -640,6 +644,260 @@ mod tests {
         assert_eq!(report.missing_thumbs_count, 1);
         assert_eq!(report.duplicate_md5_groups, 1);
         assert_eq!(report.duplicate_extra_files, 1);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn db_stats_cache_and_relations_search_operators_work() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+
+        conn.execute(
+            "INSERT INTO items (item_id, source, source_id, file_rel, ext, rating, added_at, parent_id, children_json)
+             VALUES (1, 'e621', '500', 'media/500.png', 'png', 's', '2026-01-01T00:00:00Z', NULL, '[501,502]'),
+                    (2, 'e621', '501', 'media/501.png', 'png', 's', '2026-01-02T00:00:00Z', 500, '[]'),
+                    (3, 'e621', '502', 'media/502.swf', 'swf', 's', '2026-01-03T00:00:00Z', 500, '[]')",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(query_item_ids(&conn, "all", "all", "id:501", false), vec![2]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "parent:500", false), vec![2, 3]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "has:parent", false), vec![2, 3]);
+        assert_eq!(query_item_ids(&conn, "all", "all", "has:children", false), vec![1]);
+
+        // Verify stats_cache table round-trip
+        conn.execute(
+            "INSERT OR REPLACE INTO stats_cache(cache_key, fingerprint_json, stats_json, updated_at)
+             VALUES('detailed_stats_all', '{\"ok\":true}', '{\"total_items\":3}', '2026-01-03T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let stored: String = conn
+            .query_row(
+                "SELECT stats_json FROM stats_cache WHERE cache_key = 'detailed_stats_all'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "{\"total_items\":3}");
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_benchmark_suite() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::time::Instant;
+
+        let base = std::env::temp_dir().join(format!("tailburrow-perf-bench-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let media_dir = base.join("media");
+        let thumb_dir = base.join(".cache").join("thumbs");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        std::fs::create_dir_all(&thumb_dir).unwrap();
+
+        let db_path = base.join("library.sqlite");
+        let mut conn = crate::db::open(&db_path).unwrap();
+        crate::db::init_schema(&conn).unwrap();
+
+        // 1. Seed 30,000 realistic items + tags + pools + relations
+        let t_seed = Instant::now();
+        {
+            let tx = conn.transaction().unwrap();
+            let species = ["fox", "wolf", "dragon", "otter", "cat", "deer", "lynx", "raven"];
+            let ratings = ["s", "s", "q", "e"];
+            let exts = ["png", "jpg", "jpg", "webp", "gif", "webm", "mp4"];
+            for s in species {
+                tx.execute("INSERT OR IGNORE INTO tags(name, type) VALUES(?1, 'species')", params![s]).unwrap();
+            }
+            for a in 0..80 {
+                tx.execute("INSERT OR IGNORE INTO tags(name, type) VALUES(?1, 'artist')", params![format!("artist_{a}")]).unwrap();
+            }
+            for g in 0..120 {
+                tx.execute("INSERT OR IGNORE INTO tags(name, type) VALUES(?1, 'general')", params![format!("tag_{g}")]).unwrap();
+            }
+            let species_ids: Vec<i64> = species
+                .iter()
+                .map(|s| tx.query_row("SELECT tag_id FROM tags WHERE name=?1", params![s], |r| r.get(0)).unwrap())
+                .collect();
+            let artist_ids: Vec<i64> = (0..80)
+                .map(|a| tx.query_row("SELECT tag_id FROM tags WHERE name=?1", params![format!("artist_{a}")], |r| r.get(0)).unwrap())
+                .collect();
+            let general_ids: Vec<i64> = (0..120)
+                .map(|g| tx.query_row("SELECT tag_id FROM tags WHERE name=?1", params![format!("tag_{g}")], |r| r.get(0)).unwrap())
+                .collect();
+
+            {
+                let mut item_stmt = tx
+                    .prepare(
+                        "INSERT INTO items(item_id, source, source_id, md5, file_rel, ext, rating, fav_count, score_total, created_at, added_at, primary_artist, parent_id, children_json)
+                         VALUES(?1, 'e621', ?2, ?3, ?4, ?5, ?6, ?7, ?8, '2025-06-01T00:00:00Z', ?9, ?10, ?11, ?12)",
+                    )
+                    .unwrap();
+                let mut it_stmt = tx
+                    .prepare("INSERT OR IGNORE INTO item_tags(item_id, tag_id) VALUES(?1, ?2)")
+                    .unwrap();
+                let mut pp_stmt = tx
+                    .prepare("INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?1, ?2)")
+                    .unwrap();
+
+                for i in 1..=30_000i64 {
+                    let ext = exts[(i as usize) % exts.len()];
+                    let rating = ratings[(i as usize) % ratings.len()];
+                    let artist_idx = (i as usize) % artist_ids.len();
+                    let parent_id: Option<i64> = if i % 15 == 0 { Some(i - 1) } else { None };
+                    let children_json = if i % 15 == 14 { format!("[{}]", i + 1) } else { "[]".to_string() };
+                    let added = format!("2026-{:02}-{:02}T12:00:00Z", ((i % 12) + 1), ((i % 28) + 1));
+                    item_stmt
+                        .execute(params![
+                            i,
+                            i.to_string(),
+                            format!("md5_{i:08x}"),
+                            format!("media/item_{i}.{ext}"),
+                            ext,
+                            rating,
+                            (i * 7) % 500,
+                            (i * 13) % 300,
+                            added,
+                            format!("artist_{artist_idx}"),
+                            parent_id,
+                            children_json,
+                        ])
+                        .unwrap();
+                    it_stmt.execute(params![i, species_ids[(i as usize) % species_ids.len()]]).unwrap();
+                    it_stmt.execute(params![i, artist_ids[artist_idx]]).unwrap();
+                    it_stmt.execute(params![i, general_ids[(i as usize) % general_ids.len()]]).unwrap();
+                    if i % 40 == 0 {
+                        pp_stmt.execute(params![i.to_string(), (i / 40) % 50 + 1]).unwrap();
+                    }
+                }
+            }
+            tx.commit().unwrap();
+        }
+        let seed_ms = t_seed.elapsed().as_secs_f64() * 1000.0;
+
+        // 2. Default page query (100 rows over 30k items)
+        let t_page = Instant::now();
+        {
+            let mut stmt = conn
+                .prepare("SELECT item_id, source, source_id, file_rel, ext, rating, fav_count, score_total FROM items WHERE trashed_at IS NULL ORDER BY added_at DESC, item_id DESC LIMIT 100 OFFSET 0")
+                .unwrap();
+            let count = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().count();
+            assert_eq!(count, 100);
+        }
+        let list_page_ms = t_page.elapsed().as_secs_f64() * 1000.0;
+
+        // 3. Rich search query over 30k items
+        let t_search = Instant::now();
+        let search_hits = query_item_ids(&conn, "all", "all", "score:>50 ~fox ~wolf artist:artist_1", false);
+        let rich_search_ms = t_search.elapsed().as_secs_f64() * 1000.0;
+        assert!(!search_hits.is_empty());
+
+        // 4. Random shuffle pagination (5 pages of 100 items)
+        let t_rand = Instant::now();
+        let (m, a) = random_shuffle_seed(true);
+        for page in 0..5 {
+            let sql = format!(
+                "SELECT i.item_id FROM items i WHERE i.trashed_at IS NULL ORDER BY ((i.item_id * {} + {}) % 2147483647), i.item_id ASC LIMIT 100 OFFSET {}",
+                m, a, page * 100
+            );
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let count = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap().count();
+            assert_eq!(count, 100);
+        }
+        let random_5pages_ms = t_rand.elapsed().as_secs_f64() * 1000.0;
+
+        // 5. Cold Detailed Stats over 30k items + SQLite stats_cache warm read
+        let t_stats_cold = Instant::now();
+        let stats = compute_library_detailed_stats(&conn, None, false).unwrap();
+        let stats_cold_ms = t_stats_cold.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(stats.total_items, 30_000);
+
+        let stats_json = serde_json::to_string(&stats).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO stats_cache(cache_key, fingerprint_json, stats_json, updated_at) VALUES('bench', '{}', ?1, '2026-01-01T00:00:00Z')",
+            params![stats_json],
+        )
+        .unwrap();
+        let t_stats_warm = Instant::now();
+        let raw_cached: String = conn
+            .query_row("SELECT stats_json FROM stats_cache WHERE cache_key='bench'", [], |r| r.get(0))
+            .unwrap();
+        let parsed: LibraryDetailedStats = serde_json::from_str(&raw_cached).unwrap();
+        let stats_warm_ms = t_stats_warm.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(parsed.total_items, 30_000);
+
+        // 6. Library Health Check over 30k DB rows
+        let t_health = Instant::now();
+        let health = compute_library_health(&conn, &base).unwrap();
+        let health_ms = t_health.elapsed().as_secs_f64() * 1000.0;
+        assert!(health.db_integrity_ok);
+
+        // 7. Parallel thumbnail generation throughput (24 synthetic 1200x900 PNGs)
+        let mut rels = Vec::new();
+        for idx in 0..24u32 {
+            let rel = format!("media/bench_{idx}.png");
+            let img = image::RgbaImage::from_fn(1200, 900, |x, y| {
+                image::Rgba([((x + idx * 17) % 255) as u8, ((y + idx * 31) % 255) as u8, 140, 255])
+            });
+            img.save(base.join(&rel)).unwrap();
+            rels.push(rel);
+        }
+        let workers = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(2, 6))
+            .unwrap_or(4);
+        let t_thumbs = Instant::now();
+        let cursor = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| loop {
+                    let i = cursor.fetch_add(1, Ordering::Relaxed);
+                    if i >= rels.len() {
+                        break;
+                    }
+                    let res = generate_thumbnail_sync(&base, &rels[i]).unwrap();
+                    assert!(matches!(res, ThumbGenOutcome::Generated(_)));
+                });
+            }
+        });
+        let thumbs_secs = t_thumbs.elapsed().as_secs_f64().max(0.001);
+        let thumbs_per_sec = (rels.len() as f64) / thumbs_secs;
+
+        // 8. MediaServer local HTTP Range streaming throughput (8 MB file)
+        let payload = vec![0xABu8; 8 * 1024 * 1024];
+        let vid_path = media_dir.join("bench_stream.mp4");
+        std::fs::write(&vid_path, &payload).unwrap();
+        let server = crate::media_server::MediaServer::start().unwrap();
+        server.set_root(Some(base.clone()));
+        let url = server.url_for_file(&base, &vid_path).unwrap();
+        let path = url.strip_prefix(&format!("http://127.0.0.1:{}", server.port())).unwrap();
+        let t_stream = Instant::now();
+        let mut sock = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        sock.write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-\r\n\r\n").as_bytes(),
+        )
+        .unwrap();
+        let mut downloaded = Vec::with_capacity(payload.len() + 512);
+        sock.read_to_end(&mut downloaded).unwrap();
+        let stream_secs = t_stream.elapsed().as_secs_f64().max(0.0001);
+        let media_mb_per_sec = (payload.len() as f64 / (1024.0 * 1024.0)) / stream_secs;
+        assert!(downloaded.len() >= payload.len());
+
+        let report_json = serde_json::json!({
+            "seed_30k_db_ms": (seed_ms * 10.0).round() / 10.0,
+            "list_items_page100_ms": (list_page_ms * 100.0).round() / 100.0,
+            "rich_search_30k_ms": (rich_search_ms * 100.0).round() / 100.0,
+            "random_shuffle_5pages_ms": (random_5pages_ms * 100.0).round() / 100.0,
+            "detailed_stats_cold_ms": (stats_cold_ms * 10.0).round() / 10.0,
+            "detailed_stats_db_cache_ms": (stats_warm_ms * 100.0).round() / 100.0,
+            "health_check_30k_ms": (health_ms * 10.0).round() / 10.0,
+            "parallel_thumbs_per_sec": (thumbs_per_sec * 10.0).round() / 10.0,
+            "thumb_workers": workers,
+            "media_server_range_mb_per_sec": (media_mb_per_sec * 10.0).round() / 10.0,
+        });
+        println!("PERF_JSON:{}", report_json);
 
         let _ = std::fs::remove_dir_all(&base);
     }

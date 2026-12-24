@@ -120,13 +120,51 @@ fn compute_stats_fingerprint(conn: &Connection, safe_mode: bool) -> Result<Stats
     })
 }
 
-fn stats_cache_file(root: &std::path::Path, safe_mode: bool) -> PathBuf {
-    let name = if safe_mode {
+fn stats_cache_key(safe_mode: bool) -> &'static str {
+    if safe_mode {
+        "detailed_stats_safe"
+    } else {
+        "detailed_stats_all"
+    }
+}
+
+fn read_db_stats_cache(conn: &Connection, safe_mode: bool) -> Option<CachedStatsEntry> {
+    let key = stats_cache_key(safe_mode);
+    let (fp_json, stats_json): (String, String) = conn
+        .query_row(
+            "SELECT fingerprint_json, stats_json FROM stats_cache WHERE cache_key = ?1",
+            params![key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let fingerprint: StatsFingerprint = serde_json::from_str(&fp_json).ok()?;
+    let stats: LibraryDetailedStats = serde_json::from_str(&stats_json).ok()?;
+    Some(CachedStatsEntry { fingerprint, stats })
+}
+
+fn write_db_stats_cache(root: &std::path::Path, safe_mode: bool, entry: &CachedStatsEntry) {
+    let Ok(fp_json) = serde_json::to_string(&entry.fingerprint) else { return };
+    let Ok(stats_json) = serde_json::to_string(&entry.stats) else { return };
+    if let Ok(conn) = db::open(&library::db_path(root)) {
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO stats_cache(cache_key, fingerprint_json, stats_json, updated_at) VALUES(?1, ?2, ?3, ?4)",
+            params![
+                stats_cache_key(safe_mode),
+                fp_json,
+                stats_json,
+                Utc::now().to_rfc3339()
+            ],
+        );
+    }
+    // Clean up legacy JSON cache files in .cache/ now that stats cache lives in SQLite.
+    let legacy = root.join(".cache").join(if safe_mode {
         "stats_cache_safe.json"
     } else {
         "stats_cache.json"
-    };
-    root.join(".cache").join(name)
+    });
+    if legacy.is_file() {
+        let _ = fs::remove_file(legacy);
+    }
 }
 
 pub(super) fn dir_size_bytes(dir: &std::path::Path) -> u64 {
@@ -578,22 +616,20 @@ pub async fn get_library_detailed_stats(
                 }
             }
 
-            // 2. Check persisted disk cache (< 2ms across app restarts)
-            let cache_path = stats_cache_file(&root, safe_only);
-            if let Ok(raw) = fs::read_to_string(&cache_path) {
-                if let Ok(entry) = serde_json::from_str::<CachedStatsEntry>(&raw) {
-                    if entry.fingerprint == fp {
-                        let mut cached_stats = entry.stats.clone();
-                        cached_stats.cached = true;
-                        if let Ok(mut cache) = STATS_MEM_CACHE.lock() {
-                            cache.insert((root.clone(), safe_only), entry);
-                        }
-                        return Ok(cached_stats);
+            // 2. Check SQLite-persisted stats_cache table (< 2ms across app restarts, survives cache clears)
+            if let Some(entry) = read_db_stats_cache(&conn, safe_only) {
+                if entry.fingerprint == fp {
+                    let mut cached_stats = entry.stats.clone();
+                    cached_stats.cached = true;
+                    if let Ok(mut cache) = STATS_MEM_CACHE.lock() {
+                        cache.insert((root.clone(), safe_only), entry);
                     }
+                    return Ok(cached_stats);
                 }
             }
         }
 
+        let started = std::time::Instant::now();
         let mut stats = compute_library_detailed_stats(&conn, None, safe_only)?;
         drop(conn);
 
@@ -611,13 +647,12 @@ pub async fn get_library_detailed_stats(
         if let Ok(mut cache) = STATS_MEM_CACHE.lock() {
             cache.insert((root.clone(), safe_only), entry.clone());
         }
-        let cache_path = stats_cache_file(&root, safe_only);
-        if let Some(parent) = cache_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string(&entry) {
-            let _ = fs::write(&cache_path, json);
-        }
+        write_db_stats_cache(&root, safe_only, &entry);
+        record_diagnostic_event(
+            "stats",
+            started.elapsed().as_millis() as u64,
+            format!("computed detailed stats for {} items (safe_mode={})", stats.total_items, safe_only),
+        );
 
         Ok(stats)
     })

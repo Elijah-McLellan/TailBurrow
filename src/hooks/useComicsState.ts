@@ -55,6 +55,7 @@ export function useComicsState(
 
   const [comicVisibleCount, setComicVisibleCount] = useState(itemsPerPage);
   const [comicSearchInput, setComicSearchInput] = useState("");
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
   const [selectedPool, setSelectedPool] = useState<PoolInfo | null>(null);
   const [poolPosts, setPoolPosts] = useState<PoolPost[]>([]);
   const [poolPostsLoading, setPoolPostsLoading] = useState(false);
@@ -132,17 +133,26 @@ export function useComicsState(
     [persistProgress],
   );
 
+  const bookmarkedCount = useMemo(
+    () => pools.filter((p) => comicProgress[p.pool_id]?.bookmarkedPage !== undefined).length,
+    [pools, comicProgress],
+  );
+
   const filteredPools = useMemo(() => {
-    if (!comicSearchInput.trim()) return pools;
+    let base = pools;
+    if (bookmarkedOnly) {
+      base = base.filter((p) => comicProgress[p.pool_id]?.bookmarkedPage !== undefined);
+    }
+    if (!comicSearchInput.trim()) return base;
     const lower = comicSearchInput.toLowerCase().trim();
     if (lower.startsWith("pool:")) {
       const idStr = lower.replace("pool:", "").trim();
-      return pools.filter((p) => p.pool_id.toString() === idStr);
+      return base.filter((p) => p.pool_id.toString() === idStr);
     }
-    return pools.filter(
+    return base.filter(
       (p) => p.name.toLowerCase().includes(lower) || p.pool_id.toString() === lower,
     );
-  }, [pools, comicSearchInput]);
+  }, [pools, comicSearchInput, bookmarkedOnly, comicProgress]);
 
   const visiblePools = filteredPools.slice(0, comicVisibleCount);
 
@@ -152,7 +162,7 @@ export function useComicsState(
 
   useEffect(() => {
     setComicVisibleCount(itemsPerPage);
-  }, [comicSearchInput, pools, itemsPerPage]);
+  }, [comicSearchInput, bookmarkedOnly, pools, itemsPerPage]);
 
   const openPool = useCallback(
     async (pool: PoolInfo) => {
@@ -301,6 +311,9 @@ export function useComicsState(
     resetComics,
     comicSearchInput,
     setComicSearchInput,
+    bookmarkedOnly,
+    setBookmarkedOnly,
+    bookmarkedCount,
     selectedPool,
     poolPosts,
     poolPostsLoading,

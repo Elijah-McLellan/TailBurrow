@@ -5,7 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
-  Search, Upload, Rss, BookOpen, Database, Settings, X, Star,
+  Search, Upload, Rss, BookOpen, Bookmark, Database, Settings, X, Star,
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock,
   Loader2, Maximize, RefreshCw,
 } from "lucide-react";
@@ -15,7 +15,7 @@ import type {
   MaintenanceProgress, ZipExportProgress, PoolSyncProgress,
 } from "./types";
 import { FEED_PAGE_LIMIT, VIDEO_EXTENSIONS } from "./constants";
-import { mapItemDto } from "./helpers";
+import { mapItemDto, restartVideoCleanly } from "./helpers";
 import { useToast } from "./hooks/useToast";
 import { useAppLock } from "./hooks/useAppLock";
 import { useLibraryData } from "./hooks/useLibraryData";
@@ -1202,6 +1202,26 @@ function FavoritesViewerInner() {
                       </div>
                     )}
                   </div>
+                  {activeTab === 'comics' && (
+                    <button
+                      type="button"
+                      onClick={() => comics.setBookmarkedOnly(!comics.bookmarkedOnly)}
+                      title={comics.bookmarkedOnly ? "Showing bookmarked comics only" : "Filter to bookmarked comics"}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 flex-shrink-0 transition-colors ${
+                        comics.bookmarkedOnly
+                          ? "bg-amber-500/20 border-amber-500/50 text-amber-200"
+                          : "bg-[#1c1b26] border-[#1d1b2d] text-[#9e98aa] hover:text-white hover:border-[#4c4b5a]"
+                      }`}
+                    >
+                      <Bookmark className={`w-3.5 h-3.5 ${comics.bookmarkedOnly ? "fill-current" : ""}`} />
+                      <span className="hidden sm:inline">Bookmarked</span>
+                      {comics.bookmarkedCount > 0 && (
+                        <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-black/30">
+                          {comics.bookmarkedCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
                   {activeTab === 'viewer' && (
                     <>
                       <DarkSelect
@@ -1275,11 +1295,11 @@ function FavoritesViewerInner() {
                 <div className="absolute inset-0 scale-110 blur-2xl opacity-15" style={{ backgroundImage: `url(${selectedFeedPost.preview.url || selectedFeedPost.sample.url || selectedFeedPost.file.url || ''})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
               )}
               {selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4' ? (
-                <video ref={feedFullscreenVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls={showHud} autoPlay playsInline loop={!waitForVideoEnd || !feedSlideshow} muted={lock.globalMute || autoMuteVideos}
+                <video ref={feedFullscreenVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls={showHud} autoPlay playsInline muted={lock.globalMute || autoMuteVideos}
                   className="w-full h-full object-contain"
                   onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; const shouldMute = lock.globalMute || autoMuteVideos; vid.muted = shouldMute; if (!shouldMute) vid.volume = 1.0; if (savedFeedVideoTimeRef.current > 0) { vid.currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
                   onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
-                  onEnded={() => { if (waitForVideoEnd && feedSlideshow) goToNextFeedPost(); }} />
+                  onEnded={(e) => { if (waitForVideoEnd && feedSlideshow) goToNextFeedPost(); else restartVideoCleanly(e.currentTarget); }} />
               ) : (
                 <img key={selectedFeedPost.id} src={selectedFeedPost.sample.url || selectedFeedPost.file.url || ''} alt=""
                   className={`w-full h-full object-contain transition-opacity duration-200 ${feedFadeIn ? "opacity-100" : "opacity-0"}`}
@@ -1414,6 +1434,20 @@ function FavoritesViewerInner() {
           speedSliderRef={speedSliderRef}
           openExternalUrl={openExternalUrl}
           isVideo={isVideo}
+          safeMode={lock.safeMode}
+          onJumpToLocalItem={(targetItemId, targetSourceId) => {
+            const idx = lib.items.findIndex((it) => it.item_id === targetItemId);
+            if (idx >= 0) {
+              lib.handleItemSelect(idx, targetItemId);
+            } else {
+              // If the related post isn't in the currently paginated slice, filter directly by its e621 post ID
+              lib.pendingTagSearchRef.current = true;
+              lib.setSelectedTags([`id:${targetSourceId}`]);
+              lib.setSearchTags("");
+              toast(`Jumping to related post #${targetSourceId}`, "info");
+            }
+          }}
+          toast={toast}
         />
       )}
 
@@ -1506,6 +1540,8 @@ function FavoritesViewerInner() {
           poolPostsLoadingMore={comics.poolPostsLoadingMore}
           filteredPools={comics.filteredPools}
           visiblePools={comics.visiblePools}
+          bookmarkedOnly={comics.bookmarkedOnly}
+          setBookmarkedOnly={comics.setBookmarkedOnly}
           comicScale={comics.comicScale}
           comicAutoscroll={comics.comicAutoscroll}
           comicAutoscrollSpeed={comics.comicAutoscrollSpeed}

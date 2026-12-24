@@ -1,4 +1,4 @@
-import React, { useRef, useCallback } from "react";
+import React, { useRef, useCallback, useLayoutEffect } from "react";
 import {
   ArrowLeft,
   Bookmark,
@@ -30,6 +30,8 @@ interface ComicsPanelProps {
   poolPostsLoadingMore: boolean;
   filteredPools: PoolInfo[];
   visiblePools: PoolInfo[];
+  bookmarkedOnly: boolean;
+  setBookmarkedOnly: (v: boolean) => void;
   comicScale: number;
   comicAutoscroll: boolean;
   comicAutoscrollSpeed: number;
@@ -64,6 +66,8 @@ export function ComicsPanel({
   poolPostsLoadingMore,
   filteredPools,
   visiblePools,
+  bookmarkedOnly,
+  setBookmarkedOnly,
   comicScale,
   comicAutoscroll,
   comicAutoscrollSpeed,
@@ -86,6 +90,34 @@ export function ComicsPanel({
 }: ComicsPanelProps) {
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const scrollThrottleRef = useRef<number>(0);
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const savedGridScrollRef = useRef<number>(0);
+  const prevSelectedPoolIdRef = useRef<number | null>(null);
+
+  const MIN_STRIP_SCALE = 45;
+  const MIN_SINGLE_SCALE = 20;
+  const MAX_SCALE = 100;
+  const minScale = readingMode === "strip" ? MIN_STRIP_SCALE : MIN_SINGLE_SCALE;
+
+  const handleOpenPool = useCallback(
+    (pool: PoolInfo) => {
+      if (gridContainerRef.current) {
+        savedGridScrollRef.current = gridContainerRef.current.scrollTop;
+      }
+      openPool(pool);
+    },
+    [openPool],
+  );
+
+  // Restore exact scroll position when returning from the reader back to the kept-mounted Comics grid
+  useLayoutEffect(() => {
+    const prevId = prevSelectedPoolIdRef.current;
+    const currId = selectedPool?.pool_id ?? null;
+    prevSelectedPoolIdRef.current = currId;
+    if (prevId !== null && currId === null && gridContainerRef.current) {
+      gridContainerRef.current.scrollTop = savedGridScrollRef.current;
+    }
+  }, [selectedPool?.pool_id]);
 
   const handleStripScroll = useCallback(() => {
     if (!selectedPool || readingMode !== "strip" || poolPosts.length === 0) return;
@@ -142,7 +174,7 @@ export function ComicsPanel({
 
   return (
     <div className="flex-1 overflow-hidden flex flex-col w-full min-w-0 bg-[#0f0f17]">
-      {selectedPool ? (
+      {selectedPool && (
         // Comic reader view
         <div className="flex-1 relative overflow-hidden flex flex-col w-full min-w-0">
           {/* Floating Header */}
@@ -172,7 +204,11 @@ export function ComicsPanel({
                 onClick={() => {
                   const next = readingMode === "strip" ? "single" : "strip";
                   setReadingMode(next);
-                  if (next === "single") setComicAutoscroll(false);
+                  if (next === "single") {
+                    setComicAutoscroll(false);
+                  } else {
+                    setComicScale((s) => Math.max(MIN_STRIP_SCALE, s));
+                  }
                 }}
                 className="p-2 rounded-xl text-white hover:bg-[#1d1b2d] flex items-center gap-1.5 text-xs"
                 title={
@@ -229,9 +265,10 @@ export function ComicsPanel({
               <div className="w-px h-6 bg-gray-500/40 mx-0.5" />
 
               <button
-                onClick={() => setComicScale((s) => Math.max(10, s - 10))}
-                className="p-2 rounded-xl text-white hover:bg-[#1d1b2d]"
-                title="Zoom Out (Ctrl+-)"
+                onClick={() => setComicScale((s) => Math.max(minScale, s - 10))}
+                disabled={comicScale <= minScale}
+                className="p-2 rounded-xl text-white hover:bg-[#1d1b2d] disabled:opacity-30 disabled:cursor-not-allowed"
+                title={`Zoom Out (min ${minScale}%)`}
               >
                 <ZoomOut className="w-4 h-4" />
               </button>
@@ -239,9 +276,10 @@ export function ComicsPanel({
                 {comicScale}%
               </span>
               <button
-                onClick={() => setComicScale((s) => Math.min(100, s + 10))}
-                className="p-2 rounded-xl text-white hover:bg-[#1d1b2d]"
-                title="Zoom In (Ctrl++)"
+                onClick={() => setComicScale((s) => Math.min(MAX_SCALE, s + 10))}
+                disabled={comicScale >= MAX_SCALE}
+                className="p-2 rounded-xl text-white hover:bg-[#1d1b2d] disabled:opacity-30 disabled:cursor-not-allowed"
+                title="Zoom In"
               >
                 <ZoomIn className="w-4 h-4" />
               </button>
@@ -335,7 +373,7 @@ export function ComicsPanel({
               </div>
             ) : (
               <div
-                className="flex flex-col items-center py-4 w-full min-w-0 px-0"
+                className="flex flex-col items-center pt-0 pb-4 w-full min-w-0 px-0"
                 style={{ gap: "2px" }}
               >
                 {poolPosts.map((post, idx) => (
@@ -347,7 +385,7 @@ export function ComicsPanel({
                     }}
                     className="w-full flex justify-center"
                   >
-                    <ComicPage post={post} comicScale={comicScale} />
+                    <ComicPage post={post} comicScale={Math.max(MIN_STRIP_SCALE, comicScale)} />
                   </div>
                 ))}
                 {poolPosts.length < poolPostsTotal && (
@@ -365,83 +403,109 @@ export function ComicsPanel({
             )}
           </div>
         </div>
-      ) : (
-        // Pool grid view
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 w-full min-w-0">
-          {filteredPools.length === 0 && !autoPoolSyncing ? (
-            <div className="text-center py-20 text-[#4c4b5a]">
-              <BookOpen className="w-16 h-16 mx-auto mb-4 opacity-30" />
-              <p className="text-xl mb-2 text-[#9e98aa]">No comics synced yet</p>
-              <p className="text-sm max-w-md mx-auto">
-                Comics and pools are automatically discovered whenever you sync e621 favorites or
-                favorite posts in Discover.
-              </p>
-            </div>
-          ) : filteredPools.length === 0 && autoPoolSyncing ? (
-            <div className="text-center py-20 text-[#4c4b5a]">
-              <BookOpen className="w-16 h-16 mx-auto mb-4 opacity-10 animate-pulse" />
-              <p>Syncing comics…</p>
-            </div>
-          ) : (
-            <>
-              <Masonry
-                breakpointCols={{ default: 5, 1400: 4, 1000: 3, 700: 2, 500: 1 }}
-                className="flex w-auto gap-3"
-                columnClassName="flex flex-col gap-3"
-              >
-                {visiblePools.map((pool) => {
-                  const prog = comicProgress[pool.pool_id];
-                  const total = Math.max(pool.post_count, prog?.totalPages ?? 0);
-                  const hasStarted = prog && prog.lastPage > 0;
-                  const pct =
-                    hasStarted && total > 0
-                      ? Math.min(100, Math.round(((prog.lastPage + 1) / total) * 100))
-                      : 0;
-                  return (
-                    <div
-                      key={pool.pool_id}
-                      onClick={() => openPool(pool)}
-                      className="group cursor-pointer rounded-lg overflow-hidden border transition-all bg-[#161621] border-[#1d1b2d] hover:border-[#967abc] relative"
-                    >
-                      <div className="relative">
-                        <PoolCover pool={pool} />
-                        {hasStarted && (
-                          <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#0f0f17]/85 text-[#d4c2ef] border border-[#967abc]/40 backdrop-blur-sm">
-                            Continue · p.{prog.lastPage + 1}/{total}
-                          </div>
-                        )}
-                        {prog?.bookmarkedPage !== undefined && (
-                          <div
-                            className="absolute top-2 right-2 p-1 rounded-full bg-[#0f0f17]/85 text-amber-300 border border-amber-500/40 backdrop-blur-sm"
-                            title={`Bookmarked at page ${prog.bookmarkedPage + 1}`}
-                          >
-                            <Bookmark className="w-3 h-3 fill-current" />
-                          </div>
-                        )}
-                      </div>
+      )}
+
+      {/* Pool grid view — stays mounted while a comic is open so covers and scroll position are preserved */}
+      <div
+        ref={gridContainerRef}
+        className={
+          selectedPool
+            ? "hidden"
+            : "flex-1 overflow-y-auto overflow-x-hidden p-4 w-full min-w-0"
+        }
+      >
+        {filteredPools.length === 0 && !autoPoolSyncing ? (
+          <div className="text-center py-20 text-[#4c4b5a]">
+            {bookmarkedOnly ? (
+              <>
+                <Bookmark className="w-16 h-16 mx-auto mb-4 opacity-30" />
+                <p className="text-xl mb-2 text-[#9e98aa]">No bookmarked comics</p>
+                <p className="text-sm max-w-md mx-auto mb-4">
+                  Open a comic and click the bookmark icon in the top bar to save your spot.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setBookmarkedOnly(false)}
+                  className="px-4 py-2 rounded-xl text-sm bg-[#1d1b2d] hover:bg-[#4c4b5a] text-white transition-colors"
+                >
+                  Show all comics
+                </button>
+              </>
+            ) : (
+              <>
+                <BookOpen className="w-16 h-16 mx-auto mb-4 opacity-30" />
+                <p className="text-xl mb-2 text-[#9e98aa]">No comics synced yet</p>
+                <p className="text-sm max-w-md mx-auto">
+                  Comics and pools are automatically discovered whenever you sync e621 favorites or
+                  favorite posts in Discover.
+                </p>
+              </>
+            )}
+          </div>
+        ) : filteredPools.length === 0 && autoPoolSyncing ? (
+          <div className="text-center py-20 text-[#4c4b5a]">
+            <BookOpen className="w-16 h-16 mx-auto mb-4 opacity-10 animate-pulse" />
+            <p>Syncing comics…</p>
+          </div>
+        ) : (
+          <>
+            <Masonry
+              breakpointCols={{ default: 5, 1400: 4, 1000: 3, 700: 2, 500: 1 }}
+              className="flex w-auto gap-3"
+              columnClassName="flex flex-col gap-3"
+            >
+              {visiblePools.map((pool) => {
+                const prog = comicProgress[pool.pool_id];
+                const total = Math.max(pool.post_count, prog?.totalPages ?? 0);
+                const hasStarted = prog && prog.lastPage > 0;
+                const pct =
+                  hasStarted && total > 0
+                    ? Math.min(100, Math.round(((prog.lastPage + 1) / total) * 100))
+                    : 0;
+                return (
+                  <div
+                    key={pool.pool_id}
+                    onClick={() => handleOpenPool(pool)}
+                    className="group cursor-pointer rounded-lg overflow-hidden border transition-all bg-[#161621] border-[#1d1b2d] hover:border-[#967abc] relative"
+                  >
+                    <div className="relative">
+                      <PoolCover pool={pool} />
                       {hasStarted && (
-                        <div className="w-full h-1 bg-[#0f0f17]">
-                          <div
-                            className="h-full bg-[#967abc]"
-                            style={{ width: `${pct}%` }}
-                          />
+                        <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#0f0f17]/85 text-[#d4c2ef] border border-[#967abc]/40 backdrop-blur-sm">
+                          Continue · p.{prog.lastPage + 1}/{total}
                         </div>
                       )}
-                      <div className="p-3 bg-[#161621]">
-                        <h3 className="font-medium text-sm truncate">{pool.name}</h3>
-                        <p className="text-xs mt-1 text-[#4c4b5a]">{pool.post_count} pages</p>
-                      </div>
+                      {prog?.bookmarkedPage !== undefined && (
+                        <div
+                          className="absolute top-2 right-2 p-1 rounded-full bg-[#0f0f17]/85 text-amber-300 border border-amber-500/40 backdrop-blur-sm"
+                          title={`Bookmarked at page ${prog.bookmarkedPage + 1}`}
+                        >
+                          <Bookmark className="w-3 h-3 fill-current" />
+                        </div>
+                      )}
                     </div>
-                  );
-                })}
-              </Masonry>
-              {visiblePools.length < filteredPools.length && (
-                <InfiniteSentinel onVisible={loadMoreComics} />
-              )}
-            </>
-          )}
-        </div>
-      )}
+                    {hasStarted && (
+                      <div className="w-full h-1 bg-[#0f0f17]">
+                        <div
+                          className="h-full bg-[#967abc]"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    )}
+                    <div className="p-3 bg-[#161621]">
+                      <h3 className="font-medium text-sm truncate">{pool.name}</h3>
+                      <p className="text-xs mt-1 text-[#4c4b5a]">{pool.post_count} pages</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </Masonry>
+            {visiblePools.length < filteredPools.length && (
+              <InfiniteSentinel onVisible={loadMoreComics} />
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

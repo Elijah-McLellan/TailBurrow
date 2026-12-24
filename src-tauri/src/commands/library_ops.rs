@@ -411,6 +411,21 @@ fn compile_search_term(
         Some("EXISTS (SELECT 1 FROM post_pools pp WHERE pp.source_id = i.source_id AND i.source = 'e621')".to_string())
     } else if lower == "inpool:false" {
         return Some("NOT EXISTS (SELECT 1 FROM post_pools pp WHERE pp.source_id = i.source_id AND i.source = 'e621')".to_string());
+    } else if lower == "has:parent" {
+        Some("i.parent_id IS NOT NULL".to_string())
+    } else if lower == "has:children" {
+        Some("(i.children_json IS NOT NULL AND i.children_json != '[]' AND i.children_json != '')".to_string())
+    } else if let Some(val) = lower.strip_prefix("id:") {
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        params_store.push(trimmed.to_string());
+        Some(format!("i.source_id = ?{}", params_store.len()))
+    } else if let Some(val) = lower.strip_prefix("parent:") {
+        let pid = val.trim().parse::<i64>().ok()?;
+        params_store.push(pid.to_string());
+        Some(format!("i.parent_id = CAST(?{} AS INTEGER)", params_store.len()))
     } else if let Some(val) = lower.strip_prefix("pool:") {
         let pid = val.trim().parse::<i64>().ok()?;
         params_store.push(pid.to_string());
@@ -718,6 +733,38 @@ pub struct FfmpegStatus {
     pub available: bool,
     pub version: Option<String>,
     pub platform: String,
+    pub av1_fast_decoder: Option<String>,
+    pub vaapi_available: bool,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn probe_linux_video_decoders() -> (Option<String>, bool) {
+    let has_elem = |name: &str| -> bool {
+        std::process::Command::new("gst-inspect-1.0")
+            .arg(name)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    let av1_fast = if has_elem("vaav1dec") {
+        Some("vaav1dec (VA-API)".to_string())
+    } else if has_elem("dav1ddec") {
+        Some("dav1ddec".to_string())
+    } else if has_elem("avdec_av1") {
+        Some("avdec_av1".to_string())
+    } else {
+        None
+    };
+    let vaapi = has_elem("vah264dec") || has_elem("vavp9dec") || has_elem("vaav1dec");
+    (av1_fast, vaapi)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn probe_linux_video_decoders() -> (Option<String>, bool) {
+    (Some("native".to_string()), true)
 }
 
 #[tauri::command]
@@ -751,10 +798,14 @@ pub async fn check_ffmpeg_status() -> FfmpegStatus {
             _ => (false, None),
         };
 
+        let (av1_fast_decoder, vaapi_available) = probe_linux_video_decoders();
+
         FfmpegStatus {
             available,
             version,
             platform: std::env::consts::OS.to_string(),
+            av1_fast_decoder,
+            vaapi_available,
         }
     })
     .await
@@ -762,6 +813,8 @@ pub async fn check_ffmpeg_status() -> FfmpegStatus {
         available: false,
         version: None,
         platform: std::env::consts::OS.to_string(),
+        av1_fast_decoder: None,
+        vaapi_available: false,
     })
 }
 
@@ -792,17 +845,18 @@ fn generate_video_thumbnail(
     thumb_path: &std::path::Path,
     tmp_path: &std::path::Path,
 ) -> Result<VideoThumbResult, String> {
-    // First pass: pick a representative non-black frame from the first 30 frames (avoids black fade-in intros).
-    // Fallback passes: direct single-frame seeks for ultra-short or unusual clips.
+    // Fast input-seeking first (-ss before -i jumps to the nearest keyframe in ~30-80ms
+    // instead of software-decoding 30 full frames through thumbnail=30, which is 10-20x slower
+    // on high-res VP9/AV1 videos). Fall back to -ss 0 for sub-0.5s clips, then thumbnail=15.
     let attempts: &[&[&str]] = &[
-        &["-vf", "thumbnail=30,scale='min(400,iw*sar)':-2,setsar=1"],
-        &["-ss", "0.1", "-vf", "scale='min(400,iw*sar)':-2,setsar=1"],
+        &["-ss", "0.5", "-vf", "scale='min(400,iw*sar)':-2,setsar=1"],
         &["-ss", "0", "-vf", "scale='min(400,iw*sar)':-2,setsar=1"],
+        &["-vf", "thumbnail=15,scale='min(400,iw*sar)':-2,setsar=1"],
     ];
 
     for extra_args in attempts {
         let mut cmd = std::process::Command::new("ffmpeg");
-        cmd.args(["-nostdin", "-loglevel", "error", "-y"]);
+        cmd.args(["-nostdin", "-loglevel", "error", "-y", "-threads", "2"]);
         if extra_args.first() == Some(&"-ss") {
             cmd.args(&extra_args[..2]);
         }
@@ -1295,6 +1349,102 @@ pub(super) fn video_url_for(
     } else {
         None
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RuffleStatus {
+    pub available: bool,
+    pub command: Option<String>,
+    pub platform: String,
+}
+
+fn find_ruffle_command() -> Option<String> {
+    for bin in ["ruffle", "ruffle_desktop"] {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        if cmd.status().map(|s| s.success()).unwrap_or(false) {
+            return Some(bin.to_string());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::process::Command::new("flatpak")
+            .args(["info", "rs.ruffle.Ruffle"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            return Some("flatpak:rs.ruffle.Ruffle".to_string());
+        }
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn check_ruffle_status() -> RuffleStatus {
+    tauri::async_runtime::spawn_blocking(|| {
+        let command = find_ruffle_command();
+        RuffleStatus {
+            available: command.is_some(),
+            command,
+            platform: std::env::consts::OS.to_string(),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| RuffleStatus {
+        available: false,
+        command: None,
+        platform: std::env::consts::OS.to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn open_swf_with_ruffle(app: AppHandle, file_rel: String) -> Result<(), String> {
+    let root = get_root(&app)?;
+    let canon_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let target = root.join(file_rel.replace('\\', "/"));
+    let canon_target = target.canonicalize().map_err(|_| "SWF file not found on disk".to_string())?;
+    if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
+        return Err("Refusing to open file outside library root".into());
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(cmd_name) = find_ruffle_command() else {
+            return Err("Ruffle desktop player is not installed.".to_string());
+        };
+        if cmd_name == "flatpak:rs.ruffle.Ruffle" {
+            std::process::Command::new("flatpak")
+                .args(["run", "rs.ruffle.Ruffle"])
+                .arg(&canon_target)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to launch Ruffle (Flatpak): {e}"))?;
+        } else {
+            std::process::Command::new(&cmd_name)
+                .arg(&canon_target)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to launch Ruffle: {e}"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

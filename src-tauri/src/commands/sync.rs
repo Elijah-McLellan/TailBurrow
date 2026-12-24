@@ -27,6 +27,10 @@ pub struct E621PostInput {
   pub tags: E621Tags,
   #[serde(default)]
   pub pools: Vec<i64>,
+  #[serde(default)]
+  pub parent_id: Option<i64>,
+  #[serde(default)]
+  pub children: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -200,10 +204,11 @@ pub async fn add_e621_post(app: AppHandle, post: E621PostInput) -> Result<Status
         let mut conn = db::open(&library::db_path(&root))?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
+        let children_json = serde_json::to_string(&post.children).unwrap_or_else(|_| "[]".into());
         tx.execute(
             r#"
-            INSERT INTO items(source, source_id, md5, remote_url, file_rel, ext, rating, fav_count, score_total, created_at, added_at, primary_artist)
-            VALUES('e621', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO items(source, source_id, md5, remote_url, file_rel, ext, rating, fav_count, score_total, created_at, added_at, primary_artist, parent_id, children_json)
+            VALUES('e621', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
             params![
                 post.id.to_string(),
@@ -216,7 +221,9 @@ pub async fn add_e621_post(app: AppHandle, post: E621PostInput) -> Result<Status
                 post.score_total,
                 post.created_at,
                 added_at,
-                primary_artist
+                primary_artist,
+                post.parent_id,
+                children_json
             ],
         ).map_err(|e| e.to_string())?;
 
@@ -548,10 +555,11 @@ pub(super) fn download_and_insert_e621_post(
         let mut conn = db::open(&library::db_path(&root))?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
+        let children_json = serde_json::to_string(&post.children).unwrap_or_else(|_| "[]".into());
         tx.execute(
             r#"
-            INSERT INTO items(source, source_id, md5, remote_url, file_rel, ext, rating, fav_count, score_total, created_at, added_at, primary_artist)
-            VALUES('e621', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO items(source, source_id, md5, remote_url, file_rel, ext, rating, fav_count, score_total, created_at, added_at, primary_artist, parent_id, children_json)
+            VALUES('e621', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
             params![
                 post.id.to_string(),
@@ -564,7 +572,9 @@ pub(super) fn download_and_insert_e621_post(
                 post.score_total,
                 post.created_at,
                 added_at,
-                primary_artist
+                primary_artist,
+                post.parent_id,
+                children_json
             ],
         ).map_err(|e| e.to_string())?;
 
@@ -809,6 +819,8 @@ pub fn e621_sync_start(
               .unwrap_or_default()
           };
 
+          let (parent_id, children) = crate::e621::extract_relationships(&p);
+
           let post_input = E621PostInput {
             id: post_id,
             file_url: file_url.clone().unwrap(),
@@ -829,6 +841,8 @@ pub fn e621_sync_start(
               copyright: vec_from("copyright"),
             },
             pools: post_pools_vec,
+            parent_id,
+            children,
           };
 
           consecutive_existing = 0; // Reset — we found a new post

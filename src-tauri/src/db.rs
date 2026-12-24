@@ -106,9 +106,37 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     CREATE TABLE IF NOT EXISTS pool_scan_log (
       source_id TEXT PRIMARY KEY
     );
+
+    CREATE TABLE IF NOT EXISTS stats_cache (
+      cache_key        TEXT PRIMARY KEY,
+      fingerprint_json TEXT NOT NULL,
+      stats_json       TEXT NOT NULL,
+      updated_at       TEXT NOT NULL
+    );
     "#,
   )
   .map_err(|e| e.to_string())?;
+
+  // Safe schema migrations for existing libraries (Parent/Child post relationships)
+  let mut has_parent_id = false;
+  let mut has_children_json = false;
+  if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(items)") {
+    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
+      for col in rows.flatten() {
+        if col == "parent_id" {
+          has_parent_id = true;
+        } else if col == "children_json" {
+          has_children_json = true;
+        }
+      }
+    }
+  }
+  if !has_parent_id {
+    conn.execute("ALTER TABLE items ADD COLUMN parent_id INTEGER", []).ok();
+  }
+  if !has_children_json {
+    conn.execute("ALTER TABLE items ADD COLUMN children_json TEXT", []).ok();
+  }
 
   //Create all indexes AFTER all tables exist
   conn.execute("CREATE INDEX IF NOT EXISTS idx_items_added_at ON items(added_at)", []).ok();
@@ -118,6 +146,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
   conn.execute("CREATE INDEX IF NOT EXISTS idx_items_active_score ON items(score_total DESC, item_id DESC) WHERE trashed_at IS NULL", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_items_active_favs ON items(fav_count DESC, item_id DESC) WHERE trashed_at IS NULL", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_items_md5_lookup ON items(md5) WHERE md5 IS NOT NULL", []).ok();
+  conn.execute("CREATE INDEX IF NOT EXISTS idx_items_parent_id ON items(parent_id) WHERE parent_id IS NOT NULL", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_tags_type ON tags(type)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_item_tags_tag_id ON item_tags(tag_id)", []).ok();

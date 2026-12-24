@@ -110,7 +110,10 @@ fn handle_connection(
   root_state: &Arc<Mutex<Option<PathBuf>>>,
 ) -> std::io::Result<()> {
   let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-  let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+  // Do NOT set a short write timeout: while GStreamer buffers a long video at 1x speed,
+  // TCP backpressure can pause writes for >30s; a timeout would prematurely close the socket
+  // mid-video (~60% in) and make the player loop early. Client disconnects still return BrokenPipe.
+  let _ = stream.set_write_timeout(None);
   let _ = stream.set_nodelay(true);
 
   let Some(req_bytes) = read_http_headers(&mut stream)? else {
@@ -435,6 +438,7 @@ fn mime_for_path(path: &Path) -> &'static str {
     "webp" => "image/webp",
     "mp3" => "audio/mpeg",
     "wav" => "audio/wav",
+    "swf" => "application/x-shockwave-flash",
     _ => "application/octet-stream",
   }
 }

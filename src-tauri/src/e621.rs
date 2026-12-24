@@ -87,12 +87,36 @@ pub fn normalize_post(post: &Value) -> Value {
         "rating": post["rating"].clone(),
         "sources": post["sources"].clone(),
         "pools": post["pools"].clone(),
+        "relationships": post["relationships"].clone(),
         "locked_tags": post["locked_tags"].clone(),
         "description": post["description"].clone(),
         "uploader_id": post["uploader_id"].clone(),
         "uploader_name": post["uploader_name"].clone(),
         "approver_id": post["approver_id"].clone(),
     })
+}
+
+/// Extract `(parent_id, children_ids)` from either a v1 or v2 e621 post JSON object.
+pub fn extract_relationships(post: &Value) -> (Option<i64>, Vec<i64>) {
+    let rel = match post.get("relationships") {
+        Some(v) if v.is_object() => v,
+        _ => return (None, Vec::new()),
+    };
+    let parent_id = rel
+        .get("parent_id")
+        .and_then(Value::as_i64)
+        .filter(|&id| id > 0);
+    let children = rel
+        .get("children")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_i64)
+                .filter(|&id| id > 0)
+                .collect()
+        })
+        .unwrap_or_default();
+    (parent_id, children)
 }
 
 #[cfg(test)]

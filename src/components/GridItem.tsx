@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from "react";
 import { Play } from "lucide-react";
 import type { LibraryItem } from "../types";
 import { VIDEO_EXTENSIONS } from "../constants";
-import { getDisplayArtists } from "../helpers";
+import { getDisplayArtists, restartVideoCleanly } from "../helpers";
 import { Thumbnail } from "./Thumbnail";
 
 type VideoWithFrameCallback = HTMLVideoElement & {
@@ -23,6 +23,7 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
   const ext = (item.ext || "").toLowerCase();
   const isVid = VIDEO_EXTENSIONS.includes(ext);
   const isGif = ext === "gif";
+  const isSwf = ext === "swf";
   const isAnimated = isVid || isGif;
 
   const [hoverPreview, setHoverPreview] = useState(false);
@@ -285,11 +286,11 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
             }`}
             autoPlay
             muted
-            loop
             playsInline
             onLoadedData={handleVideoFrameReady}
             onPlaying={handleVideoFrameReady}
             onTimeUpdate={handleVideoFrameReady}
+            onEnded={(e) => restartVideoCleanly(e.currentTarget)}
           />
         )}
         {isGif && hoverPreview && (
@@ -310,6 +311,11 @@ export const GridItem = React.memo(({ item, index, onSelect, isSelected, isMulti
         {isGif && (
           <div className="absolute top-2 right-2 bg-black/60 px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wider text-white pointer-events-none">
             GIF
+          </div>
+        )}
+        {isSwf && (
+          <div className="absolute top-2 right-2 bg-amber-500/80 px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wider text-black pointer-events-none">
+            SWF
           </div>
         )}
       </div>

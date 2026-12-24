@@ -8,7 +8,7 @@ import {
 import Masonry from "react-masonry-css";
 import type { Feed, FeedPagingState, E621Post, E621CredInfo } from "../types";
 import { ARTIST_DENY_LIST } from "../constants";
-import { getSocialMediaName } from "../helpers";
+import { getSocialMediaName, restartVideoCleanly } from "../helpers";
 import { TagSection } from "./TagSection";
 import { ResizeHandle } from "./ResizeHandle";
 import { SkeletonFeedPost } from "./Skeleton";
@@ -319,12 +319,12 @@ export function FeedsPanel({
                 {feedImageLoading && <div className="absolute inset-0 flex items-center justify-center z-10"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" /></div>}
                 {isSelectedFeedVideo ? (
                   !feedViewerOverlay ? (
-                    <video ref={feedDetailVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls autoPlay playsInline loop={!waitForVideoEnd || !feedSlideshow}
+                    <video ref={feedDetailVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls autoPlay playsInline
                       muted={shouldMuteFeedVideo}
                       className="max-w-full max-h-full object-contain"
                       onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteFeedVideo; if (!shouldMuteFeedVideo) vid.volume = 1.0; if (savedFeedVideoTimeRef.current > 0) { vid.currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
                       onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
-                      onEnded={() => { if (waitForVideoEnd && feedSlideshow) goToNextFeedPost(); }}
+                      onEnded={(e) => { if (waitForVideoEnd && feedSlideshow) goToNextFeedPost(); else restartVideoCleanly(e.currentTarget); }}
                     />
                   ) : null
                 ) : feedDetailSrc ? (

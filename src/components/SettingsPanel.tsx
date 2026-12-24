@@ -5,10 +5,12 @@ import {
   Image as ImageIcon, Activity, AlertTriangle, HardDrive,
  } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type {
   E621CredInfo, SyncStatus, FASyncStatus, TwitterSyncStatus,
   MaintenanceProgress, DeletedPostInfo, FACreds, FfmpegStatus,
   UpdateCheckResult, UpdateDownloadResult, LibraryHealthReport,
+  MaintenanceQueueSnapshot,
 } from "../types";
 import { APP_VERSION } from "../constants";
 import { HelpTooltip } from "./HelpTooltip";
@@ -173,7 +175,73 @@ export function SettingsPanel({
   const [optimizingDb, setOptimizingDb] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [removingMissing, setRemovingMissing] = useState(false);
+  const [maintQueue, setMaintQueue] = useState<MaintenanceQueueSnapshot>({ active: null, queued: [] });
+  const [diagnosticsEnabled, setDiagnosticsEnabled] = useState(false);
+  const [copyingDiag, setCopyingDiag] = useState(false);
   const prevRepairRunningRef = useState(() => ({ current: false }))[0];
+
+  useEffect(() => {
+    if (!showSettings || settingsTab !== "general") return;
+    invoke<boolean>("get_diagnostics_enabled")
+      .then((v) => setDiagnosticsEnabled(!!v))
+      .catch(() => {});
+  }, [showSettings, settingsTab]);
+
+  const toggleDiagnostics = useCallback(async () => {
+    const next = !diagnosticsEnabled;
+    try {
+      await invoke("set_diagnostics_enabled", { enabled: next });
+      setDiagnosticsEnabled(next);
+      toast(next ? "Local diagnostic data enabled." : "Local diagnostic data disabled and cleared.", "info");
+    } catch (e) {
+      toast("Failed to update diagnostic setting: " + String(e), "error");
+    }
+  }, [diagnosticsEnabled, toast]);
+
+  const copyDiagnosticReport = useCallback(async () => {
+    setCopyingDiag(true);
+    try {
+      const report = await invoke<string>("get_diagnostic_report");
+      await navigator.clipboard.writeText(report);
+      toast("Diagnostic report copied to clipboard.", "success");
+    } catch (e) {
+      toast("Failed to copy diagnostic report: " + String(e), "error");
+    } finally {
+      setCopyingDiag(false);
+    }
+  }, [toast]);
+
+  const clearDiagnosticData = useCallback(async () => {
+    try {
+      await invoke("clear_diagnostic_data");
+      toast("Diagnostic log cleared.", "success");
+    } catch (e) {
+      toast("Failed to clear diagnostics: " + String(e), "error");
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (!showSettings || settingsTab !== "maintenance") return;
+    let active = true;
+    invoke<MaintenanceQueueSnapshot>("maintenance_queue_status")
+      .then((snap) => { if (active) setMaintQueue(snap); })
+      .catch(() => {});
+    const unlistenPromise = listen<MaintenanceQueueSnapshot>("maintenance-queue-changed", (ev) => {
+      if (active) setMaintQueue(ev.payload);
+    });
+    return () => {
+      active = false;
+      unlistenPromise.then((u) => u()).catch(() => {});
+    };
+  }, [showSettings, settingsTab]);
+
+  const cancelQueuedJob = useCallback(async (jobId: number) => {
+    try {
+      await invoke("maintenance_cancel_queued", { jobId });
+    } catch (e) {
+      toast("Failed to cancel queued task: " + String(e), "error");
+    }
+  }, [toast]);
 
   const startRepairMissing = useCallback(async () => {
     try {
@@ -294,6 +362,50 @@ export function SettingsPanel({
     },
     [toast, healthReport, runHealthCheck],
   );
+
+  const promptClearCaches = useCallback(async (clearThumbs: boolean, clearRemote: boolean) => {
+    if (!clearThumbs) {
+      setConfirmModal({
+        title: "Clear Remote Comic Cache",
+        message: "Delete cached remote comic pages? Local library media and thumbnails will remain intact.",
+        okLabel: "Clear Remote Cache",
+        onConfirm: () => handleClearCaches(false, true),
+      });
+      return;
+    }
+
+    let postCount = healthReport?.total_items ?? 0;
+    if (postCount === 0) {
+      try {
+        postCount = await invoke<number>("get_library_stats", { safeMode: false });
+      } catch {
+        postCount = 0;
+      }
+    }
+
+    // Estimate parallel thumbnail backfill time (~20–40 posts/sec across mixed images + videos)
+    let estimateText = "";
+    if (postCount > 0) {
+      const fastSecs = Math.max(1, Math.round(postCount / 40));
+      const slowSecs = Math.max(fastSecs + 1, Math.round(postCount / 20));
+      const fmtDur = (s: number) => {
+        if (s < 60) return `${s}s`;
+        const m = Math.round(s / 60);
+        if (m < 60) return `${m} min`;
+        const h = Math.floor(m / 60);
+        const rem = m % 60;
+        return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
+      };
+      estimateText = ` Your library has ${postCount.toLocaleString()} posts — regenerating all thumbnails with Background Thumbnail Backfill will take roughly ${fmtDur(fastSecs)}–${fmtDur(slowSecs)}.`;
+    }
+
+    setConfirmModal({
+      title: "Clear Media Caches",
+      message: `Delete cached thumbnails${clearRemote ? " and cached remote comic pages" : ""}? Your original library files will not be touched.${estimateText}`,
+      okLabel: "Clear Caches",
+      onConfirm: () => handleClearCaches(clearThumbs, clearRemote),
+    });
+  }, [healthReport?.total_items, setConfirmModal, handleClearCaches]);
 
   const fmtSize = (bytes: number) => {
     if (bytes < 1024) return `${bytes} B`;
@@ -458,6 +570,30 @@ export function SettingsPanel({
                       </p>
                     </div>
                   )}
+
+                  {ffmpegStatus?.platform === "linux" && (!ffmpegStatus.av1_fast_decoder || !ffmpegStatus.vaapi_available) && (
+                    <div className="mt-2.5 p-3 rounded-xl bg-[#0f0f17] border border-amber-700/40 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full bg-amber-400 flex-shrink-0" />
+                        <span className="text-xs font-medium text-amber-200">
+                          {!ffmpegStatus.av1_fast_decoder
+                            ? "Fast AV1 video decoder (dav1d) not installed"
+                            : "Hardware video decoding (VA-API) not installed"}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#9e98aa]">
+                        {!ffmpegStatus.av1_fast_decoder
+                          ? "AV1 videos currently fall back to single-threaded libaom (av1dec), which can stutter on high-res clips. Install dav1d and VA-API GStreamer plugins for smooth AV1/VP9/H.264 playback:"
+                          : "Install the GStreamer VA-API plugin for low-CPU hardware video decoding on your iGPU:"}
+                      </p>
+                      <div className="text-[11px] font-mono bg-[#161621] border border-[#1d1b2d] rounded-lg px-2.5 py-2 text-gray-200 select-all">
+                        sudo pacman -S gst-plugin-dav1d gst-plugin-va
+                      </div>
+                      <p className="text-[11px] text-[#6f6a80]">
+                        Debian/Ubuntu: <code className="text-gray-300">sudo apt install gstreamer1.0-plugins-bad gstreamer1.0-vaapi</code>. Restart TailBurrow after installing.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div className="border-t border-[#1d1b2d] pt-5">
@@ -564,8 +700,44 @@ export function SettingsPanel({
                   </div>
                 </div>
 
-                <div className="border-t border-[#1d1b2d] pt-5">
-                  <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa] mb-3">Developer</h3>
+                <div className="border-t border-[#1d1b2d] pt-5 space-y-3">
+                  <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">Diagnostics &amp; Developer</h3>
+                  <div className="p-3 rounded-xl bg-[#0f0f17] border border-[#1d1b2d] space-y-2.5">
+                    <label className="flex items-start gap-2.5 text-sm text-[#c7c2d2] cursor-pointer select-none">
+                      <button
+                        type="button"
+                        onClick={toggleDiagnostics}
+                        className={`mt-0.5 w-4 h-4 rounded flex-shrink-0 flex items-center justify-center border transition-colors ${diagnosticsEnabled ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}
+                      >
+                        {diagnosticsEnabled && <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
+                      </button>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-medium text-white">Collect Local Diagnostic Data</span>
+                        <span className="block text-[11px] text-[#6f6a80] mt-0.5">
+                          Records local timings, codec availability, and library counts for troubleshooting. Never leaves your device and excludes usernames, keys, tags, and filenames.
+                        </span>
+                      </span>
+                    </label>
+                    {diagnosticsEnabled && (
+                      <div className="flex items-center gap-2 pt-1 pl-6">
+                        <button
+                          type="button"
+                          onClick={copyDiagnosticReport}
+                          disabled={copyingDiag}
+                          className="px-2.5 py-1 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-gray-200 disabled:opacity-40"
+                        >
+                          {copyingDiag ? "Copying…" : "Copy Diagnostic Report"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={clearDiagnosticData}
+                          className="px-2.5 py-1 rounded-lg text-xs bg-[#1d1b2d] hover:bg-red-700 text-[#9e98aa] hover:text-white"
+                        >
+                          Clear Log
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   <label className="flex items-center gap-2 text-sm text-[#9e98aa] cursor-pointer select-none">
                     <button type="button" onClick={() => setDevToolsEnabled(!devToolsEnabled)} className={`w-5 h-5 rounded flex items-center justify-center border transition-colors ${devToolsEnabled ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}>
                       {devToolsEnabled && <svg className="w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
@@ -718,6 +890,45 @@ export function SettingsPanel({
             {/* MAINTENANCE TAB */}
             {settingsTab === 'maintenance' && (
               <>
+                {(maintQueue.active || maintQueue.queued.length > 0) && (
+                  <div className="rounded-xl border border-[#967abc]/40 bg-[#967abc]/10 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#d4c2ef] flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#967abc]" />
+                        Sequential Maintenance Queue
+                      </span>
+                      <span className="text-[11px] text-[#9e98aa]">
+                        Tasks run one at a time to protect DB &amp; API rate limits
+                      </span>
+                    </div>
+                    {maintQueue.active && (
+                      <div className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded-lg bg-[#0f0f17]/80 border border-[#1d1b2d]">
+                        <span className="text-white font-medium">Running: {maintQueue.active.label}</span>
+                        <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#967abc]/25 text-[#d4c2ef]">Active</span>
+                      </div>
+                    )}
+                    {maintQueue.queued.length > 0 && (
+                      <div className="space-y-1">
+                        {maintQueue.queued.map((job, idx) => (
+                          <div key={job.id} className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded-lg bg-[#0f0f17]/60 border border-[#1d1b2d]/80">
+                            <span className="text-[#c7c2d2]">
+                              <span className="font-mono text-[#6f6a80] mr-1.5">#{idx + 1}</span>
+                              {job.label}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => cancelQueuedJob(job.id)}
+                              className="text-[11px] px-2 py-0.5 rounded bg-red-950/60 hover:bg-red-700 text-red-200 hover:text-white"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* e621 sync */}
                 <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">e621 Sync</h4>
@@ -1131,19 +1342,21 @@ export function SettingsPanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setConfirmModal({
-                          title: "Clear Media Caches",
-                          message: "Delete cached thumbnails and cached remote comic pages? Your library media files will not be touched, and thumbnails regenerate automatically.",
-                          okLabel: "Clear Caches",
-                          onConfirm: () => handleClearCaches(true, true),
-                        })
-                      }
+                      onClick={() => promptClearCaches(false, true)}
+                      disabled={clearingCache}
+                      className="px-3 py-1.5 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#c7c2d2] hover:text-white disabled:opacity-40 flex items-center gap-1.5"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Clear Remote Cache
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => promptClearCaches(true, true)}
                       disabled={clearingCache}
                       className="px-3 py-1.5 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#c7c2d2] hover:text-white disabled:opacity-40 flex items-center gap-1.5"
                     >
                       {clearingCache ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-                      Clear Caches
+                      Clear All Caches
                     </button>
                   </div>
                 </div>

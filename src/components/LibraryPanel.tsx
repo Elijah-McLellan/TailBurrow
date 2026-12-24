@@ -5,12 +5,14 @@ import {
 } from "lucide-react";
 import Masonry from "react-masonry-css";
 import type { LibraryItem, PoolInfo, ZipExportProgress } from "../types";
-import { getDisplayArtists, getSocialMediaName } from "../helpers";
+import { getDisplayArtists, getSocialMediaName, restartVideoCleanly } from "../helpers";
 import { GridItem } from "./GridItem";
 import { TagSection } from "./TagSection";
 import { InfiniteSentinel } from "./InfiniteSentinel";
 import { ResizeHandle } from "./ResizeHandle";
 import { SkeletonGridItem } from "./Skeleton";
+import { SwfViewer } from "./SwfViewer";
+import { RelatedPostsStrip } from "./RelatedPostsStrip";
 
 interface LibraryPanelProps {
   items: LibraryItem[];
@@ -82,6 +84,9 @@ interface LibraryPanelProps {
   openExternalUrl: (url: string) => void;
 
   isVideo: boolean;
+  safeMode: boolean;
+  onJumpToLocalItem: (itemId: number, sourceId: string) => void;
+  toast: (msg: string, type?: "info" | "error" | "success") => void;
 }
 
 export function LibraryPanel({
@@ -109,6 +114,9 @@ export function LibraryPanel({
   detailVideoRef, fullscreenVideoRef, savedVideoTimeRef,
   speedSliderRef, openExternalUrl,
   isVideo,
+  safeMode,
+  onJumpToLocalItem,
+  toast,
 }: LibraryPanelProps) {
 
   const hasSelectionRef = useRef(selectedItemIds.size > 0);
@@ -279,21 +287,35 @@ export function LibraryPanel({
             <div className="flex-1 min-h-0 overflow-y-auto">
               {/* Media */}
               <div className="relative bg-[#0a0a12] flex items-center justify-center overflow-hidden" style={{ height: 'calc(100vh - 120px)', minHeight: '300px' }}>
-                {currentItem && !isVideo && (
+                {currentItem && !isVideo && (currentItem.ext || "").toLowerCase() !== "swf" && (
                   <div className="absolute inset-0 scale-110 blur-2xl opacity-20" style={{ backgroundImage: `url(${currentItem.thumbUrl || currentItem.url})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
                 )}
                 <button onClick={() => setLibraryDetailOpen(false)} className="absolute top-2 right-2 z-20 p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-colors"><X className="w-4 h-4" /></button>
-                {imageLoading && (
+                {imageLoading && (currentItem.ext || "").toLowerCase() !== "swf" && (
                   <div className="absolute inset-0 flex items-center justify-center z-10"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" /></div>
                 )}
-                {isVideo ? (
+                {(currentItem.ext || "").toLowerCase() === "swf" ? (
+                  <SwfViewer
+                    fileRel={currentItem.file_rel}
+                    source={currentItem.source}
+                    sourceId={currentItem.source_id}
+                    onReady={() => setImageLoading(false)}
+                    openExternalUrl={openExternalUrl}
+                  />
+                ) : isVideo ? (
                   !viewerOverlay ? (
-                    <video ref={detailVideoRef} key={currentItem.url} src={currentItem.url} controls autoPlay playsInline loop={!waitForVideoEnd || !isSlideshow} muted={shouldMuteDetailVideo}
+                    <video ref={detailVideoRef} key={currentItem.url} src={currentItem.url} controls autoPlay playsInline muted={shouldMuteDetailVideo}
                       className="max-w-full max-h-full object-contain"
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onImageContextMenu(currentItem, e); }}
                       onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteDetailVideo; if (!shouldMuteDetailVideo) vid.volume = 1.0; if (savedVideoTimeRef.current > 0) { vid.currentTime = savedVideoTimeRef.current; savedVideoTimeRef.current = 0; vid.play().catch(() => {}); } }}
                       onLoadedData={() => setImageLoading(false)} onError={() => setImageLoading(false)}
-                      onEnded={() => { if (waitForVideoEnd && isSlideshow) goToNext(false); }}
+                      onEnded={(e) => {
+                        if (waitForVideoEnd && isSlideshow) {
+                          goToNext(false);
+                        } else {
+                          restartVideoCleanly(e.currentTarget);
+                        }
+                      }}
                     />
                   ) : null
                 ) : (
@@ -356,6 +378,14 @@ export function LibraryPanel({
                       <button key={i} onClick={() => openExternalUrl(source)} className="text-[#967abc] hover:text-[#967abc]/80 underline" title={source}>{getSocialMediaName(source)}</button>
                     ))}
                   </div>
+                  <RelatedPostsStrip
+                    itemId={currentItem.item_id}
+                    source={currentItem.source}
+                    safeMode={safeMode}
+                    onJumpToLocalItem={onJumpToLocalItem}
+                    onOpenExternalUrl={openExternalUrl}
+                    onToast={toast}
+                  />
                 </div>
 
                 <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-[#9e98aa]"><Tag className="w-3.5 h-3.5" /> Tags</h3>

@@ -38,15 +38,18 @@ fn configure_linux_media_env() {
   }
 
   // Prefer FFmpeg's multi-threaded SIMD VP9/VP8 decoders (avdec_vp9/avdec_vp8)
-  // over libvpx (vp9dec/vp8dec), whose default rank is PRIMARY while running
-  // single-threaded by default and dropping frames on high-res 60fps WebM clips.
-  // Hardware VA-API decoders (gst-plugin-va: vavp9dec/vah264dec/etc.) rank at
-  // PRIMARY+1, so Intel/AMD hardware decode still wins whenever installed.
+  // over libvpx (vp9dec/vp8dec), and prefer fast multi-threaded AV1 decoders
+  // (dav1ddec/avdec_av1) over slow single-threaded libaom (av1dec).
+  // Hardware VA-API decoders (gst-plugin-va: vavp9dec/vah264dec/vaav1dec) rank
+  // at PRIMARY+1, so Intel/AMD hardware decode still wins whenever installed.
   let mut ranks: Vec<&str> = vec![
     "vp9dec:MARGINAL",
     "avdec_vp9:PRIMARY",
     "vp8dec:MARGINAL",
     "avdec_vp8:PRIMARY",
+    "av1dec:MARGINAL",
+    "dav1ddec:PRIMARY",
+    "avdec_av1:PRIMARY",
   ];
 
   // On hybrid iGPU + NVIDIA laptops where the desktop runs on the iGPU,
@@ -188,6 +191,8 @@ pub fn run() {
       commands::get_trash_count,
       commands::ensure_thumbnail,
       commands::check_ffmpeg_status,
+      commands::check_ruffle_status,
+      commands::open_swf_with_ruffle,
       commands::e621_clear_credentials,
       commands::e621_get_cred_info,
       commands::e621_set_credentials,
@@ -238,6 +243,8 @@ pub fn run() {
       commands::maintenance_start_orphan_import,
       commands::maintenance_health_repair_status,
       commands::maintenance_cancel_health_repair,
+      commands::maintenance_queue_status,
+      commands::maintenance_cancel_queued,
       commands::remove_missing_db_entries,
       commands::e621_unfavorite,
       commands::search_tags,
@@ -259,6 +266,12 @@ pub fn run() {
       commands::download_update_asset,
       commands::reveal_downloaded_update,
       commands::get_media_url,
+      commands::get_diagnostics_enabled,
+      commands::set_diagnostics_enabled,
+      commands::get_diagnostic_report,
+      commands::clear_diagnostic_data,
+      commands::get_post_relations,
+      commands::download_e621_post_by_id,
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
