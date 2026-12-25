@@ -88,6 +88,8 @@ pub fn normalize_post(post: &Value) -> Value {
         "sources": post["sources"].clone(),
         "pools": post["pools"].clone(),
         "relationships": post["relationships"].clone(),
+        "flags": post["flags"].clone(),
+        "duration": post["duration"].clone(),
         "locked_tags": post["locked_tags"].clone(),
         "description": post["description"].clone(),
         "uploader_id": post["uploader_id"].clone(),

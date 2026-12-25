@@ -116,20 +116,33 @@ pub async fn add_e621_post(app: AppHandle, post: E621PostInput) -> Result<Status
     let root = get_root(&app)?;
     library::ensure_layout(&root)?;
 
-    // ── Dedup checks (need their own connection) ──
+    // ── Dedup check including trashed rows to avoid UNIQUE(source, source_id) failure ──
     let dedup_conn = db::open(&library::db_path(&root))?;
     db::init_schema(&dedup_conn)?;
 
-    let exists: i64 = dedup_conn
+    let existing_row: Option<(i64, Option<String>, String)> = dedup_conn
         .query_row(
-            "SELECT COUNT(*) FROM items WHERE source='e621' AND source_id=? AND trashed_at IS NULL",
+            "SELECT item_id, trashed_at, file_rel FROM items WHERE source='e621' AND source_id=?",
             params![post.id.to_string()],
-            |r: &Row| r.get(0),
+            |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .map_err(|e| e.to_string())?;
+        .ok();
 
-    if exists > 0 {
-        return Ok(Status { ok: true, message: "Already downloaded".into() });
+    if let Some((existing_id, trashed_at, existing_rel)) = existing_row {
+        if trashed_at.is_none() {
+            return Ok(Status { ok: true, message: "Already downloaded".into() });
+        }
+        // Restore trashed item if its file is still on disk; otherwise remove stale row and re-download
+        if root.join(existing_rel.replace('\\', "/")).is_file() {
+            dedup_conn
+                .execute("UPDATE items SET trashed_at = NULL WHERE item_id = ?1", params![existing_id])
+                .map_err(|e| e.to_string())?;
+            return Ok(Status { ok: true, message: "Restored from trash into library".into() });
+        } else {
+            dedup_conn
+                .execute("DELETE FROM items WHERE item_id = ?1", params![existing_id])
+                .map_err(|e| e.to_string())?;
+        }
     }
 
     if let Some(md5) = &post.file_md5 {
@@ -447,12 +460,12 @@ pub(super) fn download_and_insert_e621_post(
     let root = get_root(app)?;
     library::ensure_layout(&root)?;
 
-    // ── Dedup check (read-only connection) ──
+    // ── Dedup check (including trashed rows so UNIQUE(source, source_id) is never violated) ──
     let conn = db::open_reader(&library::db_path(&root))?;
 
     let exists: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM items WHERE source='e621' AND source_id=? AND trashed_at IS NULL",
+            "SELECT COUNT(*) FROM items WHERE source='e621' AND source_id=?",
             params![post.id.to_string()],
             |r: &Row| r.get(0),
         )
@@ -590,6 +603,17 @@ pub(super) fn download_and_insert_e621_post(
             ).map_err(|e| e.to_string())?;
         }
 
+        for pid in &post.pools {
+            tx.execute(
+                "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?, ?)",
+                params![post.id.to_string(), pid],
+            ).ok();
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
+            params![post.id.to_string()],
+        ).ok();
+
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })();
@@ -698,39 +722,12 @@ pub fn e621_sync_start(
           break;
         }
 
-        // Batch all pool associations & scan log writes for this page in a single transaction
-        // instead of 160 individual auto-commit transactions per page.
-        {
-          if let Ok(tx) = conn.transaction() {
-            for p in &posts {
-              let post_id = p.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
-              if post_id == 0 {
-                continue;
-              }
-              if let Some(pools_arr) = p.get("pools").and_then(|v| v.as_array()) {
-                for pv in pools_arr {
-                  if let Some(pid) = pv.as_i64() {
-                    discovered_pool_ids.insert(pid);
-                    tx.execute(
-                      "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?,?)",
-                      params![post_id.to_string(), pid],
-                    ).ok();
-                  }
-                }
-              }
-              tx.execute(
-                "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
-                params![post_id.to_string()],
-              ).ok();
-            }
-            let _ = tx.commit();
-          }
-        }
-
         // e621 API rules: max 2 requests/second (interruptible on cancel)
         if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
           break;
         }
+
+        let mut page_pool_links: Vec<(i64, Vec<i64>)> = Vec::new();
 
         for p in posts {
           if cancel_flag.load(Ordering::Relaxed) {
@@ -753,14 +750,23 @@ pub fn e621_sync_start(
             .map(|arr| arr.iter().filter_map(|pv| pv.as_i64()).collect())
             .unwrap_or_default();
 
-          // already downloaded check by (source,id)
-          let exists: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM items WHERE source='e621' AND source_id=? AND trashed_at IS NULL",
-            params![post_id.to_string()],
-            |r: &Row| r.get(0),
-          ).map_err(|e| e.to_string())?;
+          // Check (source, source_id) INCLUDING trashed rows so trashed favorites are not
+          // re-downloaded into a UNIQUE(source, source_id) failure on every sync.
+          let existing_row: Option<Option<String>> = conn
+            .query_row(
+              "SELECT trashed_at FROM items WHERE source='e621' AND source_id=?",
+              params![post_id.to_string()],
+              |r: &Row| r.get(0),
+            )
+            .ok();
 
-          if exists > 0 {
+          if let Some(trashed_at) = existing_row {
+            if trashed_at.is_none() {
+              for &pid in &post_pools_vec {
+                discovered_pool_ids.insert(pid);
+              }
+              page_pool_links.push((post_id, post_pools_vec));
+            }
             let mut st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
             st.status.skipped_existing += 1;
             consecutive_existing += 1;
@@ -853,6 +859,9 @@ pub fn e621_sync_start(
           }
           match download_and_insert_e621_post(&app2, &download_client, &post_input, Some(&cancel_flag)) {
             Ok(_) => {
+              for &pid in &post_input.pools {
+                discovered_pool_ids.insert(pid);
+              }
               let mut st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
               st.status.downloaded_ok += 1;
             }
@@ -860,7 +869,7 @@ pub fn e621_sync_start(
               break;
             }
             Err(err) => {
-              upsert_unavailable(&conn, "e621", &post_id.to_string(), "download_failed", Vec::new())?;
+              upsert_unavailable(&conn, "e621", &post_id.to_string(), "download_failed", post_input.sources)?;
               let mut st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
               st.status.failed_downloads += 1;
               st.status.last_error = Some(err);
@@ -870,6 +879,25 @@ pub fn e621_sync_start(
           // e621 API rules: max 2 requests/second (interruptible on cancel)
           if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
             break;
+          }
+        }
+
+        // Persist pool links & scan logs for existing active posts on this page in one batch transaction
+        if !page_pool_links.is_empty() {
+          if let Ok(tx) = conn.transaction() {
+            for (pid_post, plist) in &page_pool_links {
+              for &pid in plist {
+                tx.execute(
+                  "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?,?)",
+                  params![pid_post.to_string(), pid],
+                ).ok();
+              }
+              tx.execute(
+                "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
+                params![pid_post.to_string()],
+              ).ok();
+            }
+            let _ = tx.commit();
           }
         }
 
@@ -947,6 +975,9 @@ pub fn fa_get_cred_info() -> Result<FaCredInfo, String> {
 
 #[tauri::command]
 pub fn fa_start_sync(app: tauri::AppHandle, limit: Option<u32>) -> Result<(), String> {
+  if app.state::<FAState>().status.lock().running {
+    return Err("FurAffinity sync is already running.".into());
+  }
   let a = crate::secrets::get_secret("fa_cookie_a")?
     .ok_or("FA cookie A not set")?;
   let b = crate::secrets::get_secret("fa_cookie_b")?
@@ -1008,6 +1039,9 @@ pub fn twitter_clear_credentials() -> Result<(), String> {
 
 #[tauri::command]
 pub fn twitter_start_sync(app: tauri::AppHandle, limit: Option<u32>) -> Result<(), String> {
+    if app.state::<crate::twitter::TwitterState>().status.lock().running {
+        return Err("Twitter sync is already running.".into());
+    }
     let username = crate::secrets::get_secret("twitter_username")?
         .ok_or("Twitter username not set")?;
     let password = crate::secrets::get_secret("twitter_password")?

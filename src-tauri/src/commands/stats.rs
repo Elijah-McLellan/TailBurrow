@@ -72,6 +72,22 @@ struct StatsFingerprint {
     max_item_id: i64,
     pool_count: u64,
     safe_mode: bool,
+    #[serde(default)]
+    tag_links: u64,
+    #[serde(default)]
+    score_sum: i64,
+    #[serde(default)]
+    fav_sum: i64,
+    #[serde(default)]
+    rating_s: u64,
+    #[serde(default)]
+    rating_q: u64,
+    #[serde(default)]
+    rating_e: u64,
+    #[serde(default)]
+    thumb_entries: u64,
+    #[serde(default)]
+    remote_entries: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,16 +99,48 @@ struct CachedStatsEntry {
 static STATS_MEM_CACHE: LazyLock<Mutex<HashMap<(PathBuf, bool), CachedStatsEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn compute_stats_fingerprint(conn: &Connection, safe_mode: bool) -> Result<StatsFingerprint, String> {
+fn dir_entry_count(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|rd| rd.count() as u64)
+        .unwrap_or(0)
+}
+
+fn compute_stats_fingerprint(
+    conn: &Connection,
+    root: &std::path::Path,
+    safe_mode: bool,
+) -> Result<StatsFingerprint, String> {
     let safe_filter = if safe_mode { " AND rating = 's'" } else { "" };
-    let (total_items, max_item_id): (u64, i64) = conn
+    let (total_items, max_item_id, score_sum, fav_sum, rating_s, rating_q, rating_e): (
+        u64,
+        i64,
+        i64,
+        i64,
+        u64,
+        u64,
+        u64,
+    ) = conn
         .query_row(
             &format!(
-                "SELECT COUNT(*), COALESCE(MAX(item_id), 0) FROM items WHERE trashed_at IS NULL{}",
+                "SELECT COUNT(*), COALESCE(MAX(item_id), 0), COALESCE(SUM(COALESCE(score_total, 0)), 0), COALESCE(SUM(COALESCE(fav_count, 0)), 0), \
+                 SUM(CASE WHEN LOWER(COALESCE(rating,'s'))='s' THEN 1 ELSE 0 END), \
+                 SUM(CASE WHEN LOWER(COALESCE(rating,''))='q' THEN 1 ELSE 0 END), \
+                 SUM(CASE WHEN LOWER(COALESCE(rating,''))='e' THEN 1 ELSE 0 END) \
+                 FROM items WHERE trashed_at IS NULL{}",
                 safe_filter
             ),
             [],
-            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u64,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<i64>>(4)?.unwrap_or(0) as u64,
+                    r.get::<_, Option<i64>>(5)?.unwrap_or(0) as u64,
+                    r.get::<_, Option<i64>>(6)?.unwrap_or(0) as u64,
+                ))
+            },
         )
         .map_err(|e| e.to_string())?;
     let trashed_items: u64 = conn
@@ -105,11 +153,24 @@ fn compute_stats_fingerprint(conn: &Connection, safe_mode: bool) -> Result<Stats
             |r| r.get::<_, i64>(0),
         )
         .unwrap_or(0) as u64;
-    let pool_count: u64 = conn
-        .query_row("SELECT COUNT(DISTINCT pool_id) FROM post_pools", [], |r| {
+    let pool_count: u64 = if safe_mode {
+        conn.query_row(
+            "SELECT COUNT(DISTINCT pp.pool_id) FROM post_pools pp JOIN items i ON i.source='e621' AND i.source_id = pp.source_id WHERE i.trashed_at IS NULL AND i.rating = 's'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0) as u64
+    } else {
+        conn.query_row("SELECT COUNT(DISTINCT pool_id) FROM post_pools", [], |r| {
             r.get::<_, i64>(0)
         })
+        .unwrap_or(0) as u64
+    };
+    let tag_links: u64 = conn
+        .query_row("SELECT COUNT(*) FROM item_tags", [], |r| r.get::<_, i64>(0))
         .unwrap_or(0) as u64;
+    let thumb_entries = dir_entry_count(&root.join(".cache").join("thumbs"));
+    let remote_entries = dir_entry_count(&root.join(".cache").join("remote_media"));
 
     Ok(StatsFingerprint {
         total_items,
@@ -117,6 +178,14 @@ fn compute_stats_fingerprint(conn: &Connection, safe_mode: bool) -> Result<Stats
         max_item_id,
         pool_count,
         safe_mode,
+        tag_links,
+        score_sum,
+        fav_sum,
+        rating_s,
+        rating_q,
+        rating_e,
+        thumb_entries,
+        remote_entries,
     })
 }
 
@@ -222,9 +291,17 @@ pub(super) fn compute_library_detailed_stats(
         )
         .map_err(|e| e.to_string())? as u64;
 
-    let total_pools: u64 = conn
-        .query_row("SELECT COUNT(DISTINCT pool_id) FROM post_pools", [], |r| r.get::<_, i64>(0))
-        .unwrap_or(0) as u64;
+    let total_pools: u64 = if safe_mode {
+        conn.query_row(
+            "SELECT COUNT(DISTINCT pp.pool_id) FROM post_pools pp JOIN items i ON i.source='e621' AND i.source_id = pp.source_id WHERE i.trashed_at IS NULL AND i.rating = 's'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0) as u64
+    } else {
+        conn.query_row("SELECT COUNT(DISTINCT pool_id) FROM post_pools", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as u64
+    };
 
     // Ratings
     let mut rating_safe = 0u64;
@@ -267,8 +344,9 @@ pub(super) fn compute_library_detailed_stats(
             .map_err(|e| e.to_string())?;
         for (ext, count) in rows.flatten() {
             match ext.as_str() {
-                "mp4" | "webm" | "mov" => total_videos += count,
+                "mp4" | "webm" | "mov" | "mkv" | "m4v" | "ogv" => total_videos += count,
                 "gif" => total_gifs += count,
+                "swf" => {}
                 _ => total_images += count,
             }
             by_format.push(NamedCount {
@@ -602,7 +680,7 @@ pub async fn get_library_detailed_stats(
         // Use a dedicated read-only SQLite connection so Stats never locks the shared DbPool
         // and never blocks UI queries or background sync writers.
         let (root, conn) = open_reader_for_app(&app)?;
-        let fp = compute_stats_fingerprint(&conn, safe_only)?;
+        let fp = compute_stats_fingerprint(&conn, &root, safe_only)?;
 
         if !force {
             // 1. Check in-memory cache first (< 1ms)

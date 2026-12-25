@@ -67,7 +67,7 @@ export type UnavailableDto = { source: string; source_id: string; seen_at: strin
 
 export type Feed = { id: number; name: string; query: string };
 
-export type FeedPagingState = { beforeId: number | null; done: boolean };
+export type FeedPagingState = { beforeId: number | null; page?: number; done: boolean };
 
 export type E621CredInfo = { username?: string | null; has_api_key: boolean };
 

@@ -685,6 +685,42 @@ mod tests {
     }
 
     #[test]
+    fn extract_deletion_reason_handles_multibyte_utf8_and_case_expansion() {
+        // Turkish capital I with dot expands under to_lowercase(); multibyte chars straddle byte 500 & 3000
+        let prefix = "İ".repeat(200);
+        let padding = "🦊".repeat(900);
+        let html = format!(
+            "<div class=\"bottom-notices\">{prefix}<b>Reason:</b> Artist request ({padding})</p></div>"
+        );
+        let reason = extract_deletion_reason(&html);
+        assert!(reason.starts_with("Artist request"));
+
+        let html2 = format!("{}[DELETION] Duplicate — {}", "K".repeat(120), "あ".repeat(300));
+        let reason2 = extract_deletion_reason(&html2);
+        assert!(reason2.starts_with("Duplicate"));
+    }
+
+    #[test]
+    fn like_wildcards_escaped_negated_inpool_and_prerelease_semver() {
+        let conn = seed_test_db();
+        conn.execute("INSERT INTO tags (name, type) VALUES ('blue_eyes', 'general'), ('bluexeyes', 'general')", []).unwrap();
+        let t_under: i64 = conn.query_row("SELECT tag_id FROM tags WHERE name='blue_eyes'", [], |r| r.get(0)).unwrap();
+        let t_x: i64 = conn.query_row("SELECT tag_id FROM tags WHERE name='bluexeyes'", [], |r| r.get(0)).unwrap();
+        conn.execute("INSERT INTO item_tags (item_id, tag_id) VALUES (1, ?1), (2, ?2)", params![t_under, t_x]).unwrap();
+
+        // Underscore in wildcard query must match literal '_', NOT arbitrary char 'x'
+        assert_eq!(query_item_ids(&conn, "all", "all", "blue_*", false), vec![1]);
+
+        // -inpool:false must negate inpool:false (matching only items in a pool)
+        conn.execute("INSERT INTO post_pools (source_id, pool_id) VALUES ('101', 99)", []).unwrap();
+        assert_eq!(query_item_ids(&conn, "all", "all", "-inpool:false", false), vec![1]);
+
+        // Semver prerelease comparison: 0.6.0-beta.1 < 0.6.0
+        assert!(is_newer_version("0.6.0-beta.1", "0.6.0"));
+        assert!(!is_newer_version("0.6.0", "0.6.0-beta.1"));
+    }
+
+    #[test]
     #[ignore]
     fn perf_benchmark_suite() {
         use std::io::{Read, Write};

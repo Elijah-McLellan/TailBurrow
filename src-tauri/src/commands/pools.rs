@@ -44,6 +44,7 @@ struct PoolPostMeta {
 
 static POOL_POST_CACHE: LazyLock<Mutex<HashMap<i64, Vec<PoolPostMeta>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static POOLS_CACHE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn pool_post_meta(post: &serde_json::Value) -> Option<PoolPostMeta> {
     let id = post.get("id").and_then(|v| v.as_i64())?;
@@ -134,7 +135,7 @@ static MEDIA_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 });
-static MEDIA_DOWNLOAD_LIMIT: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(6));
+static MEDIA_DOWNLOAD_LIMIT: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(16));
 pub(super) static MEDIA_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[tauri::command]
@@ -320,7 +321,14 @@ pub async fn check_posts_for_pools(app: AppHandle, ids: Vec<i64>) -> Result<Vec<
         }
     }
 
-    // Mark ALL requested IDs as scanned (even those not returned / with no pools)
+    // Mark ALL requested IDs as scanned (even deleted/unavailable posts not returned by e621)
+    for req_id in &ids {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
+            params![req_id.to_string()],
+        );
+    }
+
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
     Ok(pool_ids.into_iter().collect())
@@ -569,7 +577,7 @@ pub(super) async fn sync_new_pools_to_cache(app: &AppHandle, candidate_pool_ids:
         return Ok(0);
     }
     let _guard = AtomicCounterGuard::new(&ACTIVE_POOL_SYNCS);
-    if !ALLOW_APP_CLOSE.load(Ordering::Relaxed) {
+    if !is_shutdown_requested() {
         POOL_SYNC_CANCEL_REQUESTED.store(false, Ordering::SeqCst);
     }
 
@@ -621,8 +629,14 @@ pub(super) async fn sync_new_pools_to_cache(app: &AppHandle, candidate_pool_ids:
 
     let added_count = fetched_all.len();
     if added_count > 0 {
-        let merged = merge_pools_preserving_exact_counts(existing, fetched_all);
-        let _ = save_pools_cache(app.clone(), merged.clone());
+        // Reload pools_cache.json right before merging under POOLS_CACHE_LOCK so concurrent updates are never clobbered
+        let merged = {
+            let _cache_guard = POOLS_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let latest_existing = load_pools_cache(app.clone()).unwrap_or(existing);
+            let merged = merge_pools_preserving_exact_counts(latest_existing, fetched_all);
+            let _ = save_pools_cache(app.clone(), merged.clone());
+            merged
+        };
         let _ = app.emit("pools-updated", &merged);
     }
 

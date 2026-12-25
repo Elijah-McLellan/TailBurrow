@@ -9,6 +9,7 @@ type RuffleStatus = {
 };
 
 interface SwfViewerProps {
+  itemId: number;
   fileRel: string;
   source?: string;
   sourceId?: string;
@@ -17,6 +18,7 @@ interface SwfViewerProps {
 }
 
 export function SwfViewer({
+  itemId,
   fileRel,
   source,
   sourceId,
@@ -57,7 +59,7 @@ export function SwfViewer({
   const openDefaultApp = async () => {
     setError(null);
     try {
-      await invoke("open_library_file", { fileRel });
+      await invoke("open_library_file", { itemId });
     } catch (e) {
       setError(String(e));
     }
@@ -66,7 +68,7 @@ export function SwfViewer({
   const revealInFolder = async () => {
     setError(null);
     try {
-      await invoke("reveal_library_file", { fileRel });
+      await invoke("reveal_library_file", { itemId });
     } catch (e) {
       setError(String(e));
     }

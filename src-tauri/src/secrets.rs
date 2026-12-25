@@ -84,15 +84,16 @@ fn decrypt_legacy_v1(ciphertext_b64: &str) -> Result<String, String> {
 pub fn init(library_root: PathBuf) {
     let dir = library_root.join(".cache");
     let _ = std::fs::create_dir_all(&dir);
-    *SECRETS_DIR.lock().unwrap() = Some(dir);
+    if let Ok(mut guard) = SECRETS_DIR.lock() {
+        *guard = Some(dir);
+    }
 }
 
-fn secrets_file() -> Result<PathBuf, String> {
-    SECRETS_DIR
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone()
-        .ok_or_else(|| "Secrets storage not initialized".to_string())
+/// Clear active secrets storage directory (e.g. when unloading a library or on DB init failure)
+pub fn clear() {
+    if let Ok(mut guard) = SECRETS_DIR.lock() {
+        *guard = None;
+    }
 }
 
 fn load_all_from_dir(dir: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
@@ -102,14 +103,19 @@ fn load_all_from_dir(dir: &Path) -> Result<serde_json::Map<String, serde_json::V
     }
     let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Ok(serde_json::Map::new());
+    }
 
     // Try v2 (random-nonce AES-GCM) format first
     if let Some(v2_b64) = trimmed.strip_prefix(V2_PREFIX) {
-        if let Ok(plaintext) = decrypt_v2(v2_b64) {
-            if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&plaintext) {
-                return Ok(map);
-            }
-        }
+        let plaintext = decrypt_v2(v2_b64)?;
+        let serde_json::Value::Object(map) = serde_json::from_str(&plaintext)
+            .map_err(|e| format!("Corrupted v2 secrets JSON: {e}"))?
+        else {
+            return Err("Corrupted v2 secrets payload: expected JSON object".to_string());
+        };
+        return Ok(map);
     }
 
     // Try legacy v1 (static-nonce AES-GCM) and transparently upgrade to v2
@@ -126,8 +132,7 @@ fn load_all_from_dir(dir: &Path) -> Result<serde_json::Map<String, serde_json::V
         return Ok(map);
     }
 
-    // Can't read it — start fresh
-    Ok(serde_json::Map::new())
+    Err("Failed to decrypt or parse secrets.json; refusing to overwrite existing secrets.".to_string())
 }
 
 fn save_all_to_dir(
@@ -162,26 +167,35 @@ fn save_all_to_dir(
 }
 
 pub fn set_secret(key: &str, value: &str) -> Result<(), String> {
-    let dir = secrets_file()?;
-    let mut map = load_all_from_dir(&dir)?;
+    let guard = SECRETS_DIR.lock().map_err(|e| e.to_string())?;
+    let dir = guard
+        .as_ref()
+        .ok_or_else(|| "Secrets storage not initialized".to_string())?;
+    let mut map = load_all_from_dir(dir)?;
     map.insert(
         key.to_string(),
         serde_json::Value::String(value.to_string()),
     );
-    save_all_to_dir(&dir, &map)
+    save_all_to_dir(dir, &map)
 }
 
 pub fn get_secret(key: &str) -> Result<Option<String>, String> {
-    let dir = secrets_file()?;
-    let map = load_all_from_dir(&dir)?;
+    let guard = SECRETS_DIR.lock().map_err(|e| e.to_string())?;
+    let dir = guard
+        .as_ref()
+        .ok_or_else(|| "Secrets storage not initialized".to_string())?;
+    let map = load_all_from_dir(dir)?;
     Ok(map.get(key).and_then(|v| v.as_str()).map(|s| s.to_string()))
 }
 
 pub fn delete_secret(key: &str) -> Result<(), String> {
-    let dir = secrets_file()?;
-    let mut map = load_all_from_dir(&dir)?;
+    let guard = SECRETS_DIR.lock().map_err(|e| e.to_string())?;
+    let dir = guard
+        .as_ref()
+        .ok_or_else(|| "Secrets storage not initialized".to_string())?;
+    let mut map = load_all_from_dir(dir)?;
     map.remove(key);
-    save_all_to_dir(&dir, &map)
+    save_all_to_dir(dir, &map)
 }
 
 #[cfg(test)]

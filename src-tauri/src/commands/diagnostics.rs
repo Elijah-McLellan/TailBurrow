@@ -32,6 +32,18 @@ pub(super) fn record_diagnostic_event(category: &str, duration_ms: u64, detail: 
     }
 }
 
+pub(crate) fn init_diagnostics_from_db(conn: &Connection) {
+    let enabled = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'diagnostics_enabled'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
+    DIAGNOSTICS_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
 #[tauri::command]
 pub fn get_diagnostics_enabled(app: AppHandle) -> Result<bool, String> {
     let enabled = match open_reader_for_app(&app) {
@@ -87,14 +99,18 @@ pub async fn get_diagnostic_report(app: AppHandle) -> Result<String, String> {
             .map(|n| n.get())
             .unwrap_or(1);
         let (av1_decoder, vaapi) = probe_linux_video_decoders();
-        let ffmpeg_ok = std::process::Command::new("ffmpeg")
+        let mut ffmpeg_cmd = std::process::Command::new("ffmpeg");
+        ffmpeg_cmd
             .arg("-version")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            .stderr(std::process::Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            ffmpeg_cmd.creation_flags(0x08000000);
+        }
+        let ffmpeg_ok = ffmpeg_cmd.status().map(|s| s.success()).unwrap_or(false);
 
         let db_summary = match open_reader_for_app(&app) {
             Ok((root, conn)) => {

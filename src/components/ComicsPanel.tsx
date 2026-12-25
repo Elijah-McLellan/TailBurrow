@@ -333,7 +333,7 @@ export function ComicsPanel({
                 <p className="text-sm mt-2">Favorite more posts from this pool on e621</p>
               </div>
             ) : readingMode === "single" ? (
-              <div className="min-h-full flex flex-col items-center justify-center pt-20 pb-16 px-4 relative">
+              <div className="min-h-full flex flex-col items-center justify-start pt-2 pb-16 px-4 relative">
                 {poolPosts[currentPageIndex] && (
                   <ComicPage
                     key={`${poolPosts[currentPageIndex].source_id}-${poolPosts[currentPageIndex].position}`}

@@ -48,12 +48,13 @@ import type { ActiveProgressTask } from "./components/TaskProgressDock";
 import { SafeShutdownModal } from "./components/SafeShutdownModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { FooterBar } from "./components/FooterBar";
+import { DebugOverlay } from "./components/DebugOverlay";
 
 type SettingsTab = 'general' | 'credentials' | 'security' | 'maintenance' | 'stats';
 
 function FavoritesViewerInner() {
   const { toasts, toast, dismissToast } = useToast();
-  const lock = useAppLock();
+  const lock = useAppLock(toast);
   const lib = useLibraryData(lock.safeMode);
   const sync = useSyncState(lib.loadData);
 
@@ -98,6 +99,12 @@ function FavoritesViewerInner() {
   const [feedSearchQuery, setFeedSearchQuery] = useState('');
   const [feedSearchResults, setFeedSearchResults] = useState<E621Post[]>([]);
   const [feedSearchLoading, setFeedSearchLoading] = useState(false);
+  const [feedSearchLoadingMore, setFeedSearchLoadingMore] = useState(false);
+  const [feedSearchPaging, setFeedSearchPaging] = useState<FeedPagingState>({ beforeId: null, page: 1, done: false });
+  const feedSearchLoadingRef = useRef(false);
+  const feedSearchPagingRef = useRef<FeedPagingState>({ beforeId: null, page: 1, done: false });
+  useEffect(() => { feedSearchPagingRef.current = feedSearchPaging; }, [feedSearchPaging]);
+  const [feedFullscreenVideoSrc, setFeedFullscreenVideoSrc] = useState("");
   const [selectedFeedPost, setSelectedFeedPost] = useState<E621Post | null>(null);
   const [feedPostIndex, setFeedPostIndex] = useState(0);
   const [feedDetailOpen, setFeedDetailOpen] = useState(false);
@@ -149,6 +156,9 @@ function FavoritesViewerInner() {
     invalidateFeed(feedId);
   }, [feeds, saveFeeds, invalidateFeed]);
 
+  const usesNumericOrderPaging = (q: string) =>
+    /\border:(?!id(?:_desc)?\b)\S+/i.test(q);
+
   const fetchFeedPosts = useCallback(async (feedId: number, query: string, opts?: { reset?: boolean }) => {
     const reset = opts?.reset ?? false;
     const keepDetailOpen = feedDetailOpen;
@@ -162,7 +172,15 @@ function FavoritesViewerInner() {
     loadingFeedsRef.current = { ...loadingFeedsRef.current, [feedId]: true };
     setLoadingFeeds(prev => ({ ...prev, [feedId]: true }));
     try {
-      const pageParam = (!reset && currentPaging?.beforeId) ? `b${currentPaging.beforeId}` : "1";
+      const numericMode = usesNumericOrderPaging(query);
+      const nextPageNum = reset ? 1 : ((currentPaging?.page ?? 1) + 1);
+      const pageParam = reset
+        ? "1"
+        : numericMode
+        ? String(nextPageNum)
+        : currentPaging?.beforeId
+        ? `b${currentPaging.beforeId}`
+        : String(nextPageNum);
       const safeQuery = lock.safeMode ? query.split(/\s+/).filter(t => !/^-?rating:/.test(t)).concat("rating:s").join(" ") : query;
       const data = await invoke<{ posts: E621Post[] }>("e621_fetch_posts", { tags: safeQuery, limit: FEED_PAGE_LIMIT, page: pageParam });
       const rawPosts = data.posts || [];
@@ -172,14 +190,26 @@ function FavoritesViewerInner() {
         const pTags = [...post.tags.general, ...post.tags.species, ...post.tags.character, ...post.tags.artist, ...post.tags.copyright, ...post.tags.meta, ...post.tags.lore];
         return !pTags.some((t) => blTags.includes(t));
       });
+      let addedNew = 0;
       setFeedPosts(prev => {
         const existing = reset ? [] : (prev[feedId] || []);
+        const prevCount = existing.length;
         const uniqueMap = new Map<number, E621Post>();
         [...existing, ...filteredPosts].forEach((p) => uniqueMap.set(p.id, p));
-        return { ...prev, [feedId]: Array.from(uniqueMap.values()) };
+        const merged = Array.from(uniqueMap.values());
+        addedNew = merged.length - prevCount;
+        return { ...prev, [feedId]: merged };
       });
       const minId = rawPosts.reduce((m, p) => Math.min(m, p.id), Number.POSITIVE_INFINITY);
-      setFeedPaging(prev => ({ ...prev, [feedId]: { beforeId: minId !== Number.POSITIVE_INFINITY ? minId : (prev[feedId]?.beforeId ?? null), done: rawPosts.length < FEED_PAGE_LIMIT } }));
+      const nextBeforeId = minId !== Number.POSITIVE_INFINITY
+        ? (reset ? minId : Math.min(minId, currentPaging?.beforeId ?? minId))
+        : (currentPaging?.beforeId ?? null);
+      // Do not mark done prematurely when a page has slightly fewer than FEED_PAGE_LIMIT items
+      // due to deleted/hidden posts on e621; only stop when e621 returns 0 posts or no new posts.
+      const isDone = rawPosts.length === 0 || (!reset && addedNew === 0 && rawPosts.length < FEED_PAGE_LIMIT / 2);
+      const nextPaging: FeedPagingState = { beforeId: nextBeforeId, page: nextPageNum, done: isDone };
+      feedPagingRef.current = { ...feedPagingRef.current, [feedId]: nextPaging };
+      setFeedPaging(prev => ({ ...prev, [feedId]: nextPaging }));
       if (reset && keepDetailOpen) {
         setFeedPostIndex(0);
         setSelectedFeedPost(filteredPosts[0] ?? null);
@@ -193,22 +223,46 @@ function FavoritesViewerInner() {
     }
   }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, blacklist, feedDetailOpen, toast]);
 
-  const searchFeedPosts = useCallback(async (query: string) => {
+  const searchFeedPosts = useCallback(async (query: string, opts?: { loadMore?: boolean }) => {
+    const loadMore = opts?.loadMore ?? false;
     if (!sync.e621CredInfo.username || !sync.e621CredInfo.has_api_key) {
       if (!sync.credWarned) { toast("Set e621 credentials in Settings first.", "error"); sync.setCredWarned(true); }
       return;
     }
     const q = query.trim();
     if (!q) return;
+    if (loadMore) {
+      if (feedSearchLoadingRef.current || feedSearchPagingRef.current.done || /\border:random\b/i.test(q)) return;
+      feedSearchLoadingRef.current = true;
+      setFeedSearchLoadingMore(true);
+    } else {
+      const keepDetailOpen = feedDetailOpen;
+      setFeedSearchQuery(q);
+      setFeedSearchLoading(true);
+      setFeedSearchResults([]);
+      setSelectedFeedId(null);
+      setFeedPostIndex(0);
+      feedSearchLoadingRef.current = true;
+      const initialPaging: FeedPagingState = { beforeId: null, page: 1, done: false };
+      feedSearchPagingRef.current = initialPaging;
+      setFeedSearchPaging(initialPaging);
+      void keepDetailOpen;
+    }
+
     const keepDetailOpen = feedDetailOpen;
-    setFeedSearchQuery(q);
-    setFeedSearchLoading(true);
-    setFeedSearchResults([]);
-    setSelectedFeedId(null);
-    setFeedPostIndex(0);
     try {
+      const numericMode = usesNumericOrderPaging(q);
+      const prevPaging = feedSearchPagingRef.current;
+      const nextPageNum = loadMore ? ((prevPaging.page ?? 1) + 1) : 1;
+      const pageParam = !loadMore
+        ? "1"
+        : numericMode
+        ? String(nextPageNum)
+        : prevPaging.beforeId
+        ? `b${prevPaging.beforeId}`
+        : String(nextPageNum);
       const safeQuery = lock.safeMode ? q.split(/\s+/).filter(t => !/^-?rating:/.test(t)).concat("rating:s").join(" ") : q;
-      const data = await invoke<{ posts: E621Post[] }>("e621_fetch_posts", { tags: safeQuery, limit: FEED_PAGE_LIMIT, page: "1" });
+      const data = await invoke<{ posts: E621Post[] }>("e621_fetch_posts", { tags: safeQuery, limit: FEED_PAGE_LIMIT, page: pageParam });
       const rawPosts = data.posts || [];
       const blTags = blacklist?.toLowerCase().split(/[\s\n]+/).filter(Boolean) || [];
       const filteredPosts = rawPosts.filter((post) => {
@@ -216,13 +270,31 @@ function FavoritesViewerInner() {
         const pTags = [...post.tags.general, ...post.tags.species, ...post.tags.character, ...post.tags.artist, ...post.tags.copyright, ...post.tags.meta, ...post.tags.lore];
         return !pTags.some((t) => blTags.includes(t));
       });
-      setFeedSearchResults(filteredPosts);
-      if (keepDetailOpen) setSelectedFeedPost(filteredPosts[0] ?? null);
+      let addedNew = 0;
+      setFeedSearchResults(prev => {
+        const base = loadMore ? prev : [];
+        const uniqueMap = new Map<number, E621Post>();
+        [...base, ...filteredPosts].forEach((p) => uniqueMap.set(p.id, p));
+        const merged = Array.from(uniqueMap.values());
+        addedNew = merged.length - base.length;
+        return merged;
+      });
+      const minId = rawPosts.reduce((m, p) => Math.min(m, p.id), Number.POSITIVE_INFINITY);
+      const nextBeforeId = minId !== Number.POSITIVE_INFINITY
+        ? (!loadMore ? minId : Math.min(minId, prevPaging.beforeId ?? minId))
+        : prevPaging.beforeId;
+      const isDone = rawPosts.length === 0 || (loadMore && addedNew === 0 && rawPosts.length < FEED_PAGE_LIMIT / 2);
+      const nextPaging: FeedPagingState = { beforeId: nextBeforeId, page: nextPageNum, done: isDone };
+      feedSearchPagingRef.current = nextPaging;
+      setFeedSearchPaging(nextPaging);
+      if (!loadMore && keepDetailOpen) setSelectedFeedPost(filteredPosts[0] ?? null);
     } catch (e) {
-      if (keepDetailOpen) setSelectedFeedPost(null);
+      if (!loadMore && keepDetailOpen) setSelectedFeedPost(null);
       toast("Search error: " + (e instanceof Error ? e.message : String(e)), "error");
     } finally {
+      feedSearchLoadingRef.current = false;
       setFeedSearchLoading(false);
+      setFeedSearchLoadingMore(false);
     }
   }, [sync.e621CredInfo, sync.credWarned, lock.safeMode, blacklist, feedDetailOpen, toast]);
 
@@ -385,6 +457,13 @@ function FavoritesViewerInner() {
   const comics = useComicsState(lib.itemsPerPage, toast);
   const updater = useUpdater(toast);
   const [devToolsEnabled, setDevToolsEnabled] = useState(() => localStorage.getItem('dev_tools_enabled') === 'true');
+  const [debugOverlayEnabled, setDebugOverlayEnabled] = useState(false);
+
+  useEffect(() => {
+    invoke<boolean>("get_diagnostics_enabled")
+      .then((v) => setDebugOverlayEnabled(!!v))
+      .catch(() => {});
+  }, [lib.libraryRoot]);
   useEffect(() => { localStorage.setItem('dev_tools_enabled', String(devToolsEnabled)); }, [devToolsEnabled]);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
 
@@ -574,6 +653,41 @@ function FavoritesViewerInner() {
       }
     };
   }, [selectedFeedPost?.id, feedViewerOverlay]);
+
+  // Proxy fullscreen Discover video through local MediaServer so looping plays smoothly from disk/RAM
+  useEffect(() => {
+    if (!feedViewerOverlay || !selectedFeedPost) {
+      setFeedFullscreenVideoSrc("");
+      return;
+    }
+    const isVid = selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4';
+    if (!isVid) {
+      setFeedFullscreenVideoSrc("");
+      return;
+    }
+    const mediaUrl = selectedFeedPost.file.url || selectedFeedPost.sample.url;
+    if (!mediaUrl) {
+      setFeedFullscreenVideoSrc("");
+      return;
+    }
+    let active = true;
+    invoke<string>("proxy_remote_media", { url: mediaUrl })
+      .then(async (localPath) => {
+        if (!active) return;
+        try {
+          const httpUrl = await invoke<string | null>("get_media_url", { path: localPath });
+          if (active && httpUrl) {
+            setFeedFullscreenVideoSrc(httpUrl);
+            return;
+          }
+        } catch { /* fall through */ }
+        if (active) setFeedFullscreenVideoSrc(mediaUrl);
+      })
+      .catch(() => {
+        if (active) setFeedFullscreenVideoSrc(mediaUrl);
+      });
+    return () => { active = false; };
+  }, [feedViewerOverlay, selectedFeedPost?.id]);
 
   // Auto-load more when near end in single view
   useEffect(() => {
@@ -1172,9 +1286,49 @@ function FavoritesViewerInner() {
                             placeholder={lib.selectedTags.length === 0 ? "Search tags, ~or, score:>50, artist:..., has:pool" : ""}
                             title="Operators: -tag, ~tag1 ~tag2 (OR), wildcard*, score:>50, score:10..100, favs:>20, artist:name, species:name, type:video, ext:png, has:pool, pool:123"
                             value={lib.searchTags}
+                            onPaste={(e) => {
+                              const pasted = e.clipboardData.getData("text");
+                              if (/\s/.test(pasted)) {
+                                e.preventDefault();
+                                const combined = `${lib.searchTags} ${pasted}`.trim();
+                                const tokens = combined
+                                  .split(/\s+/)
+                                  .map((t) => t.trim().toLowerCase())
+                                  .filter(Boolean);
+                                if (tokens.length > 0) {
+                                  lib.pendingTagSearchRef.current = true;
+                                  lib.setSelectedTags((prev) => {
+                                    const next = [...prev];
+                                    for (const tok of tokens) {
+                                      if (!next.includes(tok)) next.push(tok);
+                                    }
+                                    return next;
+                                  });
+                                }
+                                lib.setSearchTags("");
+                                lib.setShowSuggestions(false);
+                              }
+                            }}
                             onChange={(e) => {
                               const val = e.target.value;
-                              if (val.endsWith(' ')) { const tag = val.trim().toLowerCase(); if (tag && !lib.selectedTags.includes(tag)) lib.setSelectedTags(prev => [...prev, tag]); lib.setSearchTags(''); lib.setShowSuggestions(false); }
+                              if (/\s/.test(val)) {
+                                const parts = val.split(/\s+/);
+                                const endsWithSpace = /\s$/.test(val);
+                                const trailing = endsWithSpace ? "" : (parts.pop() ?? "");
+                                const committed = parts.map((t) => t.trim().toLowerCase()).filter(Boolean);
+                                if (committed.length > 0) {
+                                  lib.pendingTagSearchRef.current = true;
+                                  lib.setSelectedTags((prev) => {
+                                    const next = [...prev];
+                                    for (const tok of committed) {
+                                      if (!next.includes(tok)) next.push(tok);
+                                    }
+                                    return next;
+                                  });
+                                }
+                                lib.setSearchTags(trailing);
+                                lib.setShowSuggestions(false);
+                              }
                               else { lib.setSearchTags(val); if (lib.suggestionTimeoutRef.current) clearTimeout(lib.suggestionTimeoutRef.current); lib.suggestionTimeoutRef.current = setTimeout(() => lib.fetchTagSuggestions(val.trim()), 400); }
                             }}
                             onFocus={() => { if (lib.searchTags.trim().length >= 2) lib.fetchTagSuggestions(lib.searchTags.trim()); }}
@@ -1185,7 +1339,27 @@ function FavoritesViewerInner() {
                                 if (e.key === 'ArrowUp') { e.preventDefault(); lib.setSelectedSuggestionIndex(prev => Math.max(prev - 1, -1)); return; }
                                 if (e.key === 'Tab' && lib.selectedSuggestionIndex >= 0) { e.preventDefault(); const tag = lib.tagSuggestions[lib.selectedSuggestionIndex].name; if (!lib.selectedTags.includes(tag)) { lib.pendingTagSearchRef.current = true; lib.setSelectedTags(prev => [...prev, tag]); } lib.setSearchTags(''); lib.setShowSuggestions(false); return; }
                               }
-                              if (e.key === 'Enter') { e.preventDefault(); const tag = lib.selectedSuggestionIndex >= 0 && lib.showSuggestions ? lib.tagSuggestions[lib.selectedSuggestionIndex].name : lib.searchTags.trim().toLowerCase(); if (tag && !lib.selectedTags.includes(tag)) { lib.pendingTagSearchRef.current = true; lib.setSelectedTags(prev => [...prev, tag]); lib.setSearchTags(''); } else if (!tag) { lib.setSearchTags(''); lib.setSelectedItemIds(new Set()); lib.setHasMoreItems(true); lib.setLastClickedIndex(null); if (libraryGridRef.current) libraryGridRef.current.scrollTop = 0; lib.loadData(false, { resetView: true }); } lib.setShowSuggestions(false); }
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const raw = lib.selectedSuggestionIndex >= 0 && lib.showSuggestions
+                                  ? lib.tagSuggestions[lib.selectedSuggestionIndex].name
+                                  : lib.searchTags.trim().toLowerCase();
+                                const tokens = raw.split(/\s+/).filter(Boolean);
+                                if (tokens.length > 0) {
+                                  lib.pendingTagSearchRef.current = true;
+                                  lib.setSelectedTags((prev) => {
+                                    const next = [...prev];
+                                    for (const tok of tokens) {
+                                      if (!next.includes(tok)) next.push(tok);
+                                    }
+                                    return next;
+                                  });
+                                  lib.setSearchTags('');
+                                } else {
+                                  lib.setSearchTags(''); lib.setSelectedItemIds(new Set()); lib.setHasMoreItems(true); lib.setLastClickedIndex(null); if (libraryGridRef.current) libraryGridRef.current.scrollTop = 0; lib.loadData(false, { resetView: true });
+                                }
+                                lib.setShowSuggestions(false);
+                              }
                               if (e.key === 'Escape') lib.setShowSuggestions(false);
                               if (e.key === 'Backspace' && lib.searchTags === '' && lib.selectedTags.length > 0) { lib.pendingTagSearchRef.current = true; lib.setSelectedTags(prev => prev.slice(0, -1)); }
                             }}
@@ -1295,11 +1469,15 @@ function FavoritesViewerInner() {
                 <div className="absolute inset-0 scale-110 blur-2xl opacity-15" style={{ backgroundImage: `url(${selectedFeedPost.preview.url || selectedFeedPost.sample.url || selectedFeedPost.file.url || ''})`, backgroundSize: 'cover', backgroundPosition: 'center' }} />
               )}
               {selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4' ? (
-                <video ref={feedFullscreenVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls={showHud} autoPlay playsInline muted={lock.globalMute || autoMuteVideos}
+                feedFullscreenVideoSrc ? (
+                <video ref={feedFullscreenVideoRef} key={`${selectedFeedPost.id}-${feedFullscreenVideoSrc}`} src={feedFullscreenVideoSrc} controls={showHud} autoPlay playsInline muted={lock.globalMute || autoMuteVideos}
                   className="w-full h-full object-contain"
                   onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; const shouldMute = lock.globalMute || autoMuteVideos; vid.muted = shouldMute; if (!shouldMute) vid.volume = 1.0; if (savedFeedVideoTimeRef.current > 0) { vid.currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
                   onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
                   onEnded={(e) => { if (waitForVideoEnd && feedSlideshow) goToNextFeedPost(); else restartVideoCleanly(e.currentTarget); }} />
+                ) : (
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" />
+                )
               ) : (
                 <img key={selectedFeedPost.id} src={selectedFeedPost.sample.url || selectedFeedPost.file.url || ''} alt=""
                   className={`w-full h-full object-contain transition-opacity duration-200 ${feedFadeIn ? "opacity-100" : "opacity-0"}`}
@@ -1463,6 +1641,8 @@ function FavoritesViewerInner() {
           feedSearchQuery={feedSearchQuery}
           feedSearchResults={feedSearchResults}
           feedSearchLoading={feedSearchLoading}
+          feedSearchLoadingMore={feedSearchLoadingMore}
+          feedSearchDone={feedSearchPaging.done}
           feedDetailOpen={feedDetailOpen}
           feedDetailWidth={feedDetailWidth}
           selectedFeedPost={selectedFeedPost}
@@ -1667,6 +1847,8 @@ function FavoritesViewerInner() {
         setHealthRepairStatus={setHealthRepairProgress}
         devToolsEnabled={devToolsEnabled}
         setDevToolsEnabled={setDevToolsEnabled}
+        debugOverlayEnabled={debugOverlayEnabled}
+        setDebugOverlayEnabled={setDebugOverlayEnabled}
         autoCheckUpdates={updater.autoCheckUpdates}
         setAutoCheckUpdates={updater.setAutoCheckUpdates}
         updateInfo={updater.updateInfo}
@@ -1817,6 +1999,15 @@ function FavoritesViewerInner() {
         onExportZip={exportItemsAsZip}
         onOpenExternalUrl={openExternalUrl}
         onTrash={trashItemFromMenu}
+      />
+
+      <DebugOverlay
+        enabled={debugOverlayEnabled && !viewerOverlay && !feedViewerOverlay}
+        onDisable={async () => {
+          setDebugOverlayEnabled(false);
+          try { await invoke("set_diagnostics_enabled", { enabled: false }); } catch { /* ignore */ }
+        }}
+        toast={toast}
       />
 
       <FooterBar

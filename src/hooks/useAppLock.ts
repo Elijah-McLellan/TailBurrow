@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { useToast } from "./useToast";
 
 interface UseAppLockReturn {
   isLocked: boolean;
@@ -31,7 +30,9 @@ interface UseAppLockReturn {
   setIsLockedTrue: () => void;
 }
 
-export function useAppLock(): UseAppLockReturn {
+export function useAppLock(
+  toast: (message: string, type?: "info" | "error" | "success") => void,
+): UseAppLockReturn {
   const [isLocked, setIsLocked] = useState(true);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
@@ -43,7 +44,6 @@ export function useAppLock(): UseAppLockReturn {
   const [safePinInput, setSafePinInput] = useState('');
   const [globalMute, setGlobalMute] = useState(true);
   const [lockChecked, setLockChecked] = useState(false);
-  const { toast } = useToast();
 
   const handleUnlock = useCallback(async () => {
     setPinError('');

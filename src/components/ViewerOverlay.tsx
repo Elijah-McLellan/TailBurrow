@@ -6,7 +6,7 @@ import { restartVideoCleanly } from "../helpers";
 import { SwfViewer } from "./SwfViewer";
 
 interface ViewerOverlayProps {
-  currentItem: { url: string; thumbUrl?: string; ext?: string; file_rel?: string; source?: string; source_id?: string } | null;
+  currentItem: { item_id?: number; url: string; thumbUrl?: string; ext?: string; file_rel?: string; source?: string; source_id?: string } | null;
   viewerOverlay: boolean;
   fadeIn: boolean;
   setImageLoading: (v: boolean) => void;
@@ -112,8 +112,9 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
               style={{ backgroundImage: `url(${currentItem.thumbUrl || currentItem.url})`, backgroundSize: 'cover', backgroundPosition: 'center' }}
             />
           )}
-          {(currentItem.ext || "").toLowerCase() === "swf" && currentItem.file_rel ? (
+          {(currentItem.ext || "").toLowerCase() === "swf" && currentItem.file_rel && currentItem.item_id !== undefined ? (
             <SwfViewer
+              itemId={currentItem.item_id}
               fileRel={currentItem.file_rel}
               source={currentItem.source}
               sourceId={currentItem.source_id}

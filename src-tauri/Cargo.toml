@@ -44,7 +44,7 @@ base64 = "0.22"
 parking_lot = "0.12"
 chromiumoxide = { version = "0.9", optional = true }
 futures = { version = "0.3", optional = true }
-arboard = { version = "3", features = ["image-data"] }
+arboard = { version = "3", features = ["image-data", "wayland-data-control"] }
 zip = { version = "2", default-features = false }
 
 [profile.dev.package.image]

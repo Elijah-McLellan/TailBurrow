@@ -203,6 +203,7 @@ pub fn empty_trash(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn clear_library_root(app: tauri::AppHandle) -> Result<(), String> {
+    request_cancel_all_background_tasks(&app);
     config::save_config(&app, &config::AppConfig { library_root: None })?;
 
     if let Ok(config_dir) = app.path().app_config_dir() {
@@ -212,6 +213,7 @@ pub fn clear_library_root(app: tauri::AppHandle) -> Result<(), String> {
         }
     }
 
+    crate::secrets::clear();
     let pool = app.state::<db::DbPool>();
     pool.clear();
     app.state::<crate::media_server::MediaServer>().set_root(None);
@@ -221,33 +223,39 @@ pub fn clear_library_root(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub fn update_item_tags(app: tauri::AppHandle, item_id: i64, tags: Vec<String>) -> Result<(), String> {
-    with_db(&app, |conn| {
-        conn.execute("DELETE FROM item_tags WHERE item_id = ?", [item_id])
-            .map_err(|e| e.to_string())?;
+    let root = get_root(&app)?;
+    let mut conn = db::open(&library::db_path(&root))?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
 
-        for tag in &tags {
-            let clean_tag = tag.trim().to_lowercase();
-            if clean_tag.is_empty() { continue; }
+    tx.execute("DELETE FROM item_tags WHERE item_id = ?", [item_id])
+        .map_err(|e| e.to_string())?;
 
-            conn.execute(
-                "INSERT OR IGNORE INTO tags (name, type) VALUES (?, 'general')",
-                [&clean_tag]
-            ).map_err(|e| e.to_string())?;
-
-            let tag_id: i64 = conn.query_row(
-                "SELECT tag_id FROM tags WHERE name = ?",
-                [&clean_tag],
-                |row| row.get(0)
-            ).map_err(|e| e.to_string())?;
-
-            conn.execute(
-                "INSERT INTO item_tags (item_id, tag_id) VALUES (?, ?)",
-                [item_id, tag_id]
-            ).map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    for tag in &tags {
+        let clean_tag = tag.trim().to_lowercase();
+        if clean_tag.is_empty() || !seen.insert(clean_tag.clone()) {
+            continue;
         }
 
-        Ok(())
-    })
+        tx.execute(
+            "INSERT OR IGNORE INTO tags (name, type) VALUES (?, 'general')",
+            [&clean_tag],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let tag_id: i64 = tx
+            .query_row("SELECT tag_id FROM tags WHERE name = ?", [&clean_tag], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+
+        tx.execute(
+            "INSERT OR IGNORE INTO item_tags (item_id, tag_id) VALUES (?, ?)",
+            [item_id, tag_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -287,31 +295,65 @@ pub fn update_item_rating(app: tauri::AppHandle, item_id: i64, rating: String) -
 
 #[tauri::command]
 pub fn update_item_sources(app: tauri::AppHandle, item_id: i64, sources: Vec<String>) -> Result<(), String> {
-    with_db(&app, |conn| {
-        conn.execute("DELETE FROM item_sources WHERE item_id = ?", [item_id])
-            .map_err(|e| e.to_string())?;
+    let root = get_root(&app)?;
+    let mut conn = db::open(&library::db_path(&root))?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
 
-        for url in &sources {
-            let clean_url = url.trim();
-            if clean_url.is_empty() { continue; }
+    tx.execute("DELETE FROM item_sources WHERE item_id = ?", [item_id])
+        .map_err(|e| e.to_string())?;
 
-            conn.execute("INSERT OR IGNORE INTO sources (url) VALUES (?)", [clean_url])
-                .map_err(|e| e.to_string())?;
-            
-            let source_row_id: i64 = conn.query_row(
-                "SELECT source_row_id FROM sources WHERE url = ?", 
-                [clean_url], 
-                |r| r.get(0)
-            ).map_err(|e| e.to_string())?;
-
-            conn.execute(
-                "INSERT INTO item_sources (item_id, source_row_id) VALUES (?, ?)", 
-                [item_id, source_row_id]
-            ).map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    for url in &sources {
+        let clean_url = url.trim();
+        if clean_url.is_empty() || !seen.insert(clean_url.to_string()) {
+            continue;
         }
 
-        Ok(())
-    })
+        tx.execute("INSERT OR IGNORE INTO sources (url) VALUES (?)", [clean_url])
+            .map_err(|e| e.to_string())?;
+
+        let source_row_id: i64 = tx
+            .query_row("SELECT source_row_id FROM sources WHERE url = ?", [clean_url], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+
+        tx.execute(
+            "INSERT OR IGNORE INTO item_sources (item_id, source_row_id) VALUES (?, ?)",
+            [item_id, source_row_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn escape_like_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn wildcard_to_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '*' => out.push('%'),
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn parse_numeric_filter(
@@ -410,7 +452,7 @@ fn compile_search_term(
     } else if lower == "has:pool" || lower == "inpool:true" {
         Some("EXISTS (SELECT 1 FROM post_pools pp WHERE pp.source_id = i.source_id AND i.source = 'e621')".to_string())
     } else if lower == "inpool:false" {
-        return Some("NOT EXISTS (SELECT 1 FROM post_pools pp WHERE pp.source_id = i.source_id AND i.source = 'e621')".to_string());
+        Some("NOT EXISTS (SELECT 1 FROM post_pools pp WHERE pp.source_id = i.source_id AND i.source = 'e621')".to_string())
     } else if lower == "has:parent" {
         Some("i.parent_id IS NOT NULL".to_string())
     } else if lower == "has:children" {
@@ -440,12 +482,12 @@ fn compile_search_term(
                     return None;
                 }
                 if val.contains('*') {
-                    params_store.push(val.replace('*', "%"));
+                    params_store.push(wildcard_to_like(val));
                     let name_idx = params_store.len();
                     params_store.push(prefix.to_string());
                     let type_idx = params_store.len();
                     Some(format!(
-                        "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name LIKE ?{} AND t.type = ?{})",
+                        "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name LIKE ?{} ESCAPE '\\' AND t.type = ?{})",
                         name_idx, type_idx
                     ))
                 } else {
@@ -470,9 +512,9 @@ fn compile_search_term(
             }
         }
     } else if lower.contains('*') {
-        params_store.push(lower.replace('*', "%"));
+        params_store.push(wildcard_to_like(&lower));
         Some(format!(
-            "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name LIKE ?{})",
+            "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON it.tag_id = t.tag_id WHERE it.item_id = i.item_id AND t.name LIKE ?{} ESCAPE '\\')",
             params_store.len()
         ))
     } else {
@@ -681,29 +723,8 @@ pub async fn list_items(
     .map_err(|e| e.to_string())?
 }
 
-// Add this helper function
 pub fn generate_and_save_thumb(root: &std::path::Path, file_rel: &str) {
-    let path = root.join(file_rel);
-    let cache_dir = root.join(".cache").join("thumbs");
-    
-    // Create cache dir if missing
-    if !cache_dir.exists() {
-        let _ = std::fs::create_dir_all(&cache_dir);
-    }
-
-    let name_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
-    let thumb_path = cache_dir.join(format!("{}.jpg", name_hash));
-
-    if thumb_path.exists() { return; }
-
-    // Try to open and resize
-    if let Ok(img) = image::open(&path) {
-        let thumb = img.resize(400, u32::MAX, image::imageops::FilterType::Lanczos3);
-        let mut bytes: Vec<u8> = Vec::new();
-        if thumb.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageOutputFormat::Jpeg(70)).is_ok() {
-            let _ = std::fs::write(thumb_path, &bytes);
-        }
-    }
+    let _ = generate_thumbnail_sync(root, file_rel);
 }
 
 static RANDOM_SHUFFLE_SEED: LazyLock<Mutex<(i64, i64)>> = LazyLock::new(|| {
@@ -925,9 +946,16 @@ pub(super) fn generate_thumbnail_sync(
         return Ok(ThumbGenOutcome::Generated(thumb_path.to_string_lossy().to_string()));
     }
 
-    let path = root.join(file_rel);
-    if !path.exists() {
-        return Err(format!("Source file not found: {:?}", path));
+    let canon_root = root
+        .canonicalize()
+        .map_err(|e| format!("Invalid library root: {e}"))?;
+    let norm_rel = file_rel.replace('\\', "/");
+    let raw_path = root.join(&norm_rel);
+    let path = raw_path
+        .canonicalize()
+        .map_err(|_| format!("Source file not found: {:?}", raw_path))?;
+    if !path.starts_with(&canon_root) || !path.is_file() {
+        return Err("Refusing to thumbnail file outside library root".into());
     }
 
     let seq = THUMB_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -1086,6 +1114,48 @@ pub fn auto_clean_trash(app: tauri::AppHandle) {
     let _ = prune_expired_trash(&app);
 }
 
+fn collect_importable_files(paths: &[String]) -> Vec<PathBuf> {
+    fn walk(p: &std::path::Path, out: &mut Vec<PathBuf>) {
+        if p.is_file() {
+            out.push(p.to_path_buf());
+        } else if p.is_dir() {
+            if let Ok(entries) = fs::read_dir(p) {
+                for entry in entries.flatten() {
+                    walk(&entry.path(), out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for raw in paths {
+        walk(std::path::Path::new(raw), &mut out);
+    }
+    out
+}
+
+fn stream_md5_and_copy(src: &std::path::Path, dest: &std::path::Path) -> Result<String, String> {
+    let mut reader = fs::File::open(src)
+        .map_err(|e| format!("Failed to open {}: {}", src.display(), e))?;
+    let mut writer = fs::File::create(dest)
+        .map_err(|e| format!("Failed to create {}: {}", dest.display(), e))?;
+    let mut ctx = md5::Context::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read {}: {}", src.display(), e))?;
+        if n == 0 {
+            break;
+        }
+        ctx.consume(&buf[..n]);
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| format!("Failed to write {}: {}", dest.display(), e))?;
+    }
+    writer.flush().map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", ctx.compute()))
+}
+
 #[tauri::command]
 pub async fn import_local_files(
     app: AppHandle,
@@ -1094,145 +1164,166 @@ pub async fn import_local_files(
     rating: String,
     sources: Vec<String>,
 ) -> Result<usize, String> {
-    let root = get_root(&app)?;
-    library::ensure_layout(&root)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = get_root(&app)?;
+        library::ensure_layout(&root)?;
 
-    let media_dir = root.join("media");
-    let r = match rating.to_lowercase().as_str() {
-        "s" | "q" | "e" => rating.to_lowercase(),
-        _ => "s".to_string(),
-    };
+        let media_dir = root.join("media");
+        let tmp_dir = root.join(".cache").join("tmp");
+        let cache_thumbs = root.join(".cache").join("thumbs");
+        fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
 
-    let mut imported: usize = 0;
+        let r = match rating.to_lowercase().as_str() {
+            "s" | "q" | "e" => rating.to_lowercase(),
+            _ => "s".to_string(),
+        };
 
-    for file_path in &file_paths {
-        let src_path = PathBuf::from(file_path);
-        if !src_path.exists() {
-            continue;
-        }
+        let expanded = collect_importable_files(&file_paths);
+        let mut imported: usize = 0;
 
-        // ── Read file bytes & compute MD5 ──
-        let file_bytes = fs::read(&src_path)
-            .map_err(|e| format!("Failed to read {}: {}", file_path, e))?;
-        let md5_hash = format!("{:x}", md5::compute(&file_bytes));
-
-        // ── Extension ──
-        let ext = src_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .unwrap_or_else(|| "bin".to_string());
-
-        // ── Dedup by MD5 ──
-        {
-            let dedup_conn = db::open(&library::db_path(&root))?;
-            db::init_schema(&dedup_conn)?;
-
-            let md5_exists: i64 = dedup_conn
-                .query_row(
-                    "SELECT COUNT(*) FROM items WHERE md5 = ? AND trashed_at IS NULL",
-                    params![md5_hash],
-                    |row| row.get(0),
-                )
-                .map_err(|e| e.to_string())?;
-
-            if md5_exists > 0 {
+        for src_path in expanded {
+            if !src_path.is_file() {
                 continue;
             }
-        }
+            let ext = src_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+                .unwrap_or_else(|| "bin".to_string());
 
-        // ── Use MD5 as source_id (content-addressed) ──
-        let source_id = md5_hash.clone();
-
-        // ── Build destination path ──
-        let base_filename = format!("local_{}.{}", &source_id[..12], ext);
-        let mut filename = base_filename.clone();
-        let mut dest_path = media_dir.join(&filename);
-
-        let mut n = 1u32;
-        while dest_path.exists() {
-            filename = format!("local_{}_dup{}.{}", &source_id[..12], n, ext);
-            dest_path = media_dir.join(&filename);
-            n += 1;
-        }
-
-        // ── Copy file into library ──
-        fs::write(&dest_path, &file_bytes)
-            .map_err(|e| format!("Failed to write {}: {}", dest_path.display(), e))?;
-
-        // ── Generate thumbnail ──
-        let file_rel = format!("media/{}", filename);
-        generate_and_save_thumb(&root, &file_rel);
-
-        // ── DB insert (with cleanup on failure) ──
-        let cleanup_path = dest_path.clone();
-        let db_result = (|| -> Result<(), String> {
-            let added_at = Utc::now().to_rfc3339();
-
-            let mut conn = db::open(&library::db_path(&root))?;
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-
-            tx.execute(
-                r#"
-                INSERT INTO items(
-                    source, source_id, md5, remote_url, file_rel, ext,
-                    rating, fav_count, score_total, created_at, added_at, primary_artist
-                )
-                VALUES('local', ?, ?, NULL, ?, ?, ?, NULL, NULL, ?, ?, 'local')
-                "#,
-                params![
-                    source_id,
-                    md5_hash,
-                    file_rel,
-                    ext,
-                    r,
-                    added_at,
-                    added_at,
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-
-            let item_id = tx.last_insert_rowid();
-
-            // Insert tags (all as "general" type)
-            let import_tags = E621Tags {
-                general: tags.iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect(),
-                species: vec![],
-                character: vec![],
-                artist: vec![],
-                meta: vec![],
-                lore: vec![],
-                copyright: vec![],
+            // Stream file to tmp while computing MD5 (never loads multi-GB videos into RAM)
+            let seq = THUMB_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let tmp_path = tmp_dir.join(format!("import_{}_{}.part", std::process::id(), seq));
+            let md5_hash = match stream_md5_and_copy(&src_path, &tmp_path) {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(e);
+                }
             };
-            insert_tags_for_item(&tx, item_id, &import_tags)?;
+            let source_id = md5_hash.clone();
 
-            // Insert sources
-            for url in &sources {
-                let trimmed = url.trim();
-                if trimmed.is_empty() {
+            // Check existing rows INCLUDING trashed rows to avoid UNIQUE(source, source_id) failure
+            let mut conn = db::open(&library::db_path(&root))?;
+            let existing: Option<(i64, Option<String>, String)> = conn
+                .query_row(
+                    "SELECT item_id, trashed_at, file_rel FROM items WHERE (source = 'local' AND source_id = ?1) OR md5 = ?2 LIMIT 1",
+                    params![&source_id, &md5_hash],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .ok();
+
+            if let Some((existing_id, trashed_at, existing_rel)) = existing {
+                if trashed_at.is_none() {
+                    let _ = fs::remove_file(&tmp_path);
                     continue;
                 }
-                let sid = upsert_source(&tx, trimmed)?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO item_sources(item_id, source_row_id) VALUES(?, ?)",
-                    params![item_id, sid],
-                )
-                .map_err(|e| e.to_string())?;
+                // Restore trashed item and ensure its file exists on disk
+                let existing_abs = root.join(existing_rel.replace('\\', "/"));
+                if !existing_abs.is_file() {
+                    if let Some(parent) = existing_abs.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::rename(&tmp_path, &existing_abs);
+                } else {
+                    let _ = fs::remove_file(&tmp_path);
+                }
+                let _ = conn.execute(
+                    "UPDATE items SET trashed_at = NULL WHERE item_id = ?1",
+                    params![existing_id],
+                );
+                generate_and_save_thumb(&root, &existing_rel);
+                imported += 1;
+                continue;
             }
 
-            tx.commit().map_err(|e| e.to_string())?;
-            Ok(())
-        })();
+            // Build destination path
+            let base_filename = format!("local_{}.{}", &source_id[..12], ext);
+            let mut filename = base_filename.clone();
+            let mut dest_path = media_dir.join(&filename);
+            let mut n = 1u32;
+            while dest_path.exists() {
+                filename = format!("local_{}_dup{}.{}", &source_id[..12], n, ext);
+                dest_path = media_dir.join(&filename);
+                n += 1;
+            }
 
-        if let Err(e) = db_result {
-            let _ = fs::remove_file(&cleanup_path);
-            return Err(format!("Failed to import {}: {}", file_path, e));
+            if let Err(e) = fs::rename(&tmp_path, &dest_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("Failed to move {}: {}", dest_path.display(), e));
+            }
+
+            let file_rel = format!("media/{}", filename);
+            let cleanup_path = dest_path.clone();
+            let db_result = (|| -> Result<(), String> {
+                let added_at = Utc::now().to_rfc3339();
+                let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+                tx.execute(
+                    r#"
+                    INSERT INTO items(
+                        source, source_id, md5, remote_url, file_rel, ext,
+                        rating, fav_count, score_total, created_at, added_at, primary_artist
+                    )
+                    VALUES('local', ?, ?, NULL, ?, ?, ?, NULL, NULL, ?, ?, 'local')
+                    "#,
+                    params![
+                        source_id,
+                        md5_hash,
+                        file_rel,
+                        ext,
+                        r,
+                        added_at,
+                        added_at,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+
+                let item_id = tx.last_insert_rowid();
+                let import_tags = E621Tags {
+                    general: tags.iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect(),
+                    species: vec![],
+                    character: vec![],
+                    artist: vec![],
+                    meta: vec![],
+                    lore: vec![],
+                    copyright: vec![],
+                };
+                insert_tags_for_item(&tx, item_id, &import_tags)?;
+
+                for url in &sources {
+                    let trimmed = url.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let sid = upsert_source(&tx, trimmed)?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO item_sources(item_id, source_row_id) VALUES(?, ?)",
+                        params![item_id, sid],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+
+            if let Err(e) = db_result {
+                let _ = fs::remove_file(&cleanup_path);
+                let name_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
+                let _ = fs::remove_file(cache_thumbs.join(format!("{}.jpg", name_hash)));
+                return Err(format!("Failed to import {}: {}", src_path.display(), e));
+            }
+
+            // Generate thumbnail AFTER DB commit succeeds so failed inserts never leak thumbnails
+            generate_and_save_thumb(&root, &file_rel);
+            imported += 1;
         }
 
-        imported += 1;
-    }
-
-    Ok(imported)
+        Ok(imported)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub fn prune_expired_trash(app: &tauri::AppHandle) -> Result<(), String> {
@@ -1240,43 +1331,48 @@ pub fn prune_expired_trash(app: &tauri::AppHandle) -> Result<(), String> {
         Ok(r) => r,
         Err(_) => return Ok(()), // No library loaded yet
     };
-    
-    let conn = db::open(&library::db_path(&root)).map_err(|e| e.to_string())?;
 
-    // 1. Find expired files
-    let mut stmt = conn.prepare(
-        "SELECT file_rel FROM items WHERE trashed_at < datetime('now', '-30 days') AND trashed_at IS NOT NULL"
-    ).map_err(|e| e.to_string())?;
+    let mut conn = db::open(&library::db_path(&root)).map_err(|e| e.to_string())?;
 
-    let files_to_delete: Vec<String> = stmt.query_map([], |row| row.get(0))
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
-        .collect();
+    // Normalize RFC3339 local timestamps via SQLite datetime(...) before comparing with UTC cutoff
+    let expired: Vec<(i64, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT item_id, file_rel FROM items WHERE trashed_at IS NOT NULL AND datetime(trashed_at) < datetime('now', '-30 days')",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        rows
+    };
+
+    if expired.is_empty() {
+        return Ok(());
+    }
 
     let cache_dir = root.join(".cache").join("thumbs");
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for (item_id, _) in &expired {
+        tx.execute("DELETE FROM items WHERE item_id = ?1", params![item_id])
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
 
-    // 2. Delete files AND thumbnails from disk
-    for rel_path in &files_to_delete {
-        // Delete the actual file
-        let abs_path = root.join(rel_path);
-        if abs_path.exists() {
+    // Remove files and thumbnails for the exact rows deleted above
+    for (_, rel_path) in &expired {
+        let abs_path = root.join(rel_path.replace('\\', "/"));
+        if abs_path.is_file() {
             let _ = std::fs::remove_file(abs_path);
         }
-
-        // Delete the thumbnail
         let name_hash = format!("{:x}", md5::compute(rel_path.as_bytes()));
         let thumb_path = cache_dir.join(format!("{}.jpg", name_hash));
-        
-        if thumb_path.exists() {
+        if thumb_path.is_file() {
             let _ = std::fs::remove_file(thumb_path);
         }
     }
-
-    // 3. Delete rows from DB
-    conn.execute(
-        "DELETE FROM items WHERE trashed_at < datetime('now', '-30 days') AND trashed_at IS NOT NULL",
-        []
-    ).map_err(|e| e.to_string())?;
 
     Ok(())
 }
@@ -1285,6 +1381,7 @@ pub fn prune_expired_trash(app: &tauri::AppHandle) -> Result<(), String> {
 pub struct TagSuggestion {
     pub name: String,
     pub tag_type: String,
+    pub count: i64,
 }
 
 #[tauri::command]
@@ -1297,11 +1394,14 @@ pub async fn search_tags(app: AppHandle, prefix: String, limit: Option<u32>) -> 
 
     tauri::async_runtime::spawn_blocking(move || {
         let (_root, conn) = open_reader_for_app(&app)?;
-        let pattern = format!("{}%", prefix);
+        let pattern = format!("{}%", escape_like_literal(&prefix));
         let mut stmt = conn.prepare(
-            "SELECT t.name, t.type \
+            "SELECT t.name, t.type, COUNT(it.item_id) AS cnt \
              FROM tags t \
-             WHERE t.name LIKE ?1 \
+             LEFT JOIN item_tags it ON it.tag_id = t.tag_id \
+             WHERE t.name LIKE ?1 ESCAPE '\\' \
+             GROUP BY t.tag_id \
+             ORDER BY cnt DESC, t.name ASC \
              LIMIT ?2"
         ).map_err(|e| e.to_string())?;
 
@@ -1309,6 +1409,7 @@ pub async fn search_tags(app: AppHandle, prefix: String, limit: Option<u32>) -> 
             Ok(TagSuggestion {
                 name: row.get(0)?,
                 tag_type: row.get(1)?,
+                count: row.get(2)?,
             })
         }).map_err(|e| e.to_string())?;
 
@@ -1344,7 +1445,7 @@ pub(super) fn video_url_for(
     ext: Option<&str>,
 ) -> Option<String> {
     let ext = ext.unwrap_or("").to_ascii_lowercase();
-    if ext == "mp4" || ext == "webm" {
+    if matches!(ext.as_str(), "mp4" | "webm" | "mov" | "m4v" | "ogv" | "mkv") {
         media_server.url_for_file(root, file_abs)
     } else {
         None

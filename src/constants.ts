@@ -8,8 +8,8 @@ export const ANIMATED_EXTENSIONS = ['mp4', 'webm', 'gif'];
 export const HUD_TIMEOUT_MS = 2000;
 export const FADE_DURATION_MS = 300;
 export const TOOLTIP_GRACE_MS = 200;
-export const INFINITE_SCROLL_MARGIN = "800px 0px";
-export const FEED_PAGE_LIMIT = 200;
+export const INFINITE_SCROLL_MARGIN = "1000px 0px";
+export const FEED_PAGE_LIMIT = 75;
 
 export const ARTIST_DENY_LIST = ['conditional_dnp', 'sound_warning', 'unknown_artist', 'epilepsy_warning'];
 

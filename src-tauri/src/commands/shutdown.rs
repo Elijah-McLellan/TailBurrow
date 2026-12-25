@@ -6,7 +6,12 @@ pub(super) static ACTIVE_POOL_SYNCS: AtomicUsize = AtomicUsize::new(0);
 pub(super) static POOL_SYNC_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 pub(super) static ACTIVE_UPDATE_DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
 pub(super) static UPDATE_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub(super) static SHUTDOWN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 pub static ALLOW_APP_CLOSE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn is_shutdown_requested() -> bool {
+    SHUTDOWN_IN_PROGRESS.load(Ordering::Relaxed) || ALLOW_APP_CLOSE.load(Ordering::Relaxed)
+}
 
 pub(super) struct AtomicCounterGuard(&'static AtomicUsize);
 
@@ -112,6 +117,7 @@ pub fn request_cancel_all_background_tasks(app: &tauri::AppHandle) {
 
 #[tauri::command]
 pub async fn confirm_safe_shutdown(app: AppHandle) -> Result<(), String> {
+    SHUTDOWN_IN_PROGRESS.store(true, Ordering::SeqCst);
     request_cancel_all_background_tasks(&app);
     let wait_app = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || {

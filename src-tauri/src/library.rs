@@ -3,10 +3,11 @@ use tauri::Manager;
 
 pub fn allow_asset_dirs(app: &tauri::AppHandle, root: &Path) -> Result<(), String> {
   let scope = app.asset_protocol_scope();
-  scope.allow_directory(root, true).map_err(|e| e.to_string())?;
-  // On Unix, Tauri's glob scope sets require_literal_leading_dot=true, so
-  // <root>/** does not match .cache/. Explicitly allow only media cache dirs
-  // (never .cache/secrets.json).
+  // Only expose media and media-cache subdirectories to asset:// — never the
+  // library root itself (which holds library.db and .cache/secrets.json).
+  scope
+    .allow_directory(root.join("media"), true)
+    .map_err(|e| e.to_string())?;
   scope
     .allow_directory(root.join(".cache").join("thumbs"), true)
     .map_err(|e| e.to_string())?;

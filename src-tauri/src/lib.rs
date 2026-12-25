@@ -131,22 +131,35 @@ pub fn run() {
           if let Some(root) = cfg.library_root {
               let root_path = std::path::PathBuf::from(&root);
               if root_path.exists() {
-                  // Initialize secrets inside the library folder
-                  crate::secrets::init(root_path.clone());
+                  // Ensure directory layout & migrate legacy db/library.sqlite BEFORE opening DbPool
+                  let init_res = crate::library::ensure_layout(&root_path).and_then(|()| {
+                      let pool = app.state::<crate::db::DbPool>();
+                      pool.set_path(crate::library::db_path(&root_path))
+                  });
 
-                  let pool = app.state::<crate::db::DbPool>();
-                  if let Err(e) = pool.set_path(crate::library::db_path(&root_path)) {
-                      eprintln!("Failed to load database: {}", e);
-                      if let Ok(mut cfg2) = crate::config::load_config(app.handle()) {
-                          cfg2.library_root = None;
-                          let _ = crate::config::save_config(app.handle(), &cfg2);
+                  match init_res {
+                      Ok(()) => {
+                          crate::secrets::init(root_path.clone());
+                          if let Ok(guard) = app.state::<crate::db::DbPool>().get() {
+                              if let Some(conn) = guard.as_ref() {
+                                  commands::init_diagnostics_from_db(conn);
+                              }
+                          }
+                          let _ = app.fs_scope().allow_directory(&root_path, true);
+                          let _ = crate::library::allow_asset_dirs(app.handle(), &root_path);
+                          app.state::<crate::media_server::MediaServer>().set_root(Some(root_path));
+                      }
+                      Err(e) => {
+                          eprintln!("Failed to load database: {}", e);
+                          crate::secrets::clear();
+                          app.state::<crate::db::DbPool>().clear();
+                          app.state::<crate::media_server::MediaServer>().set_root(None);
+                          if let Ok(mut cfg2) = crate::config::load_config(app.handle()) {
+                              cfg2.library_root = None;
+                              let _ = crate::config::save_config(app.handle(), &cfg2);
+                          }
                       }
                   }
-
-                  // Allow filesystem access for existing library
-                  let _ = app.fs_scope().allow_directory(&root_path, true);
-                  let _ = crate::library::allow_asset_dirs(app.handle(), &root_path);
-                  app.state::<crate::media_server::MediaServer>().set_root(Some(root_path));
               }
           }
       }

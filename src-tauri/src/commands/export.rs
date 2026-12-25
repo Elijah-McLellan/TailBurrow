@@ -2,17 +2,7 @@ use super::*;
 
 #[tauri::command]
 pub fn copy_library_image(app: tauri::AppHandle, item_id: i64) -> Result<(), String> {
-  let root = get_root(&app)?;
-  let file_rel: String = with_db(&app, |conn| {
-    conn.query_row(
-      "SELECT file_rel FROM items WHERE item_id = ? AND trashed_at IS NULL",
-      params![item_id],
-      |row| row.get(0),
-    )
-    .map_err(|e| format!("Item not found: {}", e))
-  })?;
-
-  let path = root.join(&file_rel);
+  let path = resolve_library_item_path(&app, item_id)?;
   let bytes = fs::read(&path)
     .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
   let rgba = image::load_from_memory(&bytes)
@@ -148,7 +138,8 @@ where
             .map_err(|e| format!("Failed to create ZIP file: {e}"))?;
         let mut zip_writer = zip::ZipWriter::new(out_file);
         let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
+            .compression_method(zip::CompressionMethod::Stored)
+            .large_file(true);
 
         let mut used_names = std::collections::HashSet::new();
         let mut exported = 0u32;
@@ -224,29 +215,27 @@ pub async fn export_items_zip(
         return Err("No items selected to export.".into());
     }
 
-    if !ALLOW_APP_CLOSE.load(Ordering::Relaxed) {
+    if !is_shutdown_requested() {
         ZIP_CANCEL_REQUESTED.store(false, Ordering::SeqCst);
-    }
-
-    let mut seen = std::collections::HashSet::new();
-    let mut files = Vec::with_capacity(item_ids.len());
-    for id in item_ids {
-        if !seen.insert(id) {
-            continue;
-        }
-        if let Ok(path) = resolve_library_item_path(&app, id) {
-            files.push(path);
-        }
-    }
-
-    if files.is_empty() {
-        return Err("None of the selected files could be found in the library.".into());
     }
 
     let dest = std::path::PathBuf::from(dest_path);
     let emit_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = AtomicCounterGuard::new(&ACTIVE_ZIP_EXPORTS);
+        let mut seen = std::collections::HashSet::new();
+        let mut files = Vec::with_capacity(item_ids.len());
+        for id in item_ids {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Ok(path) = resolve_library_item_path(&emit_app, id) {
+                files.push(path);
+            }
+        }
+        if files.is_empty() {
+            return Err("None of the selected files could be found in the library.".into());
+        }
         write_files_to_zip(&files, &dest, Some(&ZIP_CANCEL_REQUESTED), |current, total, filename| {
             let _ = emit_app.emit(
                 "zip-export-progress",

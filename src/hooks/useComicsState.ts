@@ -162,7 +162,13 @@ export function useComicsState(
 
   useEffect(() => {
     setComicVisibleCount(itemsPerPage);
-  }, [comicSearchInput, bookmarkedOnly, pools, itemsPerPage]);
+  }, [comicSearchInput, bookmarkedOnly, itemsPerPage]);
+
+  useEffect(() => {
+    if (pools.length === 0) {
+      setComicVisibleCount(itemsPerPage);
+    }
+  }, [pools.length, itemsPerPage]);
 
   const openPool = useCallback(
     async (pool: PoolInfo) => {

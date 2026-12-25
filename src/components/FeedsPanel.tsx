@@ -26,6 +26,8 @@ interface FeedsPanelProps {
   feedSearchQuery: string;
   feedSearchResults: E621Post[];
   feedSearchLoading: boolean;
+  feedSearchLoadingMore: boolean;
+  feedSearchDone: boolean;
   feedDetailOpen: boolean;
   feedDetailWidth: number;
   selectedFeedPost: E621Post | null;
@@ -67,7 +69,7 @@ interface FeedsPanelProps {
   setEditingFeedId: (v: number | null) => void;
   setFeedDrag: (v: FeedDragState | null) => void;
   fetchFeedPosts: (feedId: number, query: string, opts?: { reset?: boolean }) => Promise<void>;
-  searchFeedPosts: (query: string) => Promise<void>;
+  searchFeedPosts: (query: string, opts?: { loadMore?: boolean }) => Promise<void>;
   removeFeed: (feedId: number) => void;
   invalidateFeed: (feedId: number) => void;
   saveFeeds: (feeds: Feed[]) => void;
@@ -93,6 +95,7 @@ interface FeedsPanelProps {
 export function FeedsPanel({
   feeds, feedPosts, loadingFeeds, feedPaging, selectedFeedId,
   feedSearchInput, feedSearchQuery, feedSearchResults, feedSearchLoading,
+  feedSearchLoadingMore, feedSearchDone,
   feedDetailOpen, feedDetailWidth, selectedFeedPost,
   feedSlideshow, feedFadeIn, feedImageLoading, feedViewerOverlay,
   showSpeedSlider, feedActionBusy, gridColumns, slideshowSpeed, setSlideshowSpeed,
@@ -113,7 +116,8 @@ export function FeedsPanel({
   toast,
 }: FeedsPanelProps) {
 
-  // Proxy feed detail image through Rust backend to avoid CDN 403
+  // Proxy feed detail images AND videos through Rust backend so CDN 403 is avoided
+  // and short looping videos play from local MediaServer cache without re-fetching over HTTPS.
   const [feedDetailSrc, setFeedDetailSrc] = useState("");
   const isSelectedFeedVideo = !!selectedFeedPost && (selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4');
   const shouldMuteFeedVideo = globalMute || autoMuteVideos || feedViewerOverlay;
@@ -142,24 +146,38 @@ export function FeedsPanel({
 
   useEffect(() => {
     if (!selectedFeedPost) { setFeedDetailSrc(""); setFeedImageLoading(false); return; }
-    if (selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4') {
-      setFeedDetailSrc("");
-      setFeedImageLoading(true);
-      return;
-    }
-    const imgUrl = selectedFeedPost.sample.url || selectedFeedPost.file.url || selectedFeedPost.preview.url;
+    const isVid = selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4';
+    const mediaUrl = isVid
+      ? (selectedFeedPost.file.url || selectedFeedPost.sample.url)
+      : (selectedFeedPost.sample.url || selectedFeedPost.file.url || selectedFeedPost.preview.url);
     setFeedDetailSrc("");
-    if (!imgUrl) { setFeedImageLoading(false); return; }
+    if (!mediaUrl) { setFeedImageLoading(false); return; }
     setFeedImageLoading(true);
     let active = true;
-    invoke<string>("proxy_remote_media", { url: imgUrl })
-      .then(localPath => {
+    invoke<string>("proxy_remote_media", { url: mediaUrl })
+      .then(async (localPath) => {
         if (!active) return;
+        if (isVid) {
+          try {
+            const httpUrl = await invoke<string | null>("get_media_url", { path: localPath });
+            if (active && httpUrl) {
+              setFeedDetailSrc(httpUrl);
+              return;
+            }
+          } catch { /* fall through */ }
+        }
         const src = convertFileSrc(localPath);
-        if (src) setFeedDetailSrc(src);
-        else setFeedImageLoading(false);
+        if (active) {
+          if (src) setFeedDetailSrc(src);
+          else setFeedImageLoading(false);
+        }
       })
-      .catch(() => { if (active) { setFeedImageLoading(false); if (imgUrl) setFeedDetailSrc(imgUrl); } });
+      .catch(() => {
+        if (active) {
+          if (mediaUrl) setFeedDetailSrc(mediaUrl);
+          else setFeedImageLoading(false);
+        }
+      });
     return () => { active = false; };
   }, [selectedFeedPost?.id]);
 
@@ -265,12 +283,22 @@ export function FeedsPanel({
             ) : feedSearchResults.length === 0 ? (
               <div className="text-center py-20 text-[#4c4b5a]"><Search className="w-12 h-12 mx-auto mb-3 opacity-30" /><p>No results found</p></div>
             ) : (
-              <Masonry breakpointCols={{ default: feedDetailOpen && selectedFeedPost ? Math.max(2, gridColumns - 2) : gridColumns, 700: 2, 500: 1 }} className="flex w-auto gap-3" columnClassName="flex flex-col gap-3">
-                {feedSearchResults.map((post) => (
-                  <FeedPostItem key={post.id} post={post} feedId={-1} downloaded={downloadedE621Ids.has(post.id)} busy={!!feedActionBusy[post.id]} onFavorite={ensureFavorite}
-                    onSelect={(p) => { const idx = feedSearchResults.findIndex(fp => fp.id === p.id); setFeedPostIndex(idx >= 0 ? idx : 0); setFeedDetailSrc(""); setFeedImageLoading(true); setSelectedFeedPost(p); setFeedDetailOpen(true); }} />
-                ))}
-              </Masonry>
+              <>
+                <Masonry breakpointCols={{ default: feedDetailOpen && selectedFeedPost ? Math.max(2, gridColumns - 2) : gridColumns, 700: 2, 500: 1 }} className="flex w-auto gap-3" columnClassName="flex flex-col gap-3">
+                  {feedSearchResults.map((post) => (
+                    <FeedPostItem key={post.id} post={post} feedId={-1} downloaded={downloadedE621Ids.has(post.id)} busy={!!feedActionBusy[post.id]} onFavorite={ensureFavorite}
+                      onSelect={(p) => { const idx = feedSearchResults.findIndex(fp => fp.id === p.id); setFeedPostIndex(idx >= 0 ? idx : 0); setFeedDetailSrc(""); setFeedImageLoading(true); setSelectedFeedPost(p); setFeedDetailOpen(true); }} />
+                  ))}
+                </Masonry>
+                <InfiniteSentinel
+                  disabled={!e621CredInfo.username || !e621CredInfo.has_api_key || feedSearchLoadingMore || feedSearchDone}
+                  onVisible={() => searchFeedPosts(feedSearchQuery, { loadMore: true })}
+                />
+                {feedSearchLoadingMore && (
+                  <div className="flex justify-center py-4"><Loader2 className="w-5 h-5 animate-spin text-[#967abc]" /></div>
+                )}
+                {feedSearchDone && <div className="text-center text-sm py-4 text-[#4c4b5a]">End of results</div>}
+              </>
             )
           ) : selectedFeedId && feeds.find(f => f.id === selectedFeedId) ? (
             (() => {
@@ -318,8 +346,8 @@ export function FeedsPanel({
                 <button onClick={() => { setFeedDetailOpen(false); setSelectedFeedPost(null); }} className="absolute top-2 right-2 z-20 p-1.5 rounded-lg text-white/40 hover:text-white hover:bg-white/10 transition-colors"><X className="w-4 h-4" /></button>
                 {feedImageLoading && <div className="absolute inset-0 flex items-center justify-center z-10"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#967abc]" /></div>}
                 {isSelectedFeedVideo ? (
-                  !feedViewerOverlay ? (
-                    <video ref={feedDetailVideoRef} key={selectedFeedPost.id} src={selectedFeedPost.file.url || selectedFeedPost.sample.url || ''} controls autoPlay playsInline
+                  !feedViewerOverlay && feedDetailSrc ? (
+                    <video ref={feedDetailVideoRef} key={`${selectedFeedPost.id}-${feedDetailSrc}`} src={feedDetailSrc} controls autoPlay playsInline
                       muted={shouldMuteFeedVideo}
                       className="max-w-full max-h-full object-contain"
                       onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteFeedVideo; if (!shouldMuteFeedVideo) vid.volume = 1.0; if (savedFeedVideoTimeRef.current > 0) { vid.currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}

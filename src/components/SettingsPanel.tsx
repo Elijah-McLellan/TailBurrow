@@ -42,6 +42,8 @@ interface SettingsPanelProps {
   loadTrash: () => Promise<void>;
   devToolsEnabled: boolean;
   setDevToolsEnabled: (v: boolean) => void;
+  debugOverlayEnabled: boolean;
+  setDebugOverlayEnabled: (v: boolean) => void;
   autoCheckUpdates: boolean;
   setAutoCheckUpdates: (v: boolean) => void;
   updateInfo: UpdateCheckResult | null;
@@ -142,6 +144,7 @@ export function SettingsPanel({
   libraryRoot, trashCount, sortOrder, setSortOrder, itemsPerPage,
   gridColumns, blacklist, setBlacklist, setGridColumns,
   changeLibraryRoot, unloadLibrary, handlePageSizeChange, loadTrash, devToolsEnabled, setDevToolsEnabled,
+  debugOverlayEnabled, setDebugOverlayEnabled,
   autoCheckUpdates, setAutoCheckUpdates, updateInfo, checkingUpdate,
   downloadingUpdate, downloadedUpdate, checkForUpdates, downloadRecommendedUpdate, openExternalUrl,
   e621CredInfo, apiUsername, setApiUsername, apiKey, setApiKey,
@@ -176,27 +179,19 @@ export function SettingsPanel({
   const [clearingCache, setClearingCache] = useState(false);
   const [removingMissing, setRemovingMissing] = useState(false);
   const [maintQueue, setMaintQueue] = useState<MaintenanceQueueSnapshot>({ active: null, queued: [] });
-  const [diagnosticsEnabled, setDiagnosticsEnabled] = useState(false);
   const [copyingDiag, setCopyingDiag] = useState(false);
   const prevRepairRunningRef = useState(() => ({ current: false }))[0];
 
-  useEffect(() => {
-    if (!showSettings || settingsTab !== "general") return;
-    invoke<boolean>("get_diagnostics_enabled")
-      .then((v) => setDiagnosticsEnabled(!!v))
-      .catch(() => {});
-  }, [showSettings, settingsTab]);
-
   const toggleDiagnostics = useCallback(async () => {
-    const next = !diagnosticsEnabled;
+    const next = !debugOverlayEnabled;
     try {
       await invoke("set_diagnostics_enabled", { enabled: next });
-      setDiagnosticsEnabled(next);
-      toast(next ? "Local diagnostic data enabled." : "Local diagnostic data disabled and cleared.", "info");
+      setDebugOverlayEnabled(next);
+      toast(next ? "Self-diagnosis debug overlay enabled." : "Debug overlay disabled and log cleared.", "info");
     } catch (e) {
-      toast("Failed to update diagnostic setting: " + String(e), "error");
+      toast("Failed to update debug setting: " + String(e), "error");
     }
-  }, [diagnosticsEnabled, toast]);
+  }, [debugOverlayEnabled, setDebugOverlayEnabled, toast]);
 
   const copyDiagnosticReport = useCallback(async () => {
     setCopyingDiag(true);
@@ -701,24 +696,24 @@ export function SettingsPanel({
                 </div>
 
                 <div className="border-t border-[#1d1b2d] pt-5 space-y-3">
-                  <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">Diagnostics &amp; Developer</h3>
+                  <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">Self-Diagnosis &amp; Developer</h3>
                   <div className="p-3 rounded-xl bg-[#0f0f17] border border-[#1d1b2d] space-y-2.5">
                     <label className="flex items-start gap-2.5 text-sm text-[#c7c2d2] cursor-pointer select-none">
                       <button
                         type="button"
                         onClick={toggleDiagnostics}
-                        className={`mt-0.5 w-4 h-4 rounded flex-shrink-0 flex items-center justify-center border transition-colors ${diagnosticsEnabled ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}
+                        className={`mt-0.5 w-4 h-4 rounded flex-shrink-0 flex items-center justify-center border transition-colors ${debugOverlayEnabled ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}
                       >
-                        {diagnosticsEnabled && <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
+                        {debugOverlayEnabled && <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
                       </button>
                       <span className="min-w-0">
-                        <span className="block text-xs font-medium text-white">Collect Local Diagnostic Data</span>
+                        <span className="block text-xs font-medium text-white">Debug Overlay &amp; Self-Diagnosis Data</span>
                         <span className="block text-[11px] text-[#6f6a80] mt-0.5">
-                          Records local timings, codec availability, and library counts for troubleshooting. Never leaves your device and excludes usernames, keys, tags, and filenames.
+                          Shows a live HUD with FPS, DOM/media counts, active video decoder &amp; dropped frames, codec status, and recent local backend timings. Strictly local; excludes credentials, tags, and filenames.
                         </span>
                       </span>
                     </label>
-                    {diagnosticsEnabled && (
+                    {debugOverlayEnabled && (
                       <div className="flex items-center gap-2 pt-1 pl-6">
                         <button
                           type="button"
@@ -726,7 +721,7 @@ export function SettingsPanel({
                           disabled={copyingDiag}
                           className="px-2.5 py-1 rounded-lg text-xs bg-[#1d1b2d] hover:bg-[#4c4b5a] text-gray-200 disabled:opacity-40"
                         >
-                          {copyingDiag ? "Copying…" : "Copy Diagnostic Report"}
+                          {copyingDiag ? "Copying…" : "Copy Debug Snapshot"}
                         </button>
                         <button
                           type="button"
@@ -861,8 +856,8 @@ export function SettingsPanel({
                     <div>
                       <div className="flex items-center gap-2 p-3 rounded-xl mb-3 bg-[#0f0f17] border border-green-900/50"><div className="w-2 h-2 rounded-full bg-green-500" /><span className="text-sm text-gray-300">Lock is enabled</span></div>
                       <div className="flex gap-2">
-                        <input type="password" placeholder="Current PIN" value={lockRemovePin} onChange={(e) => setLockRemovePin(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]" />
-                        <button onClick={handleRemoveLock} className="px-4 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Remove Lock</button>
+                        <input type="password" placeholder="Current PIN" value={lockRemovePin} onChange={(e) => setLockRemovePin(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') handleRemoveLock(); }} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#1c1b26] border border-[#1d1b2d] focus:border-[#967abc]" />
+                        <button type="button" onClick={handleRemoveLock} className="px-4 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Remove Lock</button>
                       </div>
                     </div>
                   ) : (

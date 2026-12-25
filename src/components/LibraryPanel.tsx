@@ -296,6 +296,7 @@ export function LibraryPanel({
                 )}
                 {(currentItem.ext || "").toLowerCase() === "swf" ? (
                   <SwfViewer
+                    itemId={currentItem.item_id}
                     fileRel={currentItem.file_rel}
                     source={currentItem.source}
                     sourceId={currentItem.source_id}

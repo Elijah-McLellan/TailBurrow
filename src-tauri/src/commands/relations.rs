@@ -19,41 +19,56 @@ pub struct PostRelationsDto {
     pub children: Vec<RelatedPostDto>,
 }
 
-fn build_local_related(
+enum LocalRelatedLookup {
+    Visible(RelatedPostDto),
+    HiddenBySafeMode,
+    NotInLibrary,
+}
+
+fn lookup_local_related(
     conn: &Connection,
     root: &std::path::Path,
     cache_dir: &std::path::Path,
     e621_id: i64,
     safe_only: bool,
-) -> Option<RelatedPostDto> {
-    let safe_clause = if safe_only { " AND rating = 's'" } else { "" };
-    let sql = format!(
-        "SELECT item_id, file_rel, ext, rating FROM items WHERE source = 'e621' AND source_id = ?1 AND trashed_at IS NULL{} LIMIT 1",
-        safe_clause
-    );
-    conn.query_row(&sql, params![e621_id.to_string()], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, Option<String>>(3)?,
-        ))
-    })
-    .ok()
-    .map(|(item_id, file_rel, ext, rating)| {
-        let thumb_abs = existing_thumb_abs(cache_dir, &file_rel);
-        let file_abs = root.join(file_rel.replace('\\', "/")).to_string_lossy().to_string();
-        RelatedPostDto {
-            source_id: e621_id.to_string(),
-            item_id: Some(item_id),
-            in_library: true,
-            thumb_abs,
-            file_abs: Some(file_abs),
-            preview_url: None,
-            ext,
-            rating,
+) -> LocalRelatedLookup {
+    let row = conn
+        .query_row(
+            "SELECT item_id, file_rel, ext, rating FROM items WHERE source = 'e621' AND source_id = ?1 AND trashed_at IS NULL LIMIT 1",
+            params![e621_id.to_string()],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .ok();
+    match row {
+        Some((item_id, file_rel, ext, rating)) => {
+            if safe_only && rating.as_deref() != Some("s") {
+                return LocalRelatedLookup::HiddenBySafeMode;
+            }
+            let thumb_abs = existing_thumb_abs(cache_dir, &file_rel);
+            let file_abs = root
+                .join(file_rel.replace('\\', "/"))
+                .to_string_lossy()
+                .to_string();
+            LocalRelatedLookup::Visible(RelatedPostDto {
+                source_id: e621_id.to_string(),
+                item_id: Some(item_id),
+                in_library: true,
+                thumb_abs,
+                file_abs: Some(file_abs),
+                preview_url: None,
+                ext,
+                rating,
+            })
         }
-    })
+        None => LocalRelatedLookup::NotInLibrary,
+    }
 }
 
 fn fetch_e621_posts_by_ids(ids: &[i64]) -> HashMap<i64, serde_json::Value> {
@@ -183,20 +198,22 @@ pub async fn get_post_relations(
         let mut remote_needed: Vec<i64> = Vec::new();
 
         let mut parent_dto = if let Some(pid) = parent_id.filter(|&p| p != this_post_id) {
-            if let Some(local) = build_local_related(&conn, &root, &cache_dir, pid, safe_only) {
-                Some(local)
-            } else {
-                remote_needed.push(pid);
-                Some(RelatedPostDto {
-                    source_id: pid.to_string(),
-                    item_id: None,
-                    in_library: false,
-                    thumb_abs: None,
-                    file_abs: None,
-                    preview_url: None,
-                    ext: None,
-                    rating: None,
-                })
+            match lookup_local_related(&conn, &root, &cache_dir, pid, safe_only) {
+                LocalRelatedLookup::Visible(local) => Some(local),
+                LocalRelatedLookup::HiddenBySafeMode => None,
+                LocalRelatedLookup::NotInLibrary => {
+                    remote_needed.push(pid);
+                    Some(RelatedPostDto {
+                        source_id: pid.to_string(),
+                        item_id: None,
+                        in_library: false,
+                        thumb_abs: None,
+                        file_abs: None,
+                        preview_url: None,
+                        ext: None,
+                        rating: None,
+                    })
+                }
             }
         } else {
             None
@@ -204,20 +221,22 @@ pub async fn get_post_relations(
 
         let mut children_dtos: Vec<RelatedPostDto> = Vec::with_capacity(child_ids.len());
         for cid in &child_ids {
-            if let Some(local) = build_local_related(&conn, &root, &cache_dir, *cid, safe_only) {
-                children_dtos.push(local);
-            } else {
-                remote_needed.push(*cid);
-                children_dtos.push(RelatedPostDto {
-                    source_id: cid.to_string(),
-                    item_id: None,
-                    in_library: false,
-                    thumb_abs: None,
-                    file_abs: None,
-                    preview_url: None,
-                    ext: None,
-                    rating: None,
-                });
+            match lookup_local_related(&conn, &root, &cache_dir, *cid, safe_only) {
+                LocalRelatedLookup::Visible(local) => children_dtos.push(local),
+                LocalRelatedLookup::HiddenBySafeMode => {}
+                LocalRelatedLookup::NotInLibrary => {
+                    remote_needed.push(*cid);
+                    children_dtos.push(RelatedPostDto {
+                        source_id: cid.to_string(),
+                        item_id: None,
+                        in_library: false,
+                        thumb_abs: None,
+                        file_abs: None,
+                        preview_url: None,
+                        ext: None,
+                        rating: None,
+                    });
+                }
             }
         }
         drop(conn);

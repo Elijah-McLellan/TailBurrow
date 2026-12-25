@@ -38,19 +38,26 @@ pub struct UpdateDownloadResult {
     pub verified: bool,
 }
 
-pub(super) fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+pub(super) fn parse_semver(raw: &str) -> Option<(u64, u64, u64, bool)> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed.split(['-', '+']).next()?;
+    let without_build = trimmed.split('+').next()?;
+    let (core, is_prerelease) = match without_build.split_once('-') {
+        Some((c, pre)) => (c, !pre.is_empty()),
+        None => (without_build, false),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
     let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch))
+    Some((major, minor, patch, is_prerelease))
 }
 
 pub(super) fn is_newer_version(current: &str, latest: &str) -> bool {
     match (parse_semver(current), parse_semver(latest)) {
-        (Some(cur), Some(lat)) => lat > cur,
+        (Some((c_maj, c_min, c_pat, c_pre)), Some((l_maj, l_min, l_pat, l_pre))) => {
+            // Semver: 0.6.0-beta.1 < 0.6.0 (stable beats prerelease of the same core version)
+            (l_maj, l_min, l_pat, !l_pre) > (c_maj, c_min, c_pat, !c_pre)
+        }
         _ => false,
     }
 }
@@ -59,10 +66,21 @@ pub(super) fn pick_recommended_asset(
     assets: &[UpdateAssetInfo],
     platform: &str,
 ) -> Option<UpdateAssetInfo> {
+    let arch = std::env::consts::ARCH;
+    let arch_matches = |name: &str| -> bool {
+        match arch {
+            "x86_64" => !name.contains("arm64") && !name.contains("aarch64"),
+            "aarch64" => name.contains("arm64") || name.contains("aarch64"),
+            _ => true,
+        }
+    };
     let find_matching = |predicate: fn(&str) -> bool| {
         assets
             .iter()
-            .find(|a| predicate(&a.name.to_ascii_lowercase()))
+            .find(|a| {
+                let lower = a.name.to_ascii_lowercase();
+                arch_matches(&lower) && predicate(&lower)
+            })
             .cloned()
     };
 
@@ -234,7 +252,7 @@ pub async fn download_update_asset(
         .ok_or("Invalid update filename")?
         .to_string();
 
-    if !ALLOW_APP_CLOSE.load(Ordering::Relaxed) {
+    if !is_shutdown_requested() {
         UPDATE_CANCEL_REQUESTED.store(false, Ordering::SeqCst);
     }
 
@@ -266,14 +284,22 @@ pub async fn download_update_asset(
                 )
                 .send()
                 .map_err(|e| format!("Failed to download SHA256SUMS.txt: {e}"))?;
-            if resp.status().is_success() {
-                let text = resp
-                    .text()
-                    .map_err(|e| format!("Failed to read SHA256SUMS.txt: {e}"))?;
-                parse_sha256sums(&text).get(&safe_name).cloned()
-            } else {
-                None
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Failed to fetch SHA256SUMS.txt for integrity verification: HTTP {}",
+                    resp.status()
+                ));
             }
+            let text = resp
+                .text()
+                .map_err(|e| format!("Failed to read SHA256SUMS.txt: {e}"))?;
+            let checksum = parse_sha256sums(&text).get(&safe_name).cloned().ok_or_else(|| {
+                format!(
+                    "SHA256SUMS.txt did not contain an entry for {}; refusing unverified download.",
+                    safe_name
+                )
+            })?;
+            Some(checksum)
         } else {
             None
         };
@@ -401,11 +427,21 @@ pub async fn download_update_asset(
 
 #[tauri::command]
 pub fn reveal_downloaded_update(app: AppHandle, path: String) -> Result<(), String> {
+    let download_dir = app
+        .path()
+        .download_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let canon_dir = download_dir
+        .canonicalize()
+        .map_err(|e| format!("Invalid downloads directory: {e}"))?;
     let p = PathBuf::from(&path);
-    if !p.is_file() {
-        return Err("Downloaded update file no longer exists.".into());
+    let canon_target = p
+        .canonicalize()
+        .map_err(|_| "Downloaded update file no longer exists.".to_string())?;
+    if !canon_target.starts_with(&canon_dir) || !canon_target.is_file() {
+        return Err("Refusing to reveal file outside the downloads directory.".into());
     }
     app.opener()
-        .reveal_item_in_dir(&p)
+        .reveal_item_in_dir(&canon_target)
         .map_err(|e| format!("Failed to reveal update file: {e}"))
 }

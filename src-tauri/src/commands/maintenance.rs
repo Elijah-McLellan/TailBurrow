@@ -80,10 +80,31 @@ struct MaintenanceTurnGuard {
     state: Arc<MaintenanceState>,
     app: AppHandle,
     job_id: u64,
+    kind: String,
 }
 
 impl Drop for MaintenanceTurnGuard {
     fn drop(&mut self) {
+        // Ensure `running` is always cleared even if the worker thread panics mid-flight
+        let reset = |m: &Mutex<MaintenanceProgress>| {
+            if let Ok(mut st) = m.lock() {
+                if st.running {
+                    st.running = false;
+                    if st.message.is_empty() || st.message.ends_with("...") {
+                        st.message = "Task terminated unexpectedly.".into();
+                    }
+                }
+            }
+        };
+        match self.kind.as_str() {
+            "deleted_check" => reset(&self.state.deleted_check),
+            "metadata_update" => reset(&self.state.metadata_update),
+            "fa_upgrade" => reset(&self.state.fa_upgrade),
+            "thumb_backfill" => reset(&self.state.thumb_backfill),
+            "repair_missing" | "orphan_import" => reset(&self.state.health_repair),
+            _ => {}
+        }
+
         let snapshot = {
             if let Ok(mut q) = self.state.queue.lock() {
                 if q.active.as_ref().map(|a| a.id) == Some(self.job_id) {
@@ -155,6 +176,7 @@ impl MaintenanceState {
             let is_next = q.active.is_none() && q.queued.front().map(|j| j.id) == Some(job_id);
             if is_next {
                 let job = q.queued.pop_front()?;
+                let kind = job.kind.clone();
                 q.active = Some(job);
                 let snap = MaintenanceQueueSnapshot {
                     active: q.active.clone(),
@@ -166,6 +188,7 @@ impl MaintenanceState {
                     state: Arc::clone(self),
                     app: app.clone(),
                     job_id,
+                    kind,
                 });
             }
             q = self.queue_cv.wait(q).ok()?;
@@ -247,72 +270,97 @@ fn strip_html_tags(input: &str) -> String {
     result.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn extract_deletion_reason(html: &str) -> String {
-    let lower = html.to_lowercase();
+fn safe_prefix(s: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
 
-    // ── Strategy 1: Find bottom-notices section ──
-    let section_start = lower.find("bottom-notices")
-        .or_else(|| lower.find("this post was deleted"))
-        .or_else(|| lower.find("notice-warning"));
+fn find_ascii_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    for i in 0..=(h.len() - n.len()) {
+        if h[i..i + n.len()].eq_ignore_ascii_case(n) && haystack.is_char_boundary(i) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn rfind_ascii_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    for i in (0..=(h.len() - n.len())).rev() {
+        if h[i..i + n.len()].eq_ignore_ascii_case(n) && haystack.is_char_boundary(i) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+pub(super) fn extract_deletion_reason(html: &str) -> String {
+    let extract_until_delim = |after: &str, include_li_span: bool| -> String {
+        let mut end = find_ascii_ci(after, "</p>")
+            .or_else(|| find_ascii_ci(after, "<br"))
+            .or_else(|| find_ascii_ci(after, "</div>"));
+        if include_li_span {
+            end = end
+                .or_else(|| find_ascii_ci(after, "</span>"))
+                .or_else(|| find_ascii_ci(after, "</li>"));
+        } else {
+            end = end.or_else(|| after.find('\n'));
+        }
+        let slice = match end {
+            Some(idx) if after.is_char_boundary(idx) => &after[..idx],
+            _ => safe_prefix(after, 500),
+        };
+        strip_html_tags(slice)
+    };
+
+    // ── Strategy 1: Find bottom-notices section (ASCII-CI search directly on `html`, zero char-boundary panics) ──
+    let section_start = find_ascii_ci(html, "bottom-notices")
+        .or_else(|| find_ascii_ci(html, "this post was deleted"))
+        .or_else(|| find_ascii_ci(html, "notice-warning"));
 
     if let Some(start) = section_start {
-        let chunk_end = (start + 3000).min(html.len());
-        let chunk = &html[start..chunk_end];
-        let chunk_lower = chunk.to_lowercase();
-
-        // Look for "Reason:" (may be inside tags like <b>Reason:</b> or plain text)
-        if let Some(reason_idx) = chunk_lower.find("reason:") {
+        let chunk = safe_prefix(&html[start..], 3000);
+        if let Some(reason_idx) = find_ascii_ci(chunk, "reason:") {
             let after_reason = &chunk[reason_idx + 7..];
-            let after_lower = after_reason.to_lowercase();
-
-            let end = after_lower.find("</p>")
-                .or_else(|| after_lower.find("<br"))
-                .or_else(|| after_lower.find("</div>"))
-                .or_else(|| after_lower.find("</span>"))
-                .or_else(|| after_lower.find("</li>"))
-                .unwrap_or(after_reason.len().min(500));
-
-            let text = strip_html_tags(&after_reason[..end]);
+            let text = extract_until_delim(after_reason, true);
             if !text.is_empty() {
-                // Remove trailing "- Username - X days ago" if present
                 return clean_reason_suffix(&text);
             }
         }
     }
 
     // ── Strategy 2: Look for [DELETION] marker ──
-    if let Some(idx) = lower.find("[deletion]") {
+    if let Some(idx) = find_ascii_ci(html, "[deletion]") {
         let after = &html[idx + 10..];
-        let after_lower = after.to_lowercase();
-        let end = after_lower.find("</p>")
-            .or_else(|| after_lower.find("<br"))
-            .or_else(|| after_lower.find("</div>"))
-            .or_else(|| after_lower.find("\n"))
-            .unwrap_or(after.len().min(500));
-
-        let text = strip_html_tags(&after[..end]);
+        let text = extract_until_delim(after, false);
         if !text.is_empty() {
             return clean_reason_suffix(&text);
         }
     }
 
-    // ── Strategy 3: Broad search for "Reason:" anywhere ──
-    if let Some(reason_idx) = lower.find("reason:") {
-        // Make sure this isn't in a script/style tag
-        let before = &lower[..reason_idx];
-        let in_script = before.rfind("<script").unwrap_or(0) > before.rfind("</script").unwrap_or(0);
-        let in_style = before.rfind("<style").unwrap_or(0) > before.rfind("</style").unwrap_or(0);
+    // ── Strategy 3: Broad search for "Reason:" anywhere outside <script>/<style> ──
+    if let Some(reason_idx) = find_ascii_ci(html, "reason:") {
+        let before = &html[..reason_idx];
+        let in_script = rfind_ascii_ci(before, "<script").unwrap_or(0)
+            > rfind_ascii_ci(before, "</script").unwrap_or(0);
+        let in_style = rfind_ascii_ci(before, "<style").unwrap_or(0)
+            > rfind_ascii_ci(before, "</style").unwrap_or(0);
 
         if !in_script && !in_style {
             let after = &html[reason_idx + 7..];
-            let after_lower = after.to_lowercase();
-            let end = after_lower.find("</p>")
-                .or_else(|| after_lower.find("<br"))
-                .or_else(|| after_lower.find("</div>"))
-                .or_else(|| after_lower.find("\n"))
-                .unwrap_or(after.len().min(500));
-
-            let text = strip_html_tags(&after[..end]);
+            let text = extract_until_delim(after, false);
             if !text.is_empty() {
                 return clean_reason_suffix(&text);
             }
@@ -426,7 +474,11 @@ pub fn maintenance_start_deleted_check(
             let root = get_root(&app2)?;
             let conn = db::open(&library::db_path(&root))?;
             let (username, api_key) = load_e621_creds()?;
-            let client = reqwest::blocking::Client::new();
+            let client = reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|e| e.to_string())?;
 
             // ── Phase 1: Collect all deleted favorites from e621 ──
             let tags = format!("fav:{} status:deleted", username);
@@ -755,7 +807,11 @@ pub fn maintenance_start_metadata_update(
             }
 
             let (username, api_key) = load_e621_creds()?;
-            let client = reqwest::blocking::Client::new();
+            let client = reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|e| e.to_string())?;
             let mut updated = 0u32;
             let mut checked = 0u32;
             let mut errors = 0u32;
@@ -789,7 +845,7 @@ pub fn maintenance_start_metadata_update(
                         if let Ok(json) = r.json::<serde_json::Value>() {
                             let posts = crate::e621::normalized_posts(&json);
 
-                            let tx = conn.transaction().map_err(|e| e.to_string())?;
+                            let mut tx = conn.transaction().map_err(|e| e.to_string())?;
 
                             for post in &posts {
                                 let post_id = post.get("id").and_then(|i| i.as_i64()).unwrap_or(0);
@@ -808,9 +864,18 @@ pub fn maintenance_start_metadata_update(
                                 let (parent_id, children) = crate::e621::extract_relationships(post);
                                 let children_json = serde_json::to_string(&children).unwrap_or_else(|_| "[]".into());
 
-                                // Update item fields
-                                tx.execute(
-                                    "UPDATE items SET score_total=?, fav_count=?, rating=?, parent_id=?, children_json=? WHERE item_id=?",
+                                let mut sp = match tx.savepoint() {
+                                    Ok(sp) => sp,
+                                    Err(e) => {
+                                        eprintln!("[maintenance] savepoint error for {}: {}", post_id, e);
+                                        errors += 1;
+                                        continue;
+                                    }
+                                };
+
+                                // Update item fields (COALESCE rating so missing rating never nulls existing value)
+                                sp.execute(
+                                    "UPDATE items SET score_total=?, fav_count=?, rating=COALESCE(?, rating), parent_id=?, children_json=? WHERE item_id=?",
                                     params![score_total, fav_count, rating, parent_id, children_json, item_id],
                                 ).ok();
 
@@ -837,17 +902,21 @@ pub fn maintenance_start_metadata_update(
                                     copyright: vec_from("copyright"),
                                 };
 
-                                // Replace tags
-                                tx.execute("DELETE FROM item_tags WHERE item_id=?", [item_id]).ok();
-                                if let Err(e) = insert_tags_for_item(&tx, item_id, &tags) {
+                                // Replace tags atomically inside this post's savepoint
+                                if let Err(e) = sp
+                                    .execute("DELETE FROM item_tags WHERE item_id=?", [item_id])
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|_| insert_tags_for_item(&sp, item_id, &tags))
+                                {
                                     eprintln!("[maintenance] tag insert error for {}: {}", post_id, e);
+                                    let _ = sp.rollback();
                                     errors += 1;
                                     continue;
                                 }
 
                                 // Update primary artist
                                 let primary_artist = sanitize_slug(&pick_primary_artist(&tags.artist));
-                                tx.execute(
+                                sp.execute(
                                     "UPDATE items SET primary_artist=? WHERE item_id=?",
                                     params![primary_artist, item_id],
                                 ).ok();
@@ -860,17 +929,21 @@ pub fn maintenance_start_metadata_update(
                                         .collect())
                                     .unwrap_or_default();
 
-                                tx.execute("DELETE FROM item_sources WHERE item_id=?", [item_id]).ok();
+                                sp.execute("DELETE FROM item_sources WHERE item_id=?", [item_id]).ok();
                                 for url in &sources {
-                                    if let Ok(sid) = upsert_source(&tx, url) {
-                                        tx.execute(
+                                    if let Ok(sid) = upsert_source(&sp, url) {
+                                        sp.execute(
                                             "INSERT OR IGNORE INTO item_sources(item_id, source_row_id) VALUES(?,?)",
                                             params![item_id, sid],
                                         ).ok();
                                     }
                                 }
 
-                                updated += 1;
+                                if sp.commit().is_ok() {
+                                    updated += 1;
+                                } else {
+                                    errors += 1;
+                                }
                             }
 
                             tx.commit().map_err(|e| e.to_string())?;
@@ -1022,6 +1095,9 @@ pub fn maintenance_start_fa_upgrade(
             let mut checked = 0u32;
 
             for (item_id, _item_source, _source_id, md5, file_rel) in &candidates {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err("Cancelled by user.".into());
+                }
                 checked += 1;
 
                 // Fast path: already have this MD5 as e621 item locally — skip
@@ -1035,9 +1111,12 @@ pub fn maintenance_start_fa_upgrade(
                 let e621_post = match find_e621_by_md5(&client, &username, &api_key, md5) {
                     Ok(Some(post)) => Some(post),
                     Ok(None) => {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            return Err("Cancelled by user.".into());
+                        }
                         // ── Strategy 2: IQDB visual search (slower, catches edits/recompression) ──
                         let local_path = root.join(file_rel);
-                        match find_e621_by_iqdb(&client, &username, &api_key, &local_path) {
+                        match find_e621_by_iqdb(&client, &username, &api_key, &local_path, Some(&cancel_flag)) {
                             Ok(Some(post)) => Some(post),
                             Ok(None) => None,
                             Err(e) => {
@@ -1050,17 +1129,25 @@ pub fn maintenance_start_fa_upgrade(
                         eprintln!("[enrich] MD5 lookup error for item {}: {}", item_id, e);
                         errors += 1;
                         update_enrich_progress(&state2, checked, total, enriched, skipped);
-                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
+                            return Err("Cancelled by user.".into());
+                        }
                         continue;
                     }
                 };
+
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err("Cancelled by user.".into());
+                }
 
                 let e621_post = match e621_post {
                     Some(p) => p,
                     None => {
                         skipped += 1;
                         update_enrich_progress(&state2, checked, total, enriched, skipped);
-                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
+                            return Err("Cancelled by user.".into());
+                        }
                         continue;
                     }
                 };
@@ -1072,7 +1159,9 @@ pub fn maintenance_start_fa_upgrade(
                 if e6_id == 0 {
                     skipped += 1;
                     update_enrich_progress(&state2, checked, total, enriched, skipped);
-                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if sleep_interruptible(std::time::Duration::from_millis(500), &cancel_flag) {
+                        return Err("Cancelled by user.".into());
+                    }
                     continue;
                 }
 
@@ -1146,15 +1235,24 @@ pub fn maintenance_start_fa_upgrade(
                 // ── Get local file resolution ──
                 let local_path = root.join(file_rel);
                 let local_resolution = get_image_resolution(&local_path);
+                let same_md5 = e6_file_md5.as_deref() == Some(md5.as_str());
 
+                // Only replace the local file if we actually measured its image resolution (> 0),
+                // the e621 version is strictly higher resolution, and it's not already the identical MD5.
                 let should_replace_file = file_url.is_some()
-                    && e6_resolution > 0
+                    && !same_md5
+                    && local_resolution > 0
                     && e6_resolution > local_resolution;
 
                 if should_replace_file {
                     // ── Download higher-res e621 file & replace ──
                     let file_url_str = file_url.as_ref().unwrap();
                     let now = chrono::Local::now().to_rfc3339();
+                    let e6_pools: Vec<i64> = e621_post
+                        .get("pools")
+                        .and_then(|p| p.as_array())
+                        .map(|arr| arr.iter().filter_map(|v| v.as_i64()).collect())
+                        .unwrap_or_default();
 
                     // Trash current item first so MD5 dedup doesn't block
                     conn.execute(
@@ -1162,6 +1260,7 @@ pub fn maintenance_start_fa_upgrade(
                         params![now, item_id],
                     ).ok();
 
+                    let (parent_id, children) = crate::e621::extract_relationships(&e621_post);
                     let post_input = E621PostInput {
                         id: e6_id,
                         file_url: file_url_str.clone(),
@@ -1173,12 +1272,12 @@ pub fn maintenance_start_fa_upgrade(
                         created_at: e6_created,
                         sources: e6_sources,
                         tags: e6_tags,
-                        pools: vec![],
-                        parent_id: crate::e621::extract_relationships(&e621_post).0,
-                        children: crate::e621::extract_relationships(&e621_post).1,
+                        pools: e6_pools,
+                        parent_id,
+                        children,
                     };
 
-                    match download_and_insert_e621_post(&app2, &client, &post_input, None) {
+                    match download_and_insert_e621_post(&app2, &client, &post_input, Some(&cancel_flag)) {
                         Ok(_) => {
                             upgraded_file += 1;
                             enriched += 1;
@@ -1315,6 +1414,7 @@ fn find_e621_by_iqdb(
     username: &str,
     api_key: &str,
     file_path: &std::path::Path,
+    cancel_flag: Option<&AtomicBool>,
 ) -> Result<Option<serde_json::Value>, String> {
     if !file_path.exists() {
         return Ok(None);
@@ -1356,8 +1456,14 @@ fn find_e621_by_iqdb(
     let form = reqwest::blocking::multipart::Form::new()
         .part("file", part);
 
-    // Rate limit before IQDB request
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // Rate limit before IQDB request (interruptible on cancel)
+    if let Some(cf) = cancel_flag {
+        if sleep_interruptible(std::time::Duration::from_millis(1500), cf) {
+            return Ok(None);
+        }
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
 
     let resp = client
         .post("https://e621.net/iqdb_queries.json")
@@ -1400,7 +1506,13 @@ fn find_e621_by_iqdb(
 
             // IQDB returns a minimal post object — we need the full post data.
             // Fetch the complete post from the API.
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            if let Some(cf) = cancel_flag {
+                if sleep_interruptible(std::time::Duration::from_millis(500), cf) {
+                    return Ok(None);
+                }
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
 
             let full_post = find_e621_by_id(client, username, api_key, post_id)?;
             if let Some(fp) = full_post {
@@ -2055,6 +2167,10 @@ pub fn maintenance_start_repair_missing(
                     Ok(v) => v,
                     Err(_) => {
                         failed += 1;
+                        if sleep_interruptible(std::time::Duration::from_millis(750), &cancel_flag) {
+                            cancelled = true;
+                            break;
+                        }
                         continue;
                     }
                 };
@@ -2357,7 +2473,7 @@ pub fn maintenance_start_orphan_import(
                     if let Ok(Some(p)) = find_e621_by_md5(&client, username, api_key, &md5_hex) {
                         matched_post = Some(p);
                     } else if !cancel_flag.load(Ordering::Relaxed) {
-                        if let Ok(Some(p)) = find_e621_by_iqdb(&client, username, api_key, &abs_path) {
+                        if let Ok(Some(p)) = find_e621_by_iqdb(&client, username, api_key, &abs_path, Some(&cancel_flag)) {
                             matched_post = Some(p);
                         }
                     }
@@ -2378,6 +2494,13 @@ pub fn maintenance_start_orphan_import(
                             |r| r.get(0),
                         )
                         .unwrap_or(0);
+
+                    if post_id > 0 && id_exists > 0 {
+                        // This orphan matches an e621 post already tracked in items (active or trashed);
+                        // NEVER fall through to insert it as a duplicate local Safe-rated item.
+                        skipped_dup_md5 += 1;
+                        continue;
+                    }
 
                     if post_id > 0 && id_exists == 0 {
                         let tags_obj = post.get("tags").cloned().unwrap_or(serde_json::Value::Null);
@@ -2415,11 +2538,13 @@ pub fn maintenance_start_orphan_import(
                             .and_then(|s| s.as_array())
                             .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                             .unwrap_or_default();
+                        let (parent_id, children) = crate::e621::extract_relationships(&post);
+                        let children_json = serde_json::to_string(&children).unwrap_or_else(|_| "[]".into());
 
                         let tx = conn.transaction().map_err(|e| e.to_string())?;
                         tx.execute(
-                            "INSERT INTO items(source, source_id, md5, remote_url, file_rel, ext, rating, fav_count, score_total, created_at, added_at, primary_artist)
-                             VALUES('e621', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                            "INSERT INTO items(source, source_id, md5, remote_url, file_rel, ext, rating, fav_count, score_total, created_at, added_at, primary_artist, parent_id, children_json)
+                             VALUES('e621', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                             params![
                                 post_id.to_string(),
                                 &md5_hex,
@@ -2432,6 +2557,8 @@ pub fn maintenance_start_orphan_import(
                                 created_at,
                                 &added_at,
                                 primary_artist,
+                                parent_id,
+                                children_json,
                             ],
                         )
                         .map_err(|e| e.to_string())?;

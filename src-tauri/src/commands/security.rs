@@ -65,7 +65,13 @@ pub fn has_app_lock() -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn set_app_lock(pin: String) -> Result<(), String> {
+pub fn set_app_lock(pin: String, current_pin: Option<String>) -> Result<(), String> {
+    if let Some(existing) = crate::secrets::get_secret("app_lock_hash")? {
+        let provided = current_pin.as_deref().map(str::trim).unwrap_or("");
+        if provided.is_empty() || !verify_pin_hash(provided, "tailburrow_lock", &existing) {
+            return Err("Current PIN is required to replace an existing app lock.".into());
+        }
+    }
     let pin = pin.trim();
     if pin.len() < 4 {
         return Err("PIN must be at least 4 characters".into());
@@ -92,11 +98,23 @@ pub fn clear_app_lock(pin: String) -> Result<(), String> {
         return Err("Incorrect PIN".into());
     }
     crate::secrets::delete_secret("app_lock_hash")?;
+    let _ = crate::secrets::delete_secret("app_safe_hash");
     Ok(())
 }
 
 #[tauri::command]
-pub fn set_safe_pin(pin: String) -> Result<(), String> {
+pub fn set_safe_pin(pin: String, current_pin: Option<String>) -> Result<(), String> {
+    if let Some(existing_safe) = crate::secrets::get_secret("app_safe_hash")? {
+        let provided = current_pin.as_deref().map(str::trim).unwrap_or("");
+        let matches_safe = !provided.is_empty()
+            && verify_pin_hash(provided, "tailburrow_safe", &existing_safe);
+        let matches_lock = !provided.is_empty()
+            && crate::secrets::get_secret("app_lock_hash")?
+                .is_some_and(|lock_h| verify_pin_hash(provided, "tailburrow_lock", &lock_h));
+        if !matches_safe && !matches_lock {
+            return Err("Current safe PIN (or main lock PIN) is required to replace an existing safe PIN.".into());
+        }
+    }
     let pin = pin.trim();
     if pin.len() < 4 {
         return Err("PIN must be at least 4 characters".into());
