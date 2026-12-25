@@ -1,3 +1,4 @@
+/** Draggable vertical divider handle for resizing detail panes. */
 import { useRef, useEffect } from "react";
 
 export const ResizeHandle = ({ onDrag }: { onDrag: (clientX: number) => void }) => {

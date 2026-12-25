@@ -11,8 +11,9 @@ For architecture, setup, on-disk layout, and release workflows, see [`docs/DEVEL
 Run all three checks from the repository root before every commit or PR:
 
 ```bash
-# 0. Version alignment & no hardcoded User-Agent versions
+# 0. Version alignment & IPC contract verification
 npm run version:check
+npm run check:ipc
 
 # 1. Frontend unit tests (Vitest)
 npm test

@@ -1,3 +1,4 @@
+//! Persistent app config (`config.json`) storing the active library root directory.
 use serde::{Deserialize, Serialize};
 use std::{
     fs,

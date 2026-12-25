@@ -1,3 +1,4 @@
+/** Global keyboard shortcut handler across Library, Discover, Comics, and fullscreen overlays. */
 import { useEffect } from "react";
 
 export interface KBShortcutParams {

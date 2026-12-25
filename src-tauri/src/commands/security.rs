@@ -1,3 +1,4 @@
+//! App lock PIN and Safe Mode PIN hashing, verification, and management commands.
 use super::*;
 
 pub(super) fn hash_pin(pin: &str, prefix: &str) -> String {

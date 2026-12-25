@@ -1,3 +1,4 @@
+/** Lazy thumbnail loader invoking backend thumbnail generation with in-flight deduplication. */
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { Film, Gamepad2 } from "lucide-react";

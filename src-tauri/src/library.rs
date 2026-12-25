@@ -1,3 +1,4 @@
+//! Library directory layout, legacy DB migration, and Tauri asset/FS protocol scoping.
 use std::{fs, path::{Path, PathBuf}};
 use tauri::Manager;
 

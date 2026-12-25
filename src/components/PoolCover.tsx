@@ -1,3 +1,4 @@
+/** Comic/pool cover card displaying first page preview, bookmark badge, and progress. */
 import { useState, useEffect, useRef } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { BookOpen } from "lucide-react";

@@ -1,3 +1,4 @@
+/** GitHub release update check, SHA-256 verified download, and progress state hook. */
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";

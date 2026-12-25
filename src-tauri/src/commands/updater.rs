@@ -1,3 +1,4 @@
+//! GitHub release update check, SHA-256 verified installer download, and platform asset matching.
 use super::*;
 use tauri_plugin_opener::OpenerExt;
 

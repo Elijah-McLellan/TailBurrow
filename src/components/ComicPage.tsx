@@ -1,3 +1,4 @@
+/** Single comic page renderer handling local media, remote fallback, and animated previews. */
 import { useState, useEffect } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";

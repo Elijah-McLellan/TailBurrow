@@ -1,3 +1,4 @@
+/** Portal toast notification stack. */
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import type { Toast } from "../types";

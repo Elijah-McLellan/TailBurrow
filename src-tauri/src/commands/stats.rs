@@ -1,3 +1,4 @@
+//! Library analytics queries (top artists, unusual tags, monthly trends, cache size) with SQLite caching.
 use super::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

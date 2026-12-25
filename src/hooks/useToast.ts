@@ -1,3 +1,4 @@
+/** Ephemeral toast notification queue hook. */
 import { useState, useCallback } from "react";
 import type { Toast } from "../types";
 import { TOAST_DURATION_MS } from "../constants";

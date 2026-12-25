@@ -1,3 +1,4 @@
+/** Fullscreen library media overlay with auto-hiding slideshow and video HUD. */
 import React, { useEffect, useRef } from "react";
 import {
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock, Maximize

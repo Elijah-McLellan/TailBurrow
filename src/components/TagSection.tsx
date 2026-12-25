@@ -1,3 +1,4 @@
+/** Categorized color-coded tag chip group for artist, character, species, and general tags. */
 import { tagCategoryStyles } from "../constants";
 
 export const TagSection = ({ title, tags, color, onTagClick }: { title: string; tags: string[]; color: string; onTagClick: (t: string) => void }) => {

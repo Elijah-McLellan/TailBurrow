@@ -1,3 +1,4 @@
+/** Library grid card with off-screen DOM culling, hover animation preview, and selection state. */
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { Play } from "lucide-react";
 import type { LibraryItem } from "../types";

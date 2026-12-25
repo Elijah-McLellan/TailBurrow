@@ -1,3 +1,4 @@
+/** Shimmer loading skeleton placeholders for grid views. */
 import React from "react";
 import { skeletonAspects } from "../constants";
 

@@ -1,3 +1,4 @@
+/** Single masonry grid card for a remote e621 post in the Discover tab. */
 import React, { useEffect, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { Star, Loader2, Database } from "lucide-react";

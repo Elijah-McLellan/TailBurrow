@@ -1,3 +1,4 @@
+/** Library tab: masonry/grid view, bulk selection bar, and resizable detail inspector pane. */
 import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   X, Upload, Tag, Trash2, BookOpen, Pencil, Archive, Loader2,

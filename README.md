@@ -111,8 +111,9 @@ Currently supports **e621** syncing and **local file imports**, with more source
 
 ## 🧪 Development & Testing
 
-- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — Architecture, directory layout, on-disk library format, SQLite concurrency rules, media server/Linux details, safe shutdown hooks, and release workflow.
-- [`docs/TESTING.md`](docs/TESTING.md) — Canonical test suites (`npm test`, `npm run build`, `cd src-tauri && cargo test`) and engineering invariants.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — **Start here**: concise repository map, task-to-file routing table, Tauri events index, SQLite schema quick reference, and `npm run map` / `npm run check:ipc`.
+- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — Setup, on-disk library format, SQLite concurrency rules, media server/Linux details, safe shutdown hooks, and release workflow.
+- [`docs/TESTING.md`](docs/TESTING.md) — Canonical test suites (`npm run check:ipc`, `npm test`, `npm run build`, `cd src-tauri && cargo test`) and engineering invariants.
 
 ---
 

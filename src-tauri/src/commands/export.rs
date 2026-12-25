@@ -1,3 +1,4 @@
+//! Clipboard image copy, OS open/reveal file commands, and streaming ZIP archive export.
 use super::*;
 
 #[tauri::command]

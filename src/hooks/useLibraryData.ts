@@ -1,3 +1,4 @@
+/** Local library query pagination, tag autocomplete, multi-select, and bulk operations hook. */
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";

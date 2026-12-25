@@ -1,3 +1,4 @@
+/** Discover tab: saved feed pills with drag-reorder, infinite grid, and detail pane. */
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";

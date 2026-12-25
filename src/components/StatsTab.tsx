@@ -1,3 +1,4 @@
+/** Settings -> Stats dashboard showing library charts, top artists, unusual tags, and cache size. */
 import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {

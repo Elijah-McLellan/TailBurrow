@@ -1,3 +1,4 @@
+//! Parent/child e621 post relation lookup and one-click download commands.
 use super::*;
 use std::collections::HashSet;
 

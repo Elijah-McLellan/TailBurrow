@@ -1,3 +1,4 @@
+/** Modal for editing tags, rating, and source URLs on a single library item. */
 import { X } from "lucide-react";
 
 interface EditModalProps {

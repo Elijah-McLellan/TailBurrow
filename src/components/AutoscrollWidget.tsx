@@ -1,3 +1,4 @@
+/** Floating autoscroll play/pause and speed control widget. */
 import { Pause, ChevronsDown } from "lucide-react";
 
 export const AutoscrollWidget = ({ active, autoscroll, setAutoscroll, autoscrollSpeed, setAutoscrollSpeed, hidden, rightOffset }: {

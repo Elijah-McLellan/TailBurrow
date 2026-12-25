@@ -1,3 +1,4 @@
+/** First-run welcome screen prompting the user to select a library folder. */
 import iconUrl from "../tauri.svg";
 import { APP_VERSION } from "../constants";
 

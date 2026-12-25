@@ -1,3 +1,4 @@
+/** Onboarding screen for validating and saving e621 username and API key. */
 import { Loader2, AlertCircle } from "lucide-react";
 import iconUrl from "../tauri.svg";
 

@@ -1,3 +1,4 @@
+/** IntersectionObserver sentinel triggering next-page infinite scroll loads. */
 import { useRef, useEffect } from "react";
 import { INFINITE_SCROLL_MARGIN } from "../constants";
 

@@ -1,3 +1,4 @@
+//! Experimental headless Chrome lifecycle helper (feature-gated under `experimental-scrapers`).
 use std::sync::Arc;
 use chromiumoxide::browser::{Browser, BrowserConfig};
 use chromiumoxide::cdp::browser_protocol::network::CookieParam;

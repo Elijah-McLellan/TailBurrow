@@ -1,3 +1,4 @@
+//! Safe window-close guard tracking active background jobs and coordinating clean cancellation.
 use super::*;
 
 pub(super) static ACTIVE_ZIP_EXPORTS: AtomicUsize = AtomicUsize::new(0);

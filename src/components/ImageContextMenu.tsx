@@ -1,3 +1,4 @@
+/** Right-click context menu for copy, open/reveal file, edit, ZIP export, external sources, and trash. */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Copy,

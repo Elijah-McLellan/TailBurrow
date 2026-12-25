@@ -1,3 +1,4 @@
+//! Experimental FurAffinity scraper (feature-gated under `experimental-scrapers`).
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::sync::Arc;

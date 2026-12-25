@@ -1,3 +1,4 @@
+/** PIN lock and Safe Mode unlock state hook. */
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 

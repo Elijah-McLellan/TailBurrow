@@ -1,3 +1,4 @@
+/** Comics/Pools grid view and strip/single-page reader with zoom, bookmarks, and scroll restore. */
 import React, { useRef, useCallback, useLayoutEffect } from "react";
 import {
   ArrowLeft,

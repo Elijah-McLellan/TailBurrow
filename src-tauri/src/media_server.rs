@@ -1,3 +1,4 @@
+//! Local HTTP range-streaming server for smooth video playback and cached remote media proxying.
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};

@@ -1,3 +1,4 @@
+/** Portal floating dock rendering active ZIP, comic sync, update, thumbnail, and health progress bars. */
 import { createPortal } from "react-dom";
 import { Archive, BookOpen, Download, Image as ImageIcon, Loader2 } from "lucide-react";
 

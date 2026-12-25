@@ -1,3 +1,4 @@
+/** Opt-in live self-diagnosis HUD displaying FPS, memory, WebKit stats, and recent diagnostics. */
 import { useEffect, useState, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Bug, Copy, Minus, Plus, RefreshCw, X } from "lucide-react";

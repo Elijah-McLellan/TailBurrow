@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+//! Tauri application bootstrap: managed state setup, Linux GStreamer/Wayland config, and IPC registration.
 mod commands;
 mod config;
 mod db;

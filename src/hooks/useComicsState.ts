@@ -1,3 +1,4 @@
+/** Comics/Pools library, reader pagination, bookmarks, and scroll restoration state hook. */
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { PoolInfo, PoolPost, PoolPostsPage } from "../types";

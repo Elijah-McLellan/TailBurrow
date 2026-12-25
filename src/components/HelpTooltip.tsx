@@ -1,3 +1,4 @@
+/** Inline hover/focus help tooltip icon component. */
 import React, { useState, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Info } from "lucide-react";

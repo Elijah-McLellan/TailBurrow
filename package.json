@@ -9,6 +9,8 @@
     "build": "tsc && vite build",
     "test": "vitest run",
     "perf": "node scripts/perf-report.mjs",
+    "check:ipc": "node scripts/check-ipc.mjs",
+    "map": "node scripts/repo-map.mjs",
     "version:check": "node scripts/check-version.mjs",
     "version:bump": "node scripts/bump-version.mjs",
     "preview": "vite preview",

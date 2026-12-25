@@ -1,3 +1,4 @@
+/** Modal for batch importing local files with shared tags, rating, and sources. */
 import { Upload, X, Plus, Play, Loader2 } from "lucide-react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 

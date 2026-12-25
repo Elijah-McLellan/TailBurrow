@@ -1,3 +1,4 @@
+//! SQLite schema initialization, migrations, and thread-safe connection pool (`DbPool`).
 use rusqlite::Connection;
 use std::path::Path;
 use std::sync::Mutex;

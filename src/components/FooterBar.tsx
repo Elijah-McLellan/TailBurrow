@@ -1,3 +1,4 @@
+/** Bottom status bar showing item counts, update badge, shortcuts button, and trash button. */
 import { HelpCircle, Trash2 } from "lucide-react";
 import { APP_VERSION } from "../constants";
 import type { PoolInfo, UpdateCheckResult } from "../types";

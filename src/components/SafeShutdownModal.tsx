@@ -1,3 +1,4 @@
+/** Exit confirmation dialog shown when background tasks are active during window close. */
 import { Loader2 } from "lucide-react";
 
 interface SafeShutdownModalProps {

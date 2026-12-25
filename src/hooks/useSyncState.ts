@@ -1,3 +1,4 @@
+/** e621/FA/Twitter credentials, sync orchestration, and maintenance job status hook. */
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type {

@@ -1,3 +1,4 @@
+/** Custom dark-themed dropdown select component. */
 import { useState, useRef, useEffect, useCallback } from "react";
 import { ChevronDown } from "lucide-react";
 

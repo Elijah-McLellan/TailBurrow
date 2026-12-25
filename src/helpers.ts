@@ -1,3 +1,4 @@
+/** Pure helper functions for DTO mapping, source link grouping, video looping, and ETA formatting. */
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { ItemDto, LibraryItem } from "./types";
 import { ARTIST_DENY_LIST, VIDEO_EXTENSIONS } from "./constants";

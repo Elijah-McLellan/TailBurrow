@@ -1,3 +1,4 @@
+//! Experimental Twitter/X bookmark scraper (feature-gated under `experimental-scrapers`).
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::sync::Arc;

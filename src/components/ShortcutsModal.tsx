@@ -1,3 +1,4 @@
+/** Searchable in-app keyboard shortcuts cheatsheet modal. */
 import { Keyboard, Search, X } from "lucide-react";
 
 interface ShortcutsModalProps {

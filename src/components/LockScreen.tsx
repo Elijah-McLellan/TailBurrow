@@ -1,3 +1,4 @@
+/** Full-screen PIN entry gate for locked app startup and Safe Mode entry. */
 interface LockScreenProps {
   lockChecked: boolean;
   pinInput: string;

@@ -1,3 +1,4 @@
+/** Top-level React error boundary preventing full-app white screens. */
 import React from "react";
 
 export class ErrorBoundary extends React.Component<

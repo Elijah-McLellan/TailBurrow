@@ -1,3 +1,4 @@
+/** Trash bin modal supporting item restore and permanent empty-trash deletion. */
 import { Trash2, X, Undo, Play } from 'lucide-react';
 import Masonry from 'react-masonry-css';
 import type { LibraryItem } from '../types';

@@ -2,7 +2,8 @@
 
 This guide covers everything you need to know to build, extend, and maintain **TailBurrow** safely on both Linux and Windows.
 
-For the canonical test commands and regression checklist, see [`docs/TESTING.md`](TESTING.md).
+- For a compact **repository map, task routing table, Tauri events index, and SQLite schema reference**, see [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) (or run `npm run map`).
+- For the canonical test commands and regression checklist, see [`docs/TESTING.md`](TESTING.md).
 
 ---
 
@@ -43,48 +44,52 @@ cd src-tauri && cargo test   # Rust unit tests (must have 0 warnings)
 
 ## 2. Repository Structure
 
+> Run `npm run map` at any time for a live line-count + 1-line-summary map of every source file, or see [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) for the task routing table and Tauri event index.
+
 ### Frontend (`src/`)
 
 | Path | Responsibility |
 |---|---|
-| `src/FavoritesViewer.tsx` | Top-level application shell: wires hooks, tab views (`viewer`, `feeds`, `comics`), modals, Tauri event listeners (`zip-export-progress`, `pool-sync-progress`, `pools-updated`, `app-close-requested`), and `TaskProgressDock`. |
+| `src/FavoritesViewer.tsx` | Top-level application shell wiring hooks, tab views (`viewer`, `feeds`, `comics`), overlays, modals, Tauri event listeners, and `TaskProgressDock`. |
 | `src/hooks/useLibraryData.ts` | Library pagination, filtering, sorting, tag search, selection state, and bulk operations. |
+| `src/hooks/useFeedsState.ts` | Discover tab feeds CRUD, e621 search pagination, one-click favorite/download, and fullscreen video proxying. |
+| `src/hooks/useComicsState.ts` | Auto-synced comic/pool browser state, persistent reading progress, Strip vs Single-Page mode, bookmarks, and scroll restore. |
+| `src/hooks/useViewerPlayback.ts` | Slideshow timers, fullscreen HUD auto-hide, video refs, autoscroll, and bounded image preloading. |
+| `src/hooks/useItemActions.ts` | Item metadata editing, trash modal state, right-click context menu, and ZIP archive export actions. |
+| `src/hooks/useImportFiles.ts` | Local file import modal state and Tauri drag-and-drop file listener. |
 | `src/hooks/useSyncState.ts` | e621 / experimental FA & Twitter sync state, credential verification, and maintenance job polling. |
 | `src/hooks/useAppLock.ts` | App Lock & Safe Mode PIN state, auto-lock on visibility loss, and global mute coordination. |
 | `src/hooks/useKeyboardShortcuts.ts` | Global keyboard shortcut router (respects open modals, inputs, fullscreen, and active tab). |
-| `src/hooks/useToast.ts` | Toast notification queue. |
-| `src/hooks/useComicsState.ts` | Auto-synced comic/pool browser state, persistent reading progress, Strip vs Single-Page mode, and page bookmarking. |
-| `src/hooks/useUpdater.ts` | Startup & manual GitHub Release update checks, download progress, and SHA-256 verification state. |
-| `src/components/ShortcutsModal.tsx` | `?` overlay showing all keyboard shortcuts and local library search operators. |
-| `src/components/SafeShutdownModal.tsx` | Confirmation dialog when closing while background tasks are active. |
-| `src/components/FooterBar.tsx` | App footer with version, update badge, Shortcuts trigger, item count, and Trash shortcut. |
-| `src/components/LibraryPanel.tsx` | Masonry grid (`GridItem` + `Thumbnail`), tag filter bar, bulk selection bar, and resizable detail pane. |
-| `src/components/Thumbnail.tsx` | Static thumbnail renderer with hover-only GIF/video playback and explicit `<video>` pipeline teardown on unmount. |
-| `src/components/FeedsPanel.tsx` | Discover tab: saved e621 feeds, live search, drag-reorder pills, and one-click favorite + download. |
-| `src/components/ComicsPanel.tsx` | Auto-synced comic/pool masonry browser and vertical comic reader (`PoolCover`, `ComicPage`). |
-| `src/components/SettingsPanel.tsx` | Settings modal: General, Credentials, Security, Maintenance, and Stats (`StatsTab.tsx`). |
-| `src/components/ImageContextMenu.tsx` | Right-click context menu: Copy, Open File, Reveal in Folder, Edit, Export ZIP, stacked external source links, Trash. |
-| `src/components/TaskProgressDock.tsx` | Floating bottom-right progress dock for ZIP exports and automatic comic syncs. |
+| `src/hooks/useUpdater.ts` / `useToast.ts` | GitHub Release update checks/downloads and ephemeral toast notification queue. |
+| `src/components/TopNavHeader.tsx` | Responsive navigation tabs, tag-chip search bar (with Ctrl+V multi-tag paste), sort/source filters, and quick actions. |
+| `src/components/LibraryPanel.tsx` / `GridItem.tsx` / `Thumbnail.tsx` | Library masonry grid with off-screen DOM culling, hover-only animation preview, bulk bar, detail pane, `RelatedPostsStrip.tsx`, and `SwfViewer.tsx`. |
+| `src/components/FeedsPanel.tsx` / `FeedViewerOverlay.tsx` | Discover tab: saved e621 feeds, drag-reorder pills, live search, detail pane, and fullscreen feed overlay. |
+| `src/components/ComicsPanel.tsx` / `PoolCover.tsx` / `ComicPage.tsx` | Auto-synced comic/pool browser and strip/single-page comic reader. |
+| `src/components/SettingsPanel.tsx` + `src/components/settings/*.tsx` + `StatsTab.tsx` | Settings modal split cleanly by tab: `GeneralSettingsTab`, `AccountsSettingsTab`, `SecuritySettingsTab`, `MaintenanceSettingsTab`, and `StatsTab`. |
+| `src/components/ImageContextMenu.tsx` / `TaskProgressDock.tsx` / `DebugOverlay.tsx` | Right-click context menu, floating progress dock, and opt-in self-diagnosis HUD. |
+| `src/components/*Modal.tsx` / `FooterBar.tsx` / `ViewerOverlay.tsx` | Focused modals (`EditModal`, `ImportModal`, `TrashModal`, `BulkTagModal`, `UnavailableModal`, `ConfirmModal`, `SafeShutdownModal`, `ShortcutsModal`), footer bar, and fullscreen library viewer. |
 | `src/helpers.ts` / `src/types.ts` / `src/constants.ts` | Shared DTO mappers (`mapItemDto`), source link extraction, ETA formatting, TypeScript interfaces, and `APP_VERSION`. |
 
 ### Rust Backend (`src-tauri/src/`)
 
 | Path | Responsibility |
 |---|---|
-| `src-tauri/src/lib.rs` | App startup, Linux Wayland & hybrid-GPU setup, Tauri state registration, `CloseRequested` safe-shutdown hook, and `invoke_handler!` command registry. |
-| `src-tauri/src/commands/mod.rs` | Shared command helpers (`get_root`, `with_db`, `open_reader_for_app`), re-exports, and unit tests. |
-| `src-tauri/src/commands/library_ops.rs` | Library CRUD, rich SQL search/pagination, trash management, local imports, thumbnails, and `ffmpeg` detection. |
-| `src-tauri/src/commands/sync.rs` | e621 credentials/auth verification, interruptible sync worker, and FA/Twitter command wrappers. |
+| `src-tauri/src/lib.rs` | App startup, Linux Wayland & hybrid-GPU/GStreamer setup, Tauri state registration, `CloseRequested` safe-shutdown hook, and `generate_handler![]` registry. |
+| `src-tauri/src/commands/mod.rs` & `tests.rs` | Shared command helpers (`get_root`, `with_db`, `open_reader_for_app`), submodule re-exports, and the Rust unit/integration + 30k-item perf benchmark test suite. |
+| `src-tauri/src/commands/library_ops/` | Split by concern: `mod.rs` (config/settings/edits), `search.rs` (rich SQL search compiler & autocomplete), `thumbnails.rs` (atomic image/ffmpeg thumbs & Ruffle SWF), `import.rs` (streaming import), `trash.rs` (trash CRUD & 30-day prune). |
+| `src-tauri/src/commands/sync/` | Split by concern: `mod.rs`, `e621_api.rs` (credentials, auth verification, feeds, favorite/download), `e621_sync.rs` (interruptible favorites sync + auto pool discovery), `external_sync.rs` (FA/Twitter command shims). |
+| `src-tauri/src/commands/maintenance/` | Sequential FIFO maintenance queue (`queue.rs`) + isolated workers: `deleted_check.rs`, `metadata_update.rs`, `enrich.rs` (MD5/IQDB), `thumb_backfill.rs`, and `health.rs` (integrity check, optimize, cache clear, repair missing, orphan import). |
 | `src-tauri/src/commands/pools.rs` | Comic/pool discovery, auto-sync cache merging, remote media proxy, and pool page pagination. |
-| `src-tauri/src/commands/stats.rs` | Detailed library statistics aggregations (`LibraryDetailedStats`). |
-| `src-tauri/src/commands/export.rs` | Clipboard copy, open/reveal file, and atomic/cancellable ZIP export. |
+| `src-tauri/src/commands/relations.rs` | Parent/child e621 post relation lookup and one-click local download. |
+| `src-tauri/src/commands/stats.rs` | Detailed library statistics aggregations (`LibraryDetailedStats`) with SQLite `stats_cache`. |
+| `src-tauri/src/commands/export.rs` | Clipboard copy, OS open/reveal file, and atomic/cancellable ZIP export. |
 | `src-tauri/src/commands/security.rs` | App Lock and Safe Mode Argon2id PIN hashing & legacy migration. |
-| `src-tauri/src/commands/maintenance.rs` | Deleted post checker, metadata updater, and FA/IQDB enrichment. |
 | `src-tauri/src/commands/shutdown.rs` | Active background task tracking (`AtomicCounterGuard`) and safe shutdown coordination. |
-| `src-tauri/src/commands/updater.rs` | GitHub Releases SemVer update checker and SHA-256-verified update downloader. |
+| `src-tauri/src/commands/updater.rs` | GitHub Releases SemVer update checker and strict `SHA256SUMS.txt`-verified update downloader. |
+| `src-tauri/src/commands/diagnostics.rs` | Opt-in local diagnostic ring buffer, system/WebKit metrics, and `ffmpeg` probe. |
 | `src-tauri/src/db.rs` | SQLite schema, indexes, WAL setup, shared `DbPool`, and concurrent read-only `open_reader()`. |
 | `src-tauri/src/config.rs` | Library root pointer persistence (`app_config_dir()/config.json` with portable `tailburrow.config.json` override and legacy temp-file migration). |
-| `src-tauri/src/library.rs` | Library directory initialization and Tauri asset-protocol scope setup. |
+| `src-tauri/src/library.rs` | Library directory initialization, legacy DB migration, and tightened Tauri asset-protocol scope setup. |
 | `src-tauri/src/media_server.rs` | Local `127.0.0.1` HTTP server with per-session random token and HTTP `Range` support for local video playback/seeking. |
 | `src-tauri/src/secrets.rs` | Local AES-256-GCM encrypted credential store (`v2:` random 96-bit nonce per write, `0600` atomic writes, legacy migration). |
 | `src-tauri/src/e621.rs` | e621 API v2 response normalization (`normalized_posts`). |

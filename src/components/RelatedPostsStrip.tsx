@@ -1,3 +1,4 @@
+/** Parent/child post relations preview strip in the library detail pane with one-click download. */
 import { useEffect, useState, useCallback } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { Database, Download, ExternalLink, GitBranch, Loader2 } from "lucide-react";

@@ -1,3 +1,4 @@
+/** Flash (.swf) detail viewer offering Ruffle launch, external open, and file reveal. */
 import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ExternalLink, FolderOpen, Gamepad2, Play, RefreshCw } from "lucide-react";

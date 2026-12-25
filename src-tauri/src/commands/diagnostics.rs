@@ -1,3 +1,4 @@
+//! Opt-in local diagnostic ring buffer, system/WebKit metrics, and ffmpeg probe commands.
 use super::*;
 use std::collections::VecDeque;
 

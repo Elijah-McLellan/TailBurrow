@@ -25,6 +25,9 @@ jobs:
       - name: Verify version alignment
         run: npm run version:check
 
+      - name: Verify frontend-backend IPC contracts
+        run: npm run check:ipc
+
       - name: Run frontend unit tests
         run: npm test
 

@@ -1,3 +1,4 @@
+/** Reusable confirmation dialog modal. */
 interface ConfirmOpts {
   title: string;
   message: string;

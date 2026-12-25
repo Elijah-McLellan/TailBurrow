@@ -1,3 +1,4 @@
+//! e621 pool/comic metadata sync, local pools cache, and per-post pool lookup commands.
 use super::*;
 
 #[derive(Debug, Clone, Serialize)]

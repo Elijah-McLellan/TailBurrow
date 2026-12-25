@@ -1,3 +1,4 @@
+/** TypeScript DTOs and domain models shared across frontend hooks and components. */
 export type Toast = {
   id: number;
   message: string;
