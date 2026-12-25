@@ -1,9 +1,10 @@
 /** e621/FA/Twitter credentials, sync orchestration, and maintenance job status hook. */
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type {
   E621CredInfo, SyncStatus, UnavailableDto,
-  FASyncStatus, TwitterSyncStatus,
+  FaCredInfo, FASyncStatus, TwitterSyncStatus,
   MaintenanceProgress, DeletedPostInfo,
 } from "../types";
 import { parsePositiveInt } from "../helpers";
@@ -47,8 +48,15 @@ export interface UseSyncStateReturn {
   setIsEditingFA: React.Dispatch<React.SetStateAction<boolean>>;
   faCredsSet: boolean;
   setFaCredsSet: React.Dispatch<React.SetStateAction<boolean>>;
+  faUsername: string | null;
+  setFaUsername: React.Dispatch<React.SetStateAction<string | null>>;
+  faTargetUsername: string;
+  setFaTargetUsername: React.Dispatch<React.SetStateAction<string>>;
+  faLoggingIn: boolean;
   faLimit: string;
   setFaLimit: React.Dispatch<React.SetStateAction<string>>;
+  faFullMode: boolean;
+  setFaFullMode: React.Dispatch<React.SetStateAction<boolean>>;
 
   // Twitter
   twitterUsername: string;
@@ -87,6 +95,9 @@ export interface UseSyncStateReturn {
   loadUnavailable: () => Promise<void>;
   clearUnavailable: () => Promise<void>;
   refreshFaCreds: () => Promise<void>;
+  openFaLoginWindow: () => Promise<void>;
+  focusFaWindow: () => Promise<void>;
+  saveFaTargetUsername: (username: string) => Promise<void>;
   startFaSync: () => Promise<void>;
   cancelFaSync: () => Promise<void>;
   refreshTwitterCreds: () => Promise<void>;
@@ -154,8 +165,13 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
   const [faStatus, setFaStatus] = useState<FASyncStatus | null>(null);
   const [isEditingFA, setIsEditingFA] = useState(false);
   const [faCredsSet, setFaCredsSet] = useState(false);
+  const [faUsername, setFaUsername] = useState<string | null>(null);
+  const [faTargetUsername, setFaTargetUsername] = useState('');
+  const [faLoggingIn, setFaLoggingIn] = useState(false);
   const [faLimit, setFaLimit] = useState('');
+  const [faFullMode, setFaFullMode] = useState(false);
   const faSyncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const prevFaRunningRef = useRef(false);
 
   // Twitter
   const [twitterUsername, setTwitterUsername] = useState('');
@@ -267,52 +283,109 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
   // ── FA ──
   const refreshFaCreds = useCallback(async () => {
     try {
-      const info = await invoke<{ has_creds: boolean }>("fa_get_cred_info");
-      setFaCredsSet(info.has_creds);
+      const info = await invoke<FaCredInfo>("fa_get_cred_info");
+      setFaCredsSet(info.has_creds || !!info.username);
+      setFaUsername(info.username ?? null);
+      setFaTargetUsername(info.target_username ?? '');
     } catch (error) {
       console.error("Failed to check FA creds:", error);
     }
   }, []);
 
-  const startFaSync = useCallback(async () => {
-    if (!faCredsSet && (!faCreds.a || !faCreds.b)) {
-      toast("Please save cookies first.", "error");
-      return;
+  // Subscribe to live FA sync progress & browser sign-in events
+  useEffect(() => {
+    let active = true;
+    const unlisteners: (() => void)[] = [];
+    listen<FASyncStatus>("fa-sync-progress", (ev) => {
+      if (!active) return;
+      const st = ev.payload;
+      const wasRunning = prevFaRunningRef.current;
+      prevFaRunningRef.current = st.running;
+      setFaStatus(st);
+      if (wasRunning && !st.running) {
+        loadData(false);
+        refreshFaCreds();
+      }
+    }).then((fn) => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
+
+    listen<string | null>("fa-auth-updated", (ev) => {
+      if (!active) return;
+      if (ev.payload) setFaUsername(ev.payload);
+      refreshFaCreds();
+    }).then((fn) => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
+
+    return () => {
+      active = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [loadData, refreshFaCreds]);
+
+  const openFaLoginWindow = useCallback(async () => {
+    if (faLoggingIn) return;
+    setFaLoggingIn(true);
+    try {
+      const detected = await invoke<string | null>("fa_open_login_window");
+      await refreshFaCreds();
+      if (detected) {
+        toast(`Signed in to FurAffinity as ${detected}.`, "success");
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setFaLoggingIn(false);
     }
-    if (faCreds.a && faCreds.b) {
-      await invoke("fa_set_credentials", { a: faCreds.a, b: faCreds.b });
-      setFaCredsSet(true);
+  }, [faLoggingIn, refreshFaCreds, toast]);
+
+  const focusFaWindow = useCallback(async () => {
+    try {
+      await invoke<boolean>("fa_focus_window");
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const saveFaTargetUsername = useCallback(async (username: string) => {
+    try {
+      await invoke("fa_set_target_username", { targetUsername: username });
+      setFaTargetUsername(username.trim());
+      toast(username.trim() ? `Target FurAffinity user set to ${username.trim()}.` : "Target user reset to your own FurAffinity account.", "success");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  }, [toast]);
+
+  const startFaSync = useCallback(async () => {
+    if (faCreds.a.trim()) {
+      try {
+        await invoke("fa_set_credentials", {
+          a: faCreds.a,
+          b: faCreds.b,
+          targetUsername: faTargetUsername.trim() || null,
+        });
+        setFaCredsSet(true);
+        setFaCreds({ a: '', b: '' });
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e), "error");
+        return;
+      }
     }
 
     const parsed = parsePositiveInt(faLimit);
     if (!parsed.ok) { toast("Limit must be a positive number or blank.", "error"); return; }
 
-    await invoke("fa_start_sync", { limit: parsed.value });
-
-    if (faSyncIntervalRef.current) {
-      clearInterval(faSyncIntervalRef.current);
+    try {
+      await invoke("fa_start_sync", {
+        limit: parsed.value,
+        forceFullSync: faFullMode,
+        targetUsername: faTargetUsername.trim() || null,
+      });
+      prevFaRunningRef.current = true;
+      const st = await invoke<FASyncStatus>("fa_sync_status");
+      setFaStatus(st);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
     }
-
-    faSyncIntervalRef.current = setInterval(async () => {
-      try {
-        const st = await invoke<FASyncStatus>("fa_sync_status");
-        setFaStatus(st);
-        if (!st.running) {
-          if (faSyncIntervalRef.current) {
-            clearInterval(faSyncIntervalRef.current);
-            faSyncIntervalRef.current = null;
-          }
-          loadData(false);
-        }
-      } catch (e) {
-        setFaStatus(prev => prev ? { ...prev, running: false, last_error: String(e) } : null);
-        if (faSyncIntervalRef.current) {
-          clearInterval(faSyncIntervalRef.current);
-          faSyncIntervalRef.current = null;
-        }
-      }
-    }, 1000);
-  }, [faCredsSet, faCreds, faLimit, loadData, toast]);
+  }, [faCreds, faLimit, faFullMode, faTargetUsername, toast]);
 
   const cancelFaSync = useCallback(async () => {
     await invoke("fa_cancel_sync");
@@ -377,7 +450,7 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     try {
       const [e621Info, faInfo, twitterInfo] = await Promise.all([
         invoke<E621CredInfo>("e621_get_cred_info").catch(() => null),
-        invoke<{ has_creds: boolean }>("fa_get_cred_info").catch(() => null),
+        invoke<FaCredInfo>("fa_get_cred_info").catch(() => null),
         invoke<{ has_creds: boolean }>("twitter_get_cred_info").catch(() => null),
       ]);
 
@@ -399,9 +472,9 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
         }
       }
 
-      if (faInfo?.has_creds) {
+      if (faInfo?.has_creds || faInfo?.username) {
         try {
-          await invoke("fa_start_sync", { limit: null });
+          await invoke("fa_start_sync", { limit: null, forceFullSync: false, targetUsername: null });
           const status = await waitForSync(() => invoke<FASyncStatus>("fa_sync_status"), "FurAffinity");
           setFaStatus(status);
           result.sources.push("FurAffinity");
@@ -512,7 +585,11 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     faStatus, setFaStatus,
     isEditingFA, setIsEditingFA,
     faCredsSet, setFaCredsSet,
+    faUsername, setFaUsername,
+    faTargetUsername, setFaTargetUsername,
+    faLoggingIn,
     faLimit, setFaLimit,
+    faFullMode, setFaFullMode,
     twitterUsername, setTwitterUsername,
     twitterPassword, setTwitterPassword,
     twitterCredsSet, setTwitterCredsSet,
@@ -533,6 +610,9 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
     loadUnavailable,
     clearUnavailable,
     refreshFaCreds,
+    openFaLoginWindow,
+    focusFaWindow,
+    saveFaTargetUsername,
     startFaSync,
     cancelFaSync,
     refreshTwitterCreds,

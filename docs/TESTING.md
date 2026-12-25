@@ -49,6 +49,8 @@ Powered by **Vitest** (`vitest.config.ts`).
 | `secrets::tests` | `v2_uses_fresh_random_nonce_per_write` | AES-256-GCM (`v2:`) uses random 96-bit nonces per write (no nonce reuse). |
 | `secrets::tests` | `migrates_legacy_v1_and_plaintext_files_to_v2` | Backward-compatible migration of legacy encrypted/plaintext secrets. |
 | `e621::tests` | `maps_v2_post_to_legacy_layout` / `passes_legacy_envelope_through` | e621 API v2 response normalization. |
+| `fa::parser::tests` | Cookie parsing, username/filename sanitization, ext cleanup, rating mapping, challenge detection, media payload validation | FurAffinity parser & safety invariants (rejects HTML error pages, strips query params). |
+| `fa::db_ops::tests` | `inserts_fa_item_tags_and_source_and_detects_trashed_duplicates`, `md5_dedup_attaches_fa_source_url_to_existing_e621_item` | Transactional FA insert, trashed-row duplicate protection, and cross-source MD5 source linking. |
 | `media_server::tests` | `serves_full_range_and_blocks_traversal` | Local HTTP `Range` streaming, token validation, and path traversal protection. |
 | `commands::tests` | `safe_mode_cannot_be_bypassed_by_rating_tokens` | Server-side SQL enforcement of Safe Mode even when search contains `rating:e`/`rating:q`. |
 | `commands::tests` | `rich_local_search_operators_and_or_groups_work` | Local search `score:`, `favcount:`/`favs:`, `~or` groups, `has:pool`, `pool:id`, typed tag prefixes, and Safe Mode enforcement inside `~` groups. |

@@ -93,7 +93,8 @@ cd src-tauri && cargo test   # Rust unit tests (must have 0 warnings)
 | `src-tauri/src/media_server.rs` | Local `127.0.0.1` HTTP server with per-session random token and HTTP `Range` support for local video playback/seeking. |
 | `src-tauri/src/secrets.rs` | Local AES-256-GCM encrypted credential store (`v2:` random 96-bit nonce per write, `0600` atomic writes, legacy migration). |
 | `src-tauri/src/e621.rs` | e621 API v2 response normalization (`normalized_posts`). |
-| `src-tauri/src/fa.rs` / `twitter.rs` / `chrome.rs` | Experimental FurAffinity & Twitter scrapers, gated behind the optional Cargo feature `--features experimental-scrapers` (disabled by default to keep normal builds smaller and faster). |
+| `src-tauri/src/fa/` | Native Rust FurAffinity favorites sync (`mod.rs`, `parser.rs`, `webview.rs`, `sync.rs`, `db_ops.rs`) using a visible Tauri webview login window (or `a`/`b` cookies), streaming downloads, and SQLite MD5 cross-source deduplication. |
+| `src-tauri/src/twitter.rs` / `chrome.rs` | Experimental Twitter/X scraper, gated behind `--features experimental-scrapers` (disabled by default). |
 
 ---
 

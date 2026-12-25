@@ -8,7 +8,7 @@
 
 TailBurrow is a fast, local-first desktop media library for archiving and browsing your art favorites. It stores files and metadata in a local SQLite library, providing offline access, tag-based search, a comics/pools reader, and a slideshow viewer.
 
-Currently supports **e621** syncing and **local file imports**, with more sources planned. Built with Tauri, React, and Rust for **Windows** and **Linux**.
+Currently supports **e621** syncing, **FurAffinity** favorites syncing (native in-app browser login or `a`/`b` cookies), and **local file imports**, with more sources planned. Built with Tauri, React, and Rust for **Windows** and **Linux**.
 
 ---
 
@@ -17,6 +17,7 @@ Currently supports **e621** syncing and **local file imports**, with more source
 ### Library & Archiving
 
 - **e621 Sync (API v2)** — Archives your e621 favorites, metadata, tags, and sources to a local library so they stay accessible even if deleted online.
+- **FurAffinity Favorites Sync** — Native Rust + visible in-app browser window login (or `a`/`b` cookies), syncing favorites with full tags, artist, rating, MD5 cross-source deduplication (linking FA sources onto existing e621 items), and early-stop catch-up.
 - **Local Imports & Enrichment** — Import local images and videos with custom tags, ratings, and sources, and optionally match them against e621 metadata in Maintenance.
 - **Smart Thumbnails** — Caches static thumbnails for images, GIFs, and videos (via `ffmpeg` when installed), playing animations on hover to keep idle CPU and GPU usage low.
 - **ZIP Export** — Export any single item or multi-selected batch directly into a `.zip` archive from the bulk bar or right-click menu.
@@ -102,7 +103,7 @@ Currently supports **e621** syncing and **local file imports**, with more source
 
 ## 🗺️ Roadmap
 
-- **More sources** *(not yet supported)*: FurAffinity, Twitter/X, and Bluesky archiving.
+- **More sources** *(not yet supported)*: Twitter/X and Bluesky archiving.
 - **Viewer upgrades**: Image zoom & pan, remembered video volume, frame-stepping.
 - **Library organization**: Custom local collections/albums, drag-and-drop import, and extended local search filters (`score:>`, `~or`, `has:pool`).
 - **Large-library scale**: Virtualized masonry grid with stored media dimensions and a storage/duplicate maintenance dashboard.

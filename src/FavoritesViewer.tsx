@@ -426,8 +426,10 @@ function FavoritesViewerInner() {
     feedsState.resetFeeds(false);
     sync.setE621CredInfo({ username: null, has_api_key: false });
     sync.setApiUsername(""); sync.setApiKey("");
+    sync.setFaCredsSet(false); sync.setFaUsername(null); sync.setFaTargetUsername("");
     sync.setCredWarned(false); sync.setCredScreenDismissed(false);
     await sync.refreshE621CredInfo();
+    await sync.refreshFaCreds();
     await lib.loadData(false);
     try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache"); if (cachedPools?.length) comics.setPools(cachedPools); } catch { /* ignore */ }
   }, [lib, sync, comics, feedsState]);
@@ -442,7 +444,8 @@ function FavoritesViewerInner() {
     actions.setTrashedItems([]); actions.setTrashCount(0);
     sync.setE621CredInfo({ username: null, has_api_key: false });
     sync.setApiUsername(""); sync.setApiKey("");
-    sync.setFaCredsSet(false); sync.setTwitterCredsSet(false);
+    sync.setFaCredsSet(false); sync.setFaUsername(null); sync.setFaTargetUsername("");
+    sync.setTwitterCredsSet(false);
     sync.setCredWarned(false); sync.setCredScreenDismissed(false);
   }, [lib, sync, comics, feedsState, actions]);
 
@@ -482,6 +485,20 @@ function FavoritesViewerInner() {
           : null,
         healthRepairProgress?.running
           ? { id: "health-repair", kind: "update" as const, title: "Repairing Library", current: healthRepairProgress.current, total: healthRepairProgress.total, detail: healthRepairProgress.message }
+          : null,
+        sync.faStatus?.running
+          ? {
+              id: "fa-sync",
+              kind: "update" as const,
+              title: sync.faStatus.needs_user_action ? "FurAffinity — Action Needed" : "Syncing FurAffinity",
+              current: sync.faStatus.scanned,
+              total: 0,
+              progressLabel: `${sync.faStatus.imported} added`,
+              detail: sync.faStatus.current_message,
+              highlight: !!sync.faStatus.needs_user_action,
+              actionLabel: sync.faStatus.needs_user_action ? "Focus FurAffinity Window" : undefined,
+              onAction: sync.faStatus.needs_user_action ? sync.focusFaWindow : undefined,
+            }
           : null,
       ].filter(Boolean) as ActiveProgressTask[]);
 
@@ -703,7 +720,11 @@ function FavoritesViewerInner() {
         e621AuthError={sync.e621AuthError} setE621AuthError={sync.setE621AuthError}
         isEditingE621={sync.isEditingE621} setIsEditingE621={sync.setIsEditingE621}
         faCreds={sync.faCreds} setFaCreds={sync.setFaCreds} faCredsSet={sync.faCredsSet}
-        setFaCredsSet={sync.setFaCredsSet} isEditingFA={sync.isEditingFA} setIsEditingFA={sync.setIsEditingFA}
+        setFaCredsSet={sync.setFaCredsSet} faUsername={sync.faUsername}
+        faTargetUsername={sync.faTargetUsername} setFaTargetUsername={sync.setFaTargetUsername}
+        faLoggingIn={sync.faLoggingIn} isEditingFA={sync.isEditingFA} setIsEditingFA={sync.setIsEditingFA}
+        openFaLoginWindow={sync.openFaLoginWindow} saveFaTargetUsername={sync.saveFaTargetUsername}
+        focusFaWindow={sync.focusFaWindow} faFullMode={sync.faFullMode} setFaFullMode={sync.setFaFullMode}
         twitterUsername={sync.twitterUsername} setTwitterUsername={sync.setTwitterUsername}
         twitterPassword={sync.twitterPassword} setTwitterPassword={sync.setTwitterPassword}
         twitterCredsSet={sync.twitterCredsSet} setTwitterCredsSet={sync.setTwitterCredsSet}

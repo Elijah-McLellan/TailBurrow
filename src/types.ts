@@ -72,9 +72,17 @@ export type FeedPagingState = { beforeId: number | null; page?: number; done: bo
 
 export type E621CredInfo = { username?: string | null; has_api_key: boolean };
 
+export type FaCredInfo = {
+  has_creds: boolean;
+  username?: string | null;
+  target_username?: string | null;
+};
+
 export type FASyncStatus = {
   running: boolean; scanned: number; skipped_url: number; skipped_md5: number;
-  imported: number; upgraded: number; errors: number; current_message: string;
+  imported: number; upgraded: number; errors: number;
+  needs_user_action?: boolean; username?: string | null;
+  current_message: string;
   last_error?: string | null; started_at?: string | null;
 };
 

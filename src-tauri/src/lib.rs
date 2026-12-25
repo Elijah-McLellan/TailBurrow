@@ -167,6 +167,9 @@ pub fn run() {
       Ok(())
     })
     .on_window_event(|window, event| {
+      if window.label() != "main" {
+        return;
+      }
       if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         let app = window.app_handle();
         if !commands::ALLOW_APP_CLOSE.load(std::sync::atomic::Ordering::SeqCst) {
@@ -191,6 +194,9 @@ pub fn run() {
       commands::clear_library_root,
       commands::update_item_tags,
       commands::fa_set_credentials,
+      commands::fa_set_target_username,
+      commands::fa_open_login_window,
+      commands::fa_focus_window,
       commands::fa_start_sync,
       commands::fa_sync_status,
       commands::fa_cancel_sync,

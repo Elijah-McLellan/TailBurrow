@@ -27,7 +27,10 @@ export interface MaintenanceSettingsTabProps {
   syncStatus: SyncStatus | null;
   faLimit: string;
   setFaLimit: (v: string) => void;
+  faFullMode: boolean;
+  setFaFullMode: (v: boolean) => void;
   faStatus: FASyncStatus | null;
+  focusFaWindow: () => Promise<void>;
   twitterLimit: string;
   setTwitterLimit: (v: string) => void;
   twitterStatus: TwitterSyncStatus | null;
@@ -60,9 +63,9 @@ export interface MaintenanceSettingsTabProps {
 }
 
 export function MaintenanceSettingsTab({
-  devToolsEnabled, e621CredInfo, faCredsSet, isEditingFA, twitterCredsSet, isEditingTwitter,
+  devToolsEnabled, e621CredInfo, faCredsSet, twitterCredsSet, isEditingTwitter,
   syncMaxNew, setSyncMaxNew, syncFullMode, setSyncFullMode, syncStatus,
-  faLimit, setFaLimit, faStatus,
+  faLimit, setFaLimit, faFullMode, setFaFullMode, faStatus, focusFaWindow,
   twitterLimit, setTwitterLimit, twitterStatus,
   deletedCheckStatus, metaUpdateStatus, faUpgradeStatus,
   deletedResults, unfavoritingDeleted, unfavoriteProgress,
@@ -318,27 +321,52 @@ export function MaintenanceSettingsTab({
         )}
       </div>
 
-      {/* FA Sync */}
-      {devToolsEnabled && (
-        <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">FurAffinity Sync</h4>
-          <div className="flex gap-2 items-center">
-            <input type="text" placeholder="Limit (optional)" value={faLimit} onChange={(e) => setFaLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
-            <button onClick={startFaSync} disabled={faStatus?.running || (!faCredsSet && !isEditingFA)} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{faStatus?.running ? "Syncing..." : "Start"}</button>
-            {faStatus?.running && <button onClick={cancelFaSync} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Stop</button>}
-          </div>
-          {faStatus && (faStatus.running || faStatus.scanned > 0 || faStatus.last_error || faStatus.current_message) && (
-            <div className="mt-3 text-xs text-[#9e98aa] space-y-0.5">
-              <div>{faStatus.current_message}</div>
-              <div>Scanned: {faStatus.scanned} • Skip URL: {faStatus.skipped_url} • Skip MD5: {faStatus.skipped_md5}</div>
-              <div className="text-purple-400">Upgraded to e621: {faStatus.upgraded}</div>
-              <div className="text-green-400">FA Exclusives: {faStatus.imported}</div>
-              <div>Errors: {faStatus.errors}</div>
-              {faStatus.last_error && <div className="text-red-300 break-words">Error: {faStatus.last_error}</div>}
-            </div>
+      {/* FurAffinity Sync */}
+      <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
+        <div className="flex items-center justify-between mb-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa]">FurAffinity Sync</h4>
+          {!faCredsSet && (
+            <span className="text-[11px] text-[#6f6a80]">Opens a login window if not signed in</span>
           )}
         </div>
-      )}
+        <div className="space-y-2">
+          <div className="flex gap-2 items-center">
+            <input type="text" placeholder="Limit (optional)" value={faLimit} onChange={(e) => setFaLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
+            <button onClick={startFaSync} disabled={!!faStatus?.running} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{faStatus?.running ? "Syncing..." : "Start"}</button>
+            {faStatus?.running && <button onClick={cancelFaSync} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Stop</button>}
+          </div>
+          <label className="flex items-center gap-2 text-xs text-[#9e98aa] cursor-pointer select-none">
+            <button type="button" onClick={() => setFaFullMode(!faFullMode)} className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${faFullMode ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}>
+              {faFullMode && <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
+            </button>
+            Full sync (don't stop early when catching up)
+          </label>
+        </div>
+
+        {faStatus?.running && faStatus.needs_user_action && (
+          <div className="mt-3 p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-2">
+            <span className="text-xs text-amber-200">{faStatus.current_message}</span>
+            <button
+              type="button"
+              onClick={focusFaWindow}
+              className="px-2.5 py-1 rounded-lg text-xs font-medium bg-amber-500/25 hover:bg-amber-500/40 text-amber-100 flex-shrink-0"
+            >
+              Focus Window
+            </button>
+          </div>
+        )}
+
+        {faStatus && (faStatus.running || faStatus.scanned > 0 || faStatus.last_error || faStatus.current_message) && (
+          <div className="mt-3 text-xs text-[#9e98aa] space-y-0.5">
+            {!faStatus.needs_user_action && faStatus.current_message && <div className="break-words">{faStatus.current_message}</div>}
+            <div>
+              {`Scanned: ${faStatus.scanned} • Imported: ${faStatus.imported} • Skipped: ${faStatus.skipped_url} existing, ${faStatus.skipped_md5} duplicate MD5`}
+              {faStatus.errors > 0 && ` • Errors: ${faStatus.errors}`}
+            </div>
+            {faStatus.last_error && <div className="text-red-300 break-words">Error: {faStatus.last_error}</div>}
+          </div>
+        )}
+      </div>
 
       {/* Twitter Sync */}
       {devToolsEnabled && (

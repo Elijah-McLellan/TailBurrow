@@ -10,6 +10,9 @@ export type ActiveProgressTask = {
   total: number;
   progressLabel?: string;
   detail?: string;
+  highlight?: boolean;
+  actionLabel?: string;
+  onAction?: () => void;
 };
 
 export function TaskProgressDock({ tasks }: { tasks: ActiveProgressTask[] }) {
@@ -32,15 +35,17 @@ export function TaskProgressDock({ tasks }: { tasks: ActiveProgressTask[] }) {
         return (
           <div
             key={task.id}
-            className="pointer-events-auto rounded-xl border border-[#1d1b2d] bg-[#161621]/95 backdrop-blur-md px-3.5 py-3 shadow-2xl"
+            className={`pointer-events-auto rounded-xl border bg-[#161621]/95 backdrop-blur-md px-3.5 py-3 shadow-2xl ${
+              task.highlight ? "border-amber-500/60" : "border-[#1d1b2d]"
+            }`}
           >
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <div className="flex items-center gap-2 min-w-0">
-                <Icon className="w-4 h-4 text-[#967abc] flex-shrink-0" />
+                <Icon className={`w-4 h-4 flex-shrink-0 ${task.highlight ? "text-amber-400" : "text-[#967abc]"}`} />
                 <span className="text-xs font-semibold text-white truncate">{task.title}</span>
               </div>
               <div className="flex items-center gap-1.5 flex-shrink-0 text-[11px] font-mono text-[#9e98aa]">
-                <Loader2 className="w-3 h-3 animate-spin text-[#967abc]" />
+                <Loader2 className={`w-3 h-3 animate-spin ${task.highlight ? "text-amber-400" : "text-[#967abc]"}`} />
                 {task.progressLabel ? (
                   <span>{task.progressLabel}</span>
                 ) : hasTotal ? (
@@ -56,18 +61,27 @@ export function TaskProgressDock({ tasks }: { tasks: ActiveProgressTask[] }) {
             <div className="w-full h-1.5 rounded-full bg-[#0f0f17] overflow-hidden">
               {hasTotal ? (
                 <div
-                  className="h-full bg-[#967abc] rounded-full transition-all duration-150 ease-out"
+                  className={`h-full rounded-full transition-all duration-150 ease-out ${task.highlight ? "bg-amber-400" : "bg-[#967abc]"}`}
                   style={{ width: `${pct}%` }}
                 />
               ) : (
-                <div className="h-full w-1/2 bg-[#967abc]/80 rounded-full animate-pulse" />
+                <div className={`h-full w-1/2 rounded-full animate-pulse ${task.highlight ? "bg-amber-400/80" : "bg-[#967abc]/80"}`} />
               )}
             </div>
 
             {task.detail && (
-              <div className="mt-1.5 text-[11px] text-[#9e98aa] truncate" title={task.detail}>
+              <div className={`mt-1.5 text-[11px] truncate ${task.highlight ? "text-amber-200" : "text-[#9e98aa]"}`} title={task.detail}>
                 {task.detail}
               </div>
+            )}
+            {task.actionLabel && task.onAction && (
+              <button
+                type="button"
+                onClick={task.onAction}
+                className="mt-2 w-full py-1 px-2.5 rounded-lg text-[11px] font-medium bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 transition-colors"
+              >
+                {task.actionLabel}
+              </button>
             )}
           </div>
         );
