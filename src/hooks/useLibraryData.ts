@@ -333,8 +333,15 @@ export function useLibraryData(safeMode = false): UseLibraryDataReturn {
     setLibraryDetailOpen(true);
   }, []);
 
+  const lastClickedIndexRef = useRef<number | null>(null);
+  const selectedItemIdsRef = useRef<Set<number>>(new Set());
+  lastClickedIndexRef.current = lastClickedIndex;
+  selectedItemIdsRef.current = selectedItemIds;
+
+  // Stable reference so appending pages never invalidates React.memo on existing GridItems
   const handleGridClick = useCallback((index: number, e: React.MouseEvent) => {
-    const item = items[index];
+    const currentItems = itemsRef.current;
+    const item = currentItems[index];
     if (!item) return;
 
     if (e.ctrlKey || e.metaKey) {
@@ -352,26 +359,26 @@ export function useLibraryData(safeMode = false): UseLibraryDataReturn {
       return;
     }
 
-    if (e.shiftKey && lastClickedIndex !== null) {
+    if (e.shiftKey && lastClickedIndexRef.current !== null) {
       e.preventDefault();
-      const start = Math.min(lastClickedIndex, index);
-      const end = Math.max(lastClickedIndex, index);
+      const start = Math.min(lastClickedIndexRef.current, index);
+      const end = Math.max(lastClickedIndexRef.current, index);
       setSelectedItemIds(prev => {
         const next = new Set(prev);
         for (let i = start; i <= end; i++) {
-          if (items[i]) next.add(items[i].item_id);
+          if (currentItems[i]) next.add(currentItems[i].item_id);
         }
         return next;
       });
       return;
     }
 
-    if (selectedItemIds.size > 0) {
+    if (selectedItemIdsRef.current.size > 0) {
       setSelectedItemIds(new Set());
     }
     setLastClickedIndex(index);
-    handleItemSelect(index);
-  }, [items, lastClickedIndex, selectedItemIds, handleItemSelect]);
+    handleItemSelect(index, item.item_id);
+  }, [handleItemSelect]);
 
   // Bulk operations
   const bulkTrash = useCallback(async () => {

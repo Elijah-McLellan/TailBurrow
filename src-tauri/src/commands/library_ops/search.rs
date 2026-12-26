@@ -279,30 +279,14 @@ pub async fn list_items(
 
     tauri::async_runtime::spawn_blocking(move || {
       let (root, conn) = open_reader_for_app(&app)?;
-      let mut sql = String::from(
-          r#"
-          SELECT
-            i.item_id, i.source, i.source_id, i.remote_url, i.file_rel, i.ext,
-            i.rating, i.fav_count, i.score_total, i.created_at, i.added_at,
-            -- Fetch ALL tags with their types concatenated by '$$'
-            (SELECT GROUP_CONCAT(t.name || '$$' || t.type, char(9)) 
-            FROM item_tags it 
-            JOIN tags t ON it.tag_id = t.tag_id 
-            WHERE it.item_id = i.item_id),
-            (SELECT GROUP_CONCAT(s.url, char(9)) FROM item_sources isrc JOIN sources s ON isrc.source_row_id = s.source_row_id WHERE isrc.item_id = i.item_id)
-          FROM items i
-          WHERE i.trashed_at IS NULL
-          "#
-      );
-
       let (where_clauses, params_store) =
           build_list_items_where_clauses(&rating_filter, &source_filter, &search_query, safe_only);
 
-      // --- APPLY WHERE ---
-      if !where_clauses.is_empty() {
-          sql.push_str(" AND ");
-          sql.push_str(&where_clauses.join(" AND "));
-      }
+      let extra_where = if where_clauses.is_empty() {
+          String::new()
+      } else {
+          format!(" AND {}", where_clauses.join(" AND "))
+      };
 
       // --- 4. ORDERING ---
       let order_clause = match sort_order.as_str() {
@@ -316,7 +300,33 @@ pub async fn list_items(
           _ => "ORDER BY i.added_at DESC, i.item_id DESC".to_string(), // Default 'newest'
       };
 
-      sql.push_str(&format!(" {} LIMIT {} OFFSET {}", order_clause, limit, offset));
+      // Two-stage CTE guarantees SQLite ONLY computes tag/source GROUP_CONCAT subqueries
+      // for the returned page (`limit` rows), never across the whole library before sorting.
+      let sql = format!(
+          r#"
+          WITH page AS (
+            SELECT
+              i.item_id, i.source, i.source_id, i.remote_url, i.file_rel, i.ext,
+              i.rating, i.fav_count, i.score_total, i.created_at, i.added_at
+            FROM items i
+            WHERE i.trashed_at IS NULL{extra_where}
+            {order_clause}
+            LIMIT {limit} OFFSET {offset}
+          )
+          SELECT
+            p.item_id, p.source, p.source_id, p.remote_url, p.file_rel, p.ext,
+            p.rating, p.fav_count, p.score_total, p.created_at, p.added_at,
+            (SELECT GROUP_CONCAT(t.name || '$$' || t.type, char(9))
+             FROM item_tags it
+             JOIN tags t ON it.tag_id = t.tag_id
+             WHERE it.item_id = p.item_id),
+            (SELECT GROUP_CONCAT(s.url, char(9))
+             FROM item_sources isrc
+             JOIN sources s ON isrc.source_row_id = s.source_row_id
+             WHERE isrc.item_id = p.item_id)
+          FROM page p
+          "#
+      );
 
       // Prepare & Execute
       let db_params: Vec<&dyn rusqlite::ToSql> = params_store.iter().map(|s| s as &dyn rusqlite::ToSql).collect();

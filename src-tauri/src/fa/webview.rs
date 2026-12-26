@@ -1,6 +1,7 @@
 //! Visible Tauri webview window controller for FurAffinity login, DOM reading, and cookie/download bridging.
 
 use super::parser::{FaAuthStatus, FaGalleryPage, FaSubmissionPage, FA_BASE_URL};
+use base64::Engine as _;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,6 +14,14 @@ use tokio::sync::{oneshot, Notify};
 
 pub const FA_WINDOW_LABEL: &str = "fa-browser";
 const TITLE_BRIDGE_PREFIX: &str = "__TB_FA__:";
+const TITLE_CHUNK_SIZE: usize = 480;
+
+struct PendingEval {
+    total_chunks: usize,
+    received_chunks: usize,
+    chunks: Vec<Option<String>>,
+    tx: Option<oneshot::Sender<Result<String, String>>>,
+}
 
 struct PendingDownload {
     dest_path: PathBuf,
@@ -29,7 +38,7 @@ struct PageLoadTracker {
 /// Shared bridge state connecting the visible `"fa-browser"` Tauri webview with async Rust sync tasks.
 pub struct FaWebviewBridge {
     next_req_id: AtomicU64,
-    pending_evals: Mutex<HashMap<u64, oneshot::Sender<String>>>,
+    pending_evals: Mutex<HashMap<u64, PendingEval>>,
     page_load: Mutex<PageLoadTracker>,
     page_load_notify: Notify,
     pending_download: Mutex<Option<PendingDownload>>,
@@ -56,18 +65,67 @@ impl FaWebviewBridge {
         self.page_load.lock().finished_seq
     }
 
-    fn handle_title_message(&self, title: &str) {
-        let Some(rest) = title.strip_prefix(TITLE_BRIDGE_PREFIX) else {
-            return;
-        };
-        let Some((id_str, payload)) = rest.split_once(':') else {
-            return;
-        };
-        let Ok(req_id) = id_str.parse::<u64>() else {
-            return;
-        };
-        if let Some(tx) = self.pending_evals.lock().remove(&req_id) {
-            let _ = tx.send(payload.to_string());
+    /// Parses chunked base64 title frames: `"__TB_FA__:<req_id>:<chunk_idx>:<total_chunks>:<b64_chunk>"`.
+    /// Returns `Some((req_id, next_chunk_idx))` when more chunks must be requested from JS.
+    pub(crate) fn ingest_title_frame(&self, title: &str) -> Option<(u64, usize)> {
+        let rest = title.strip_prefix(TITLE_BRIDGE_PREFIX)?;
+        let mut parts = rest.splitn(4, ':');
+        let req_id: u64 = parts.next()?.parse().ok()?;
+        let chunk_idx: usize = parts.next()?.parse().ok()?;
+        let total_chunks: usize = parts.next()?.parse().ok()?;
+        let b64_chunk = parts.next()?;
+
+        if total_chunks == 0 || chunk_idx >= total_chunks {
+            return None;
+        }
+
+        let mut map = self.pending_evals.lock();
+        let entry = map.get_mut(&req_id)?;
+        if entry.total_chunks == 0 {
+            entry.total_chunks = total_chunks;
+            entry.chunks = vec![None; total_chunks];
+        }
+        if chunk_idx >= entry.chunks.len() {
+            return None;
+        }
+        if entry.chunks[chunk_idx].is_none() {
+            entry.chunks[chunk_idx] = Some(b64_chunk.to_string());
+            entry.received_chunks += 1;
+        }
+
+        if entry.received_chunks < entry.total_chunks {
+            return Some((req_id, chunk_idx + 1));
+        }
+
+        let mut completed = map.remove(&req_id)?;
+        drop(map);
+
+        let full_b64: String = completed
+            .chunks
+            .into_iter()
+            .flatten()
+            .collect();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(full_b64.as_bytes())
+            .map_err(|e| format!("Failed to base64-decode FA page payload: {}", e))
+            .and_then(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|e| format!("Invalid UTF-8 in FA page payload: {}", e))
+            });
+
+        if let Some(tx) = completed.tx.take() {
+            let _ = tx.send(decoded);
+        }
+        None
+    }
+
+    fn handle_title_message(&self, win: &WebviewWindow, title: &str) {
+        if let Some((req_id, next_idx)) = self.ingest_title_frame(title) {
+            let pull_js = format!(
+                "window.__tbFaSendChunk && window.__tbFaSendChunk({}, {});",
+                req_id, next_idx
+            );
+            let _ = win.eval(&pull_js);
         }
     }
 
@@ -155,7 +213,8 @@ impl FaWebviewBridge {
         }
     }
 
-    /// Runs a read-only JS extractor in the FA webview and returns its JSON string via `document.title`.
+    /// Runs a read-only JS extractor in the FA webview and returns its JSON string via chunked
+    /// ACK-driven base64 `document.title` frames (avoids WebKitGTK's ~1024-char title truncation).
     pub async fn eval_json(
         &self,
         win: &WebviewWindow,
@@ -164,26 +223,59 @@ impl FaWebviewBridge {
     ) -> Result<String, String> {
         let req_id = self.next_req_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.pending_evals.lock().insert(req_id, tx);
+        self.pending_evals.lock().insert(
+            req_id,
+            PendingEval {
+                total_chunks: 0,
+                received_chunks: 0,
+                chunks: Vec::new(),
+                tx: Some(tx),
+            },
+        );
 
-        // Wrap extractor so any exception returns structured JSON rather than hanging,
-        // and encode via document.title without needing remote Tauri IPC privileges.
         let script = format!(
-            r#"(function() {{
+            r##"(function() {{
+                const __encodeB64 = function(str) {{
+                    const bytes = new TextEncoder().encode(str);
+                    let bin = "";
+                    const step = 0x4000;
+                    for (let i = 0; i < bytes.length; i += step) {{
+                        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+                    }}
+                    return btoa(bin);
+                }};
+                let __jsonStr;
                 try {{
                     const __res = (function() {{ {body} }})();
-                    const __prev = document.title;
-                    document.title = "{prefix}{id}:" + JSON.stringify(__res);
-                    setTimeout(function() {{
-                        if (document.title.startsWith("{prefix}{id}:")) {{
-                            document.title = __prev;
-                        }}
-                    }}, 150);
+                    __jsonStr = JSON.stringify(__res);
                 }} catch (err) {{
-                    document.title = "{prefix}{id}:" + JSON.stringify({{ __error: String(err) }});
+                    __jsonStr = JSON.stringify({{ __error: String(err) }});
                 }}
-            }})();"#,
+                const __b64 = __encodeB64(__jsonStr);
+                const __chunkSize = {chunk_size};
+                const __total = Math.max(1, Math.ceil(__b64.length / __chunkSize));
+                const __prevTitle = document.title;
+                window.__tbFaStore = window.__tbFaStore || {{}};
+                window.__tbFaStore[{id}] = {{ b64: __b64, total: __total, prev: __prevTitle }};
+                window.__tbFaSendChunk = function(reqId, idx) {{
+                    const st = window.__tbFaStore && window.__tbFaStore[reqId];
+                    if (!st) return;
+                    const start = idx * __chunkSize;
+                    const slice = st.b64.slice(start, start + __chunkSize);
+                    const frame = "{prefix}" + reqId + ":" + idx + ":" + st.total + ":" + slice;
+                    document.title = frame;
+                    if (idx + 1 >= st.total) {{
+                        const prev = st.prev;
+                        delete window.__tbFaStore[reqId];
+                        setTimeout(function() {{
+                            if (document.title === frame) document.title = prev;
+                        }}, 150);
+                    }}
+                }};
+                window.__tbFaSendChunk({id}, 0);
+            }})();"##,
             body = js_body,
+            chunk_size = TITLE_CHUNK_SIZE,
             prefix = TITLE_BRIDGE_PREFIX,
             id = req_id
         );
@@ -194,7 +286,7 @@ impl FaWebviewBridge {
         }
 
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(payload)) => Ok(payload),
+            Ok(Ok(res)) => res,
             Ok(Err(_)) => Err("FurAffinity browser window closed while reading page.".into()),
             Err(_) => {
                 self.pending_evals.lock().remove(&req_id);
@@ -312,8 +404,8 @@ pub fn ensure_fa_window(
         .visible(true)
         .focused(true)
         .data_directory(fa_webview_data_dir(app))
-        .on_document_title_changed(move |_win, title| {
-            b_title.handle_title_message(&title);
+        .on_document_title_changed(move |win, title| {
+            b_title.handle_title_message(&win, &title);
         })
         .on_page_load(move |_win, payload| {
             b_load.handle_page_load(payload.event(), payload.url().to_string());
@@ -594,4 +686,58 @@ pub async fn probe_submission_page(
 
 pub fn build_favorites_url(username: &str) -> String {
     format!("{}/favorites/{}/", FA_BASE_URL, username)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reassembles_multi_chunk_base64_title_frames_above_1kb() {
+        let bridge = FaWebviewBridge::new();
+        let req_id = 42u64;
+        let (tx, mut rx) = oneshot::channel();
+        bridge.pending_evals.lock().insert(
+            req_id,
+            PendingEval {
+                total_chunks: 0,
+                received_chunks: 0,
+                chunks: Vec::new(),
+                tx: Some(tx),
+            },
+        );
+
+        // Build a large gallery-sized UTF-8 JSON payload (~12 KB)
+        let big_payload = format!(
+            r#"{{"posts":[{}]}}"#,
+            (0..60)
+                .map(|i| format!(r#"{{"id":"{}","title":"Artwork ✨ #{}","artist":"fox_{}"}}"#, 65000000 + i, i, i))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(big_payload.len() > 3000);
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(big_payload.as_bytes());
+        let parts: Vec<&str> = b64
+            .as_bytes()
+            .chunks(TITLE_CHUNK_SIZE)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        let total = parts.len();
+        assert!(total > 5);
+
+        for (idx, chunk) in parts.iter().enumerate() {
+            let frame = format!("{}{}:{}:{}:{}", TITLE_BRIDGE_PREFIX, req_id, idx, total, chunk);
+            assert!(frame.len() < 600, "each frame must stay well below WebKitGTK ~1024 title cap");
+            let next = bridge.ingest_title_frame(&frame);
+            if idx + 1 < total {
+                assert_eq!(next, Some((req_id, idx + 1)));
+            } else {
+                assert_eq!(next, None);
+            }
+        }
+
+        let decoded = rx.try_recv().unwrap().unwrap();
+        assert_eq!(decoded, big_payload);
+    }
 }

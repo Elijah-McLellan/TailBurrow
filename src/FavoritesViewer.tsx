@@ -589,7 +589,7 @@ function FavoritesViewerInner() {
         <LibraryPanel
           items={lib.items} currentIndex={lib.currentIndex} currentItem={lib.currentItem}
           itemCount={lib.itemCount} gridScrollRef={libraryGridRef}
-          initialLoading={lib.initialLoading} isSearching={lib.isSearching} isLoadingMore={false}
+          initialLoading={lib.initialLoading} isSearching={lib.isSearching} isLoadingMore={lib.isLoadingMore}
           hasMoreItems={lib.hasMoreItems} libraryDetailOpen={lib.libraryDetailOpen}
           libraryDetailWidth={lib.libraryDetailWidth} currentPostPools={lib.currentPostPools}
           selectedItemIds={lib.selectedItemIds} showBulkTagModal={lib.showBulkTagModal}
