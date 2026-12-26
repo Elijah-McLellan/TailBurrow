@@ -1,5 +1,5 @@
 /** Shared app constants, version string, media extensions, and tag category styles. */
-export const APP_VERSION = "0.5.1";
+export const APP_VERSION = "0.6.0";
 export const TOAST_DURATION_MS = 4000;
 
 // Video extensions
