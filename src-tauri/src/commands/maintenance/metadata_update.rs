@@ -269,7 +269,11 @@ pub fn maintenance_start_metadata_update(
         if let Err(e) = result {
             if let Ok(mut st) = state2.metadata_update.lock() {
                 st.running = false;
-                st.message = format!("Error: {}", e);
+                if e == "Cancelled by user." || cancel_flag.load(Ordering::Relaxed) {
+                    st.message = "Cancelled by user.".into();
+                } else {
+                    st.message = format!("Error: {}", e);
+                }
             }
         }
     });

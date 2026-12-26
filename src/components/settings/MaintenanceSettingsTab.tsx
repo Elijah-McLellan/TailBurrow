@@ -504,13 +504,33 @@ export function MaintenanceSettingsTab({
         </div>
         {faUpgradeStatus && (
           <div className="mt-3">
-            {faUpgradeStatus.running && faUpgradeStatus.total > 0 && (
+            {faUpgradeStatus.running && (
               <div>
-                <div className="flex justify-between text-[10px] text-[#9e98aa] mb-1"><span>{faUpgradeStatus.message}</span><span>{faUpgradeStatus.current}/{faUpgradeStatus.total} {(() => { const eta = formatETA(faUpgradeStatus.started_at, faUpgradeStatus.current, faUpgradeStatus.total); return eta ? ` • ${eta}` : ''; })()}</span></div>
-                <div className="w-full h-1.5 bg-[#0f0f17] rounded-full overflow-hidden"><div className="h-full bg-purple-500 transition-all duration-300" style={{ width: `${(faUpgradeStatus.current / faUpgradeStatus.total) * 100}%` }} /></div>
+                <div className="flex justify-between text-[10px] mb-1">
+                  <span className={/429|rate limit/i.test(faUpgradeStatus.message) ? "text-amber-300 font-medium" : "text-[#9e98aa]"}>
+                    {faUpgradeStatus.message}
+                  </span>
+                  {faUpgradeStatus.total > 0 && (
+                    <span className="text-[#9e98aa] flex-shrink-0 ml-2">
+                      {faUpgradeStatus.current}/{faUpgradeStatus.total} {(() => { const eta = formatETA(faUpgradeStatus.started_at, faUpgradeStatus.current, faUpgradeStatus.total); return eta ? ` • ${eta}` : ''; })()}
+                    </span>
+                  )}
+                </div>
+                {faUpgradeStatus.total > 0 && (
+                  <div className="w-full h-1.5 bg-[#0f0f17] rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${/429|rate limit/i.test(faUpgradeStatus.message) ? "bg-amber-400" : "bg-purple-500"}`}
+                      style={{ width: `${(faUpgradeStatus.current / faUpgradeStatus.total) * 100}%` }}
+                    />
+                  </div>
+                )}
               </div>
             )}
-            {!faUpgradeStatus.running && faUpgradeStatus.message && <div className="text-xs text-[#9e98aa]">{faUpgradeStatus.message}</div>}
+            {!faUpgradeStatus.running && faUpgradeStatus.message && (
+              <div className={`text-xs ${/429|rate limit/i.test(faUpgradeStatus.message) ? "text-amber-300" : faUpgradeStatus.message.startsWith("Error:") ? "text-red-300" : "text-[#9e98aa]"}`}>
+                {faUpgradeStatus.message}
+              </div>
+            )}
           </div>
         )}
       </div>
