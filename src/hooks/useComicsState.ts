@@ -46,6 +46,7 @@ function loadStoredProgress(): Record<number, ComicProgressEntry> {
 
 export function useComicsState(
   itemsPerPage: number,
+  libraryRoot: string,
   toast: (msg: string, type?: "info" | "error" | "success") => void,
 ) {
   const [pools, setPools] = useState<PoolInfo[]>([]);
@@ -78,19 +79,87 @@ export function useComicsState(
 
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [comicProgress, setComicProgress] =
-    useState<Record<number, ComicProgressEntry>>(loadStoredProgress);
+    useState<Record<number, ComicProgressEntry>>({});
+
+  // Load permanent bookmarks & reading progress from SQLite whenever the library root changes,
+  // migrating any legacy localStorage entries into SQLite automatically.
+  useEffect(() => {
+    if (!libraryRoot) {
+      setComicProgress({});
+      return;
+    }
+    let active = true;
+    invoke<Record<string, ComicProgressEntry>>("load_comic_progress")
+      .then((dbRows) => {
+        if (!active) return;
+        const merged: Record<number, ComicProgressEntry> = {};
+        for (const [k, v] of Object.entries(dbRows || {})) {
+          const pid = Number(k);
+          if (!Number.isNaN(pid)) merged[pid] = v;
+        }
+        // One-time migration of any older localStorage progress/bookmarks not yet in SQLite
+        const legacy = loadStoredProgress();
+        const toMigrate: Array<[number, ComicProgressEntry]> = [];
+        for (const [k, v] of Object.entries(legacy)) {
+          const pid = Number(k);
+          if (Number.isNaN(pid)) continue;
+          const existing = merged[pid];
+          if (!existing || (v.bookmarkedPage !== undefined && existing.bookmarkedPage === undefined)) {
+            const entry: ComicProgressEntry = existing
+              ? { ...existing, bookmarkedPage: v.bookmarkedPage }
+              : v;
+            merged[pid] = entry;
+            toMigrate.push([pid, entry]);
+          }
+        }
+        setComicProgress(merged);
+        try {
+          localStorage.setItem(COMIC_PROGRESS_KEY, JSON.stringify(merged));
+        } catch {
+          /* ignore */
+        }
+        for (const [pid, entry] of toMigrate) {
+          invoke("save_comic_progress_entry", {
+            poolId: pid,
+            lastPage: entry.lastPage,
+            totalPages: entry.totalPages,
+            bookmarkedPage: entry.bookmarkedPage ?? null,
+            updatedAt: entry.updatedAt || Date.now(),
+          }).catch(() => {});
+        }
+      })
+      .catch(() => {
+        if (active) setComicProgress(loadStoredProgress());
+      });
+    return () => {
+      active = false;
+    };
+  }, [libraryRoot]);
 
   const comicContainerRef = useRef<HTMLDivElement>(null);
   const poolScrollPositions = useRef<Map<number, number>>(new Map());
 
   const persistProgress = useCallback(
-    (updater: (prev: Record<number, ComicProgressEntry>) => Record<number, ComicProgressEntry>) => {
+    (
+      poolId: number,
+      updater: (prev: Record<number, ComicProgressEntry>) => Record<number, ComicProgressEntry>,
+    ) => {
       setComicProgress((prev) => {
         const next = updater(prev);
+        const updatedEntry = next[poolId];
         try {
           localStorage.setItem(COMIC_PROGRESS_KEY, JSON.stringify(next));
         } catch {
           /* ignore quota errors */
+        }
+        if (updatedEntry) {
+          invoke("save_comic_progress_entry", {
+            poolId,
+            lastPage: updatedEntry.lastPage,
+            totalPages: updatedEntry.totalPages,
+            bookmarkedPage: updatedEntry.bookmarkedPage ?? null,
+            updatedAt: updatedEntry.updatedAt,
+          }).catch((e) => console.warn("Failed to save comic progress to DB:", e));
         }
         return next;
       });
@@ -102,7 +171,7 @@ export function useComicsState(
     (poolId: number, pageIndex: number, totalPages: number) => {
       const clamped = Math.max(0, Math.min(pageIndex, Math.max(0, totalPages - 1)));
       setCurrentPageIndex(clamped);
-      persistProgress((prev) => ({
+      persistProgress(poolId, (prev) => ({
         ...prev,
         [poolId]: {
           ...prev[poolId],
@@ -117,7 +186,7 @@ export function useComicsState(
 
   const toggleBookmarkPage = useCallback(
     (poolId: number, pageIndex: number, totalPages: number) => {
-      persistProgress((prev) => {
+      persistProgress(poolId, (prev) => {
         const existing = prev[poolId];
         const nextBookmark = existing?.bookmarkedPage === pageIndex ? undefined : pageIndex;
         return {
@@ -307,6 +376,7 @@ export function useComicsState(
     setPoolPosts([]);
     setPoolPostsTotal(0);
     setPoolPostsCache({});
+    setComicProgress({});
     setComicAutoscroll(false);
     setCurrentPageIndex(0);
   }, []);

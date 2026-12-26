@@ -119,7 +119,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 - **`items`** — Core media table (`item_id`, `source`, `source_id`, `md5`, `file_rel`, `ext`, `rating`, `fav_count`, `score_total`, `created_at`, `added_at`, `primary_artist`, `trashed_at`, `deleted_at`, `parent_id`, `children_json`; `UNIQUE(source, source_id)`).
 - **`tags` / `item_tags`** — Normalized tag vocabulary (`name`, `type`) and many-to-many join (`ON DELETE CASCADE`).
 - **`sources` / `item_sources`** — Normalized source URLs and many-to-many join.
-- **`post_pools` / `pool_scan_log`** — e621 post-to-pool links and scanned post tracking.
+- **`post_pools` / `pool_scan_log` / `comic_progress`** — e621 post-to-pool links, scanned post tracking, and permanent comic bookmarks/reading progress.
 - **`unavailable_posts`** — Posts that were deleted/blocked/failed during sync.
 - **`settings`** — Key-value library settings (e.g. `diagnostics_enabled`).
 - **`stats_cache`** — Cached `LibraryDetailedStats` JSON keyed by `safe_mode` + mutation fingerprint.

@@ -81,7 +81,8 @@ export function GeneralSettingsTab({
     }
   }, [debugOverlayEnabled, setDebugOverlayEnabled, toast]);
 
-  const showFfmpegWarning = ffmpegStatus !== null && !ffmpegStatus.available;
+  const showFfmpegWarning =
+    ffmpegStatus !== null && !ffmpegStatus.available && ffmpegStatus.platform !== "windows";
   const showLinuxCodecWarning =
     ffmpegStatus?.platform === "linux" &&
     (!ffmpegStatus.av1_fast_decoder || !ffmpegStatus.vaapi_available);

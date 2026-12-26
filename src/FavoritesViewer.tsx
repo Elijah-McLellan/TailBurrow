@@ -122,7 +122,7 @@ function FavoritesViewerInner() {
     reloadLibrary,
     toast,
   });
-  const comics = useComicsState(lib.itemsPerPage, toast);
+  const comics = useComicsState(lib.itemsPerPage, lib.libraryRoot, toast);
   const updater = useUpdater(toast);
   const importer = useImportFiles({
     libraryRoot: lib.libraryRoot,

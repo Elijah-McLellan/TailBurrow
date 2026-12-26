@@ -114,6 +114,14 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
       stats_json       TEXT NOT NULL,
       updated_at       TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS comic_progress (
+      pool_id         INTEGER PRIMARY KEY,
+      last_page       INTEGER NOT NULL DEFAULT 0,
+      total_pages     INTEGER NOT NULL DEFAULT 0,
+      bookmarked_page INTEGER,
+      updated_at      INTEGER NOT NULL
+    );
     "#,
   )
   .map_err(|e| e.to_string())?;

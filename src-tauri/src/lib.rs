@@ -33,6 +33,11 @@ fn is_wayland_session() -> bool {
 
 #[cfg(target_os = "linux")]
 fn configure_linux_media_env() {
+  // Use dedicated non-overlay scrollbars on GTK/WebKitGTK so scrollbars don't float over right-edge UI.
+  if std::env::var_os("GTK_OVERLAY_SCROLLING").is_none() {
+    std::env::set_var("GTK_OVERLAY_SCROLLING", "0");
+  }
+
   // Respect explicit user overrides for GStreamer decoder ranking.
   if std::env::var_os("GST_PLUGIN_FEATURE_RANK").is_some() {
     return;
@@ -241,6 +246,8 @@ pub fn run() {
       commands::save_pools_cache,
       commands::load_pools_cache,
       commands::clear_pools_cache,
+      commands::load_comic_progress,
+      commands::save_comic_progress_entry,
       commands::proxy_remote_media,
       commands::import_local_files,
       commands::maintenance_start_deleted_check,
