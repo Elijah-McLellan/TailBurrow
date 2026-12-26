@@ -43,6 +43,7 @@ pub struct FaWebviewBridge {
     page_load_notify: Notify,
     pending_download: Mutex<Option<PendingDownload>>,
     window_open: AtomicBool,
+    recycling: AtomicBool,
 }
 
 impl FaWebviewBridge {
@@ -54,10 +55,14 @@ impl FaWebviewBridge {
             page_load_notify: Notify::new(),
             pending_download: Mutex::new(None),
             window_open: AtomicBool::new(false),
+            recycling: AtomicBool::new(false),
         }
     }
 
     pub fn is_window_closed(&self) -> bool {
+        if self.recycling.load(Ordering::SeqCst) {
+            return false;
+        }
         self.page_load.lock().window_closed || !self.window_open.load(Ordering::SeqCst)
     }
 
@@ -141,6 +146,10 @@ impl FaWebviewBridge {
     }
 
     fn handle_window_closed(&self) {
+        if self.recycling.load(Ordering::SeqCst) {
+            // Intentional webview recycle: ignore close event from the retiring window
+            return;
+        }
         self.window_open.store(false, Ordering::SeqCst);
         {
             let mut tracker = self.page_load.lock();
@@ -426,6 +435,34 @@ pub fn ensure_fa_window(
     });
 
     Ok(win)
+}
+
+/// Cleanly closes and recreates the `"fa-browser"` window with the same persistent cookie profile
+/// to release WebKitGTK/WebView2 back-forward cache & renderer memory on large sync runs.
+pub async fn recycle_fa_window(
+    app: &AppHandle,
+    bridge: Arc<FaWebviewBridge>,
+    url: &str,
+) -> Result<WebviewWindow, String> {
+    bridge.recycling.store(true, Ordering::SeqCst);
+    bridge.pending_evals.lock().clear();
+
+    if let Some(old_win) = app.get_webview_window(FA_WINDOW_LABEL) {
+        let _ = old_win.close();
+    }
+
+    // Wait briefly until the old window label is released before recreating it
+    for _ in 0..20 {
+        if app.get_webview_window(FA_WINDOW_LABEL).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let res = ensure_fa_window(app, bridge.clone(), url);
+    bridge.recycling.store(false, Ordering::SeqCst);
+    res
 }
 
 /// Applies user-supplied `a` and `b` FurAffinity session cookies to the webview on a blocking worker thread.

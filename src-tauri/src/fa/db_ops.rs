@@ -1,9 +1,56 @@
 //! SQLite deduplication, cross-source MD5 linking, and transactional insertion for FurAffinity items.
 
-use super::parser::{mime_for_ext, normalize_fa_tag};
+use super::parser::{extract_fa_submission_id_from_url, mime_for_ext, normalize_fa_tag};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
+
+/// Preloads all FurAffinity submission IDs already represented in the library — both direct
+/// `furaffinity` items (active or trashed) and any item (e.g. e621) whose `sources` contain a
+/// FurAffinity `/view/<id>` or `/full/<id>` URL.
+pub(crate) fn load_known_fa_ids(conn: &Connection) -> Result<HashSet<String>, String> {
+    let mut known = HashSet::new();
+
+    {
+        let mut stmt = conn
+            .prepare("SELECT source_id FROM items WHERE source = 'furaffinity'")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for sid in rows.flatten() {
+            let trimmed = sid.trim();
+            if !trimmed.is_empty() {
+                known.insert(trimmed.to_string());
+            }
+        }
+    }
+
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT s.url
+                 FROM sources s
+                 JOIN item_sources isrc ON isrc.source_row_id = s.source_row_id
+                 JOIN items i ON i.item_id = isrc.item_id
+                 WHERE s.url LIKE '%furaffinity.net/view/%'
+                    OR s.url LIKE '%furaffinity.net/full/%'",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for url in rows.flatten() {
+            if let Some(sid) = extract_fa_submission_id_from_url(&url) {
+                known.insert(sid);
+            }
+        }
+    }
+
+    Ok(known)
+}
 
 /// Checks if a FurAffinity submission already exists in `items` (active OR trashed).
+#[allow(dead_code)]
 pub(crate) fn check_fa_source_exists(conn: &Connection, sid: &str) -> Result<bool, String> {
     let exists: Option<i64> = conn
         .query_row(
@@ -255,5 +302,54 @@ mod tests {
             )
             .unwrap();
         assert_eq!(linked_url, fa_url);
+    }
+
+    #[test]
+    fn load_known_fa_ids_includes_fa_items_trashed_items_and_e621_fa_sources() {
+        let conn = open_test_db();
+        // Direct active FA item
+        conn.execute(
+            "INSERT INTO items (source, source_id, file_rel, ext, rating, added_at)
+             VALUES ('furaffinity', '11111', 'media/fa_11111.png', 'png', 's', '2026-12-25T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // Direct trashed FA item
+        conn.execute(
+            "INSERT INTO items (source, source_id, file_rel, ext, rating, added_at, trashed_at)
+             VALUES ('furaffinity', '22222', 'media/fa_22222.png', 'png', 's', '2026-12-25T00:00:00Z', '2026-12-25T01:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // e621 item with FA source URLs (/view/ and /full/)
+        conn.execute(
+            "INSERT INTO items (source, source_id, file_rel, ext, rating, added_at)
+             VALUES ('e621', '99999', 'media/e621_99999.png', 'png', 's', '2026-12-25T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let e6_id = conn.last_insert_rowid();
+        for url in [
+            "https://www.furaffinity.net/view/33333/",
+            "http://furaffinity.net/full/44444",
+            "https://twitter.com/example/status/55555",
+        ] {
+            conn.execute("INSERT INTO sources (url) VALUES (?)", params![url])
+                .unwrap();
+            let sid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO item_sources (item_id, source_row_id) VALUES (?, ?)",
+                params![e6_id, sid],
+            )
+            .unwrap();
+        }
+
+        let known = load_known_fa_ids(&conn).unwrap();
+        assert!(known.contains("11111"));
+        assert!(known.contains("22222"));
+        assert!(known.contains("33333"));
+        assert!(known.contains("44444"));
+        assert!(!known.contains("55555"));
+        assert!(!known.contains("99999"));
     }
 }

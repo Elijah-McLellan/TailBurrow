@@ -268,6 +268,22 @@ pub fn mime_for_ext(ext: &str) -> &'static str {
     }
 }
 
+/// Extracts a numeric FurAffinity submission ID from `/view/<id>` or `/full/<id>` URLs.
+pub fn extract_fa_submission_id_from_url(url: &str) -> Option<String> {
+    let lower = url.trim().to_ascii_lowercase();
+    let idx = lower.find("furaffinity.net/")?;
+    let after_host = &lower[idx + "furaffinity.net/".len()..];
+    let rest = after_host
+        .strip_prefix("view/")
+        .or_else(|| after_host.strip_prefix("full/"))?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        Some(digits)
+    }
+}
+
 /// Normalizes a FurAffinity tag into clean lowercase underscore form (consistent with e621/local tags).
 pub fn normalize_fa_tag(raw: &str) -> Option<String> {
     let cleaned = raw
@@ -364,5 +380,29 @@ mod tests {
         assert!(validate_media_payload(&fake_png, Some("image/png")).is_ok());
         assert!(validate_media_payload(&fake_png, Some("text/html; charset=utf-8")).is_err());
         assert!(validate_media_payload(b"tiny", Some("image/png")).is_err());
+    }
+
+    #[test]
+    fn extracts_fa_submission_ids_from_source_urls() {
+        assert_eq!(
+            extract_fa_submission_id_from_url("https://www.furaffinity.net/view/65855682/"),
+            Some("65855682".into())
+        );
+        assert_eq!(
+            extract_fa_submission_id_from_url("http://furaffinity.net/full/123456?foo=bar"),
+            Some("123456".into())
+        );
+        assert_eq!(
+            extract_fa_submission_id_from_url("HTTPS://WWW.FURAFFINITY.NET/VIEW/98765"),
+            Some("98765".into())
+        );
+        assert_eq!(
+            extract_fa_submission_id_from_url("https://www.furaffinity.net/user/someone/"),
+            None
+        );
+        assert_eq!(
+            extract_fa_submission_id_from_url("https://e621.net/posts/12345"),
+            None
+        );
     }
 }

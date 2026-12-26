@@ -1,6 +1,6 @@
 //! FurAffinity favorites sync engine using the visible Tauri webview session and streaming media downloads.
 
-use super::db_ops::{check_fa_source_exists, handle_md5_duplicate, insert_fa_item_tx, NewFaItem};
+use super::db_ops::{handle_md5_duplicate, insert_fa_item_tx, load_known_fa_ids, NewFaItem};
 use super::parser::{
     extract_clean_ext, looks_like_challenge, map_fa_rating, normalize_fa_url,
     sanitize_fa_username, sanitize_filename_segment, validate_media_payload, FaAuthStatus,
@@ -8,8 +8,8 @@ use super::parser::{
 };
 use super::webview::{
     build_favorites_url, ensure_fa_window, inject_fa_cookies, navigate_and_wait, probe_auth_status,
-    probe_gallery_page, probe_submission_page, read_cookies_for_url, FaWebviewBridge,
-    FA_WINDOW_LABEL,
+    probe_gallery_page, probe_submission_page, read_cookies_for_url, recycle_fa_window,
+    FaWebviewBridge, FA_WINDOW_LABEL,
 };
 use super::{FAState, FASyncStatus};
 use crate::{db, library};
@@ -25,6 +25,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 const POLITE_DELAY_MS: u64 = 1200;
 const EARLY_STOP_CONSECUTIVE_EXISTING: u32 = 25;
 const MAX_PAGES: u32 = 500;
+/// Recycle the webview process periodically so WebKitGTK/WebView2 never accumulates hundreds of
+/// cached full-res pages or becomes unresponsive during large multi-hundred-post syncs.
+const RECYCLE_EVERY_NAVS: u32 = 100;
 
 /// RAII guard ensuring `FASyncStatus.running` & `needs_user_action` always reset on exit or panic.
 struct FaSyncGuard {
@@ -481,7 +484,7 @@ async fn run_sync_inner(
     library::ensure_layout(&root_path)?;
 
     let start_url = format!("{}/", FA_BASE_URL);
-    let win = ensure_fa_window(app, bridge.clone(), &start_url)?;
+    let mut win = ensure_fa_window(app, bridge.clone(), &start_url)?;
 
     if let (Some(a), Some(b)) = (cookie_a, cookie_b) {
         set_status_msg(app, state, "Applying saved FurAffinity session cookies...", false);
@@ -508,9 +511,23 @@ async fn run_sync_inner(
         let mut s = state.status.lock();
         s.username = Some(effective_user.clone());
         s.needs_user_action = false;
-        s.current_message = format!("Signed in! Loading favorites for {}...", effective_user);
+        s.current_message = format!("Indexing existing library links for {}...", effective_user);
     }
     emit_status(app, state);
+
+    // Preload ALL known FurAffinity submission IDs ONCE (direct FA items + e621/local posts
+    // that already link to furaffinity.net/view/<id> or /full/<id>) so each favorites page can
+    // skip already-archived posts instantly without opening their detail pages.
+    let db_path = library::db_path(&root_path);
+    let mut known_fa_ids: HashSet<String> = tauri::async_runtime::spawn_blocking(move || {
+        let conn = db::open_reader(&db_path)?;
+        load_known_fa_ids(&conn)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Read cookies ONCE after login instead of calling GTK's nested main-loop cookie API on every post.
+    let mut cached_cookie_header = build_cookie_header(&win, FA_BASE_URL).await;
 
     let http_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
@@ -522,6 +539,8 @@ async fn run_sync_inner(
     let mut visited_pages: HashSet<String> = HashSet::new();
     let mut consecutive_existing: u32 = 0;
     let mut page_no: u32 = 0;
+    let mut navs_since_recycle: u32 = 0;
+    let mut consecutive_nav_errors: u32 = 0;
 
     'pages: while page_no < MAX_PAGES {
         if is_cancelled(state, &cancel_flag) {
@@ -538,7 +557,7 @@ async fn run_sync_inner(
             false,
         );
 
-        let gallery = load_gallery_page_with_user_gate(
+        let gallery = match load_gallery_page_with_user_gate(
             app,
             state,
             &win,
@@ -546,7 +565,38 @@ async fn run_sync_inner(
             &next_page_url,
             &cancel_flag,
         )
-        .await?;
+        .await
+        {
+            Ok(g) => {
+                navs_since_recycle += 1;
+                g
+            }
+            Err(e) if e.to_lowercase().contains("cancel") || e.contains("window was closed") => {
+                return Err(e);
+            }
+            Err(_) => {
+                // Renderer may have hung — recycle the webview once and retry this favorites page
+                set_status_msg(
+                    app,
+                    state,
+                    format!("Refreshing FurAffinity browser window before retrying page {}...", page_no),
+                    false,
+                );
+                win = recycle_fa_window(app, bridge.clone(), &next_page_url).await?;
+                navs_since_recycle = 0;
+                consecutive_nav_errors = 0;
+                cached_cookie_header = build_cookie_header(&win, FA_BASE_URL).await;
+                load_gallery_page_with_user_gate(
+                    app,
+                    state,
+                    &win,
+                    &bridge,
+                    &next_page_url,
+                    &cancel_flag,
+                )
+                .await?
+            }
+        };
 
         if gallery.is_restricted {
             return Err(
@@ -558,6 +608,24 @@ async fn run_sync_inner(
             break;
         }
 
+        // Batch-filter this page's posts against known_fa_ids before opening any submission page
+        let page_total = gallery.posts.len();
+        let page_known = gallery
+            .posts
+            .iter()
+            .filter(|p| known_fa_ids.contains(&p.id))
+            .count();
+        let page_new = page_total.saturating_sub(page_known);
+        set_status_msg(
+            app,
+            state,
+            format!(
+                "Page {} — {} new of {} posts ({} already in library)",
+                page_no, page_new, page_total, page_known
+            ),
+            false,
+        );
+
         for item in &gallery.posts {
             if is_cancelled(state, &cancel_flag) {
                 return Err("Cancelled by user.".into());
@@ -566,31 +634,15 @@ async fn run_sync_inner(
                 break 'pages;
             }
 
-            {
-                let mut s = state.status.lock();
-                s.scanned += 1;
-                s.current_message = format!(
-                    "Page {} — checking #{} ({})...",
-                    page_no, item.id, item.title
-                );
-            }
-            emit_status(app, state);
-
-            // Check DB for existing FA post (active or trashed)
-            let db_path = library::db_path(&root_path);
-            let sid_check = item.id.clone();
-            let already_exists = tauri::async_runtime::spawn_blocking(move || {
-                let conn = db::open_reader(&db_path)?;
-                check_fa_source_exists(&conn, &sid_check)
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-
-            if already_exists {
-                state.status.lock().skipped_url += 1;
+            if known_fa_ids.contains(&item.id) {
+                {
+                    let mut s = state.status.lock();
+                    s.scanned += 1;
+                    s.skipped_url += 1;
+                }
                 consecutive_existing += 1;
-                emit_status(app, state);
                 if !force_full_sync && consecutive_existing >= EARLY_STOP_CONSECUTIVE_EXISTING {
+                    emit_status(app, state);
                     set_status_msg(
                         app,
                         state,
@@ -604,7 +656,34 @@ async fn run_sync_inner(
                 }
                 continue;
             }
+
             consecutive_existing = 0;
+
+            // Periodically recycle the webview process so WebKitGTK/WebView2 stays snappy over
+            // hundreds of pages and never freezes from accumulated back-forward page cache.
+            if navs_since_recycle >= RECYCLE_EVERY_NAVS || consecutive_nav_errors >= 2 {
+                set_status_msg(
+                    app,
+                    state,
+                    "Refreshing FurAffinity browser window to keep memory low...",
+                    false,
+                );
+                let view_url = format!("{}/view/{}/", FA_BASE_URL, item.id);
+                win = recycle_fa_window(app, bridge.clone(), &view_url).await?;
+                navs_since_recycle = 0;
+                consecutive_nav_errors = 0;
+                cached_cookie_header = build_cookie_header(&win, FA_BASE_URL).await;
+            }
+
+            {
+                let mut s = state.status.lock();
+                s.scanned += 1;
+                s.current_message = format!(
+                    "Page {} — fetching #{} ({})...",
+                    page_no, item.id, item.title
+                );
+            }
+            emit_status(app, state);
 
             // Polite delay before navigating to submission page
             if !sleep_interruptible(
@@ -629,11 +708,16 @@ async fn run_sync_inner(
             )
             .await
             {
-                Ok(s) => s,
+                Ok(s) => {
+                    consecutive_nav_errors = 0;
+                    navs_since_recycle += 1;
+                    s
+                }
                 Err(e) if e.to_lowercase().contains("cancel") || e.contains("window was closed") => {
                     return Err(e);
                 }
                 Err(_) => {
+                    consecutive_nav_errors += 1;
                     state.status.lock().errors += 1;
                     emit_status(app, state);
                     continue;
@@ -677,17 +761,33 @@ async fn run_sync_inner(
                 false,
             );
 
-            let cookie_header = build_cookie_header(&win, &raw_media_url).await;
-            let dl_res = stream_download_reqwest(
+            let mut dl_res = stream_download_reqwest(
                 &http_client,
                 &raw_media_url,
-                &cookie_header,
+                &cached_cookie_header,
                 &auth.user_agent,
                 &part_path,
                 state,
                 &cancel_flag,
             )
             .await;
+
+            // Only refresh cookies from the webview if reqwest actually got rejected
+            if let Err(ref err) = dl_res {
+                if err.contains("HTTP 401") || err.contains("HTTP 403") {
+                    cached_cookie_header = build_cookie_header(&win, &raw_media_url).await;
+                    dl_res = stream_download_reqwest(
+                        &http_client,
+                        &raw_media_url,
+                        &cached_cookie_header,
+                        &auth.user_agent,
+                        &part_path,
+                        state,
+                        &cancel_flag,
+                    )
+                    .await;
+                }
+            }
 
             let (md5_hex, size_bytes) = match dl_res {
                 Ok(ok) => ok,
@@ -732,6 +832,7 @@ async fn run_sync_inner(
             };
             if md5_dup {
                 let _ = fs::remove_file(&part_path);
+                known_fa_ids.insert(item.id.clone());
                 state.status.lock().skipped_md5 += 1;
                 emit_status(app, state);
                 continue;
@@ -790,6 +891,7 @@ async fn run_sync_inner(
 
             match insert_res {
                 Ok(_) => {
+                    known_fa_ids.insert(item.id.clone());
                     state.status.lock().imported += 1;
                     emit_status(app, state);
                 }
@@ -805,6 +907,7 @@ async fn run_sync_inner(
                 }
             }
         }
+        emit_status(app, state);
 
         let Some(raw_next) = gallery.next_url.as_deref() else {
             break;
