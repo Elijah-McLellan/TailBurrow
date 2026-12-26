@@ -357,8 +357,30 @@ export function MaintenanceSettingsTab({
         )}
 
         {faStatus && (faStatus.running || faStatus.scanned > 0 || faStatus.last_error || faStatus.current_message) && (
-          <div className="mt-3 text-xs text-[#9e98aa] space-y-0.5">
-            {!faStatus.needs_user_action && faStatus.current_message && <div className="break-words">{faStatus.current_message}</div>}
+          <div className="mt-3 text-xs text-[#9e98aa] space-y-1.5">
+            {faStatus.running && (faStatus.total_to_fetch ?? 0) > 0 && (
+              <div>
+                <div className="flex justify-between text-[10px] text-[#9e98aa] mb-1">
+                  <span className="truncate pr-2">{faStatus.current_message}</span>
+                  <span className="flex-shrink-0 font-mono">
+                    {faStatus.processed ?? 0}/{faStatus.total_to_fetch}
+                    {(() => {
+                      const eta = formatETA(faStatus.download_started_at, faStatus.processed ?? 0, faStatus.total_to_fetch ?? 0);
+                      return eta ? ` • ${eta}` : "";
+                    })()}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-[#0f0f17] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#967abc] transition-all duration-200"
+                    style={{ width: `${Math.min(100, Math.round(((faStatus.processed ?? 0) / (faStatus.total_to_fetch || 1)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+            {!faStatus.needs_user_action && !(faStatus.running && (faStatus.total_to_fetch ?? 0) > 0) && faStatus.current_message && (
+              <div className="break-words">{faStatus.current_message}</div>
+            )}
             <div>
               {`Scanned: ${faStatus.scanned} • Imported: ${faStatus.imported} • Skipped: ${faStatus.skipped_url} existing, ${faStatus.skipped_md5} duplicate MD5`}
               {faStatus.errors > 0 && ` • Errors: ${faStatus.errors}`}

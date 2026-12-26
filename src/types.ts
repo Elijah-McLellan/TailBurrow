@@ -79,11 +79,14 @@ export type FaCredInfo = {
 };
 
 export type FASyncStatus = {
-  running: boolean; scanned: number; skipped_url: number; skipped_md5: number;
+  running: boolean; scanned: number;
+  pages_scanned?: number; processed?: number; total_to_fetch?: number;
+  skipped_url: number; skipped_md5: number;
   imported: number; upgraded: number; errors: number;
   needs_user_action?: boolean; username?: string | null;
   current_message: string;
   last_error?: string | null; started_at?: string | null;
+  download_started_at?: string | null;
 };
 
 export type FACreds = { a: string; b: string };

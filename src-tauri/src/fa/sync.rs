@@ -4,7 +4,7 @@ use super::db_ops::{handle_md5_duplicate, insert_fa_item_tx, load_known_fa_ids, 
 use super::parser::{
     extract_clean_ext, looks_like_challenge, map_fa_rating, normalize_fa_url,
     sanitize_fa_username, sanitize_filename_segment, validate_media_payload, FaAuthStatus,
-    FaGalleryPage, FaSubmissionPage, FA_BASE_URL,
+    FaGalleryItem, FaGalleryPage, FaSubmissionPage, FA_BASE_URL,
 };
 use super::webview::{
     build_favorites_url, ensure_fa_window, inject_fa_cookies, navigate_and_wait, probe_auth_status,
@@ -537,25 +537,44 @@ async fn run_sync_inner(
 
     let mut next_page_url = build_favorites_url(&effective_user);
     let mut visited_pages: HashSet<String> = HashSet::new();
+    let mut queued_ids: HashSet<String> = HashSet::new();
+    let mut to_fetch: Vec<FaGalleryItem> = Vec::new();
     let mut consecutive_existing: u32 = 0;
     let mut page_no: u32 = 0;
     let mut navs_since_recycle: u32 = 0;
     let mut consecutive_nav_errors: u32 = 0;
 
-    'pages: while page_no < MAX_PAGES {
+    // ── Phase 1: Walk favorites pages & pre-filter against known_fa_ids ──
+    'scan_pages: while page_no < MAX_PAGES {
         if is_cancelled(state, &cancel_flag) {
             return Err("Cancelled by user.".into());
         }
         if !visited_pages.insert(next_page_url.clone()) {
             break;
         }
+        if navs_since_recycle >= RECYCLE_EVERY_NAVS {
+            set_status_msg(
+                app,
+                state,
+                "Refreshing FurAffinity browser window to keep memory low...",
+                false,
+            );
+            win = recycle_fa_window(app, bridge.clone(), &next_page_url).await?;
+            navs_since_recycle = 0;
+            cached_cookie_header = build_cookie_header(&win, FA_BASE_URL).await;
+        }
+
         page_no += 1;
-        set_status_msg(
-            app,
-            state,
-            format!("Loading favorites page {} for {}...", page_no, effective_user),
-            false,
-        );
+        {
+            let mut s = state.status.lock();
+            s.pages_scanned = page_no;
+            s.current_message = format!(
+                "Scanning favorites page {} — {} new found so far...",
+                page_no,
+                to_fetch.len()
+            );
+        }
+        emit_status(app, state);
 
         let gallery = match load_gallery_page_with_user_gate(
             app,
@@ -575,7 +594,6 @@ async fn run_sync_inner(
                 return Err(e);
             }
             Err(_) => {
-                // Renderer may have hung — recycle the webview once and retry this favorites page
                 set_status_msg(
                     app,
                     state,
@@ -584,7 +602,6 @@ async fn run_sync_inner(
                 );
                 win = recycle_fa_window(app, bridge.clone(), &next_page_url).await?;
                 navs_since_recycle = 0;
-                consecutive_nav_errors = 0;
                 cached_cookie_header = build_cookie_header(&win, FA_BASE_URL).await;
                 load_gallery_page_with_user_gate(
                     app,
@@ -608,32 +625,10 @@ async fn run_sync_inner(
             break;
         }
 
-        // Batch-filter this page's posts against known_fa_ids before opening any submission page
-        let page_total = gallery.posts.len();
-        let page_known = gallery
-            .posts
-            .iter()
-            .filter(|p| known_fa_ids.contains(&p.id))
-            .count();
-        let page_new = page_total.saturating_sub(page_known);
-        set_status_msg(
-            app,
-            state,
-            format!(
-                "Page {} — {} new of {} posts ({} already in library)",
-                page_no, page_new, page_total, page_known
-            ),
-            false,
-        );
-
-        for item in &gallery.posts {
+        for item in gallery.posts {
             if is_cancelled(state, &cancel_flag) {
                 return Err("Cancelled by user.".into());
             }
-            if stop_after > 0 && state.status.lock().imported >= stop_after {
-                break 'pages;
-            }
-
             if known_fa_ids.contains(&item.id) {
                 {
                     let mut s = state.status.lock();
@@ -643,269 +638,29 @@ async fn run_sync_inner(
                 consecutive_existing += 1;
                 if !force_full_sync && consecutive_existing >= EARLY_STOP_CONSECUTIVE_EXISTING {
                     emit_status(app, state);
-                    set_status_msg(
-                        app,
-                        state,
-                        format!(
-                            "Caught up! Reached {} already-archived favorites.",
-                            consecutive_existing
-                        ),
-                        false,
-                    );
-                    break 'pages;
+                    break 'scan_pages;
                 }
                 continue;
             }
-
             consecutive_existing = 0;
-
-            // Periodically recycle the webview process so WebKitGTK/WebView2 stays snappy over
-            // hundreds of pages and never freezes from accumulated back-forward page cache.
-            if navs_since_recycle >= RECYCLE_EVERY_NAVS || consecutive_nav_errors >= 2 {
-                set_status_msg(
-                    app,
-                    state,
-                    "Refreshing FurAffinity browser window to keep memory low...",
-                    false,
-                );
-                let view_url = format!("{}/view/{}/", FA_BASE_URL, item.id);
-                win = recycle_fa_window(app, bridge.clone(), &view_url).await?;
-                navs_since_recycle = 0;
-                consecutive_nav_errors = 0;
-                cached_cookie_header = build_cookie_header(&win, FA_BASE_URL).await;
-            }
-
-            {
-                let mut s = state.status.lock();
-                s.scanned += 1;
-                s.current_message = format!(
-                    "Page {} — fetching #{} ({})...",
-                    page_no, item.id, item.title
-                );
-            }
-            emit_status(app, state);
-
-            // Polite delay before navigating to submission page
-            if !sleep_interruptible(
-                Duration::from_millis(POLITE_DELAY_MS),
-                state,
-                &cancel_flag,
-                &bridge,
-            )
-            .await
-            {
-                return Err("Cancelled by user.".into());
-            }
-
-            let view_url = format!("{}/view/{}/", FA_BASE_URL, item.id);
-            let sub = match load_submission_page_with_user_gate(
-                app,
-                state,
-                &win,
-                &bridge,
-                &view_url,
-                &cancel_flag,
-            )
-            .await
-            {
-                Ok(s) => {
-                    consecutive_nav_errors = 0;
-                    navs_since_recycle += 1;
-                    s
+            if queued_ids.insert(item.id.clone()) {
+                state.status.lock().scanned += 1;
+                to_fetch.push(item);
+                if stop_after > 0 && to_fetch.len() >= stop_after as usize {
+                    break 'scan_pages;
                 }
-                Err(e) if e.to_lowercase().contains("cancel") || e.contains("window was closed") => {
-                    return Err(e);
-                }
-                Err(_) => {
-                    consecutive_nav_errors += 1;
-                    state.status.lock().errors += 1;
-                    emit_status(app, state);
-                    continue;
-                }
-            };
-
-            if sub.is_system_message {
-                state.status.lock().errors += 1;
-                emit_status(app, state);
-                continue;
             }
+        }
 
-            let raw_media_url = if !sub.download_url.is_empty() {
-                normalize_fa_url(&sub.download_url)
-            } else {
-                normalize_fa_url(&sub.fallback_img_url)
-            };
-
-            if raw_media_url.is_empty() {
-                state.status.lock().errors += 1;
-                emit_status(app, state);
-                continue;
-            }
-
-            let ext = extract_clean_ext(&raw_media_url);
-            let artist_raw = if !sub.artist.is_empty() && sub.artist != "unknown" {
-                sub.artist.as_str()
-            } else {
-                item.artist.as_str()
-            };
-            let safe_artist = sanitize_filename_segment(artist_raw, 48);
-            let filename = format!("fa_{}_{}.{}", item.id, safe_artist, ext);
-            let file_rel = format!("media/{}", filename);
-            let dest_path = root_path.join("media").join(&filename);
-            let part_path = root_path.join(".cache").join("tmp").join(format!("{}.part", filename));
-
-            set_status_msg(
-                app,
-                state,
-                format!("Downloading #{} by {}...", item.id, artist_raw),
-                false,
+        {
+            let mut s = state.status.lock();
+            s.current_message = format!(
+                "Scanned {} {} — {} new to download ({} already in library)",
+                page_no,
+                if page_no == 1 { "page" } else { "pages" },
+                to_fetch.len(),
+                s.skipped_url
             );
-
-            let mut dl_res = stream_download_reqwest(
-                &http_client,
-                &raw_media_url,
-                &cached_cookie_header,
-                &auth.user_agent,
-                &part_path,
-                state,
-                &cancel_flag,
-            )
-            .await;
-
-            // Only refresh cookies from the webview if reqwest actually got rejected
-            if let Err(ref err) = dl_res {
-                if err.contains("HTTP 401") || err.contains("HTTP 403") {
-                    cached_cookie_header = build_cookie_header(&win, &raw_media_url).await;
-                    dl_res = stream_download_reqwest(
-                        &http_client,
-                        &raw_media_url,
-                        &cached_cookie_header,
-                        &auth.user_agent,
-                        &part_path,
-                        state,
-                        &cancel_flag,
-                    )
-                    .await;
-                }
-            }
-
-            let (md5_hex, size_bytes) = match dl_res {
-                Ok(ok) => ok,
-                Err(e) if e.to_lowercase().contains("cancel") => return Err(e),
-                Err(_) => {
-                    // Fallback: let the authenticated webview download directly to part_path
-                    match bridge
-                        .download_via_webview(&win, &raw_media_url, part_path.clone(), Duration::from_secs(45))
-                        .await
-                    {
-                        Ok(saved_path) => match validate_and_hash_file(&saved_path) {
-                            Ok(meta) => {
-                                if saved_path != part_path {
-                                    let _ = fs::rename(&saved_path, &part_path);
-                                }
-                                meta
-                            }
-                            Err(_) => {
-                                let _ = fs::remove_file(&saved_path);
-                                let _ = fs::remove_file(&part_path);
-                                state.status.lock().errors += 1;
-                                emit_status(app, state);
-                                continue;
-                            }
-                        },
-                        Err(_) => {
-                            let _ = fs::remove_file(&part_path);
-                            state.status.lock().errors += 1;
-                            emit_status(app, state);
-                            continue;
-                        }
-                    }
-                }
-            };
-
-            // Deduplicate by MD5 across sources (attaches FA source link to existing e621 item!)
-            let pool = app.state::<db::DbPool>();
-            let md5_dup = {
-                let guard = pool.get()?;
-                let conn = guard.as_ref().ok_or("Database not initialized")?;
-                handle_md5_duplicate(conn, &md5_hex, &view_url)?
-            };
-            if md5_dup {
-                let _ = fs::remove_file(&part_path);
-                known_fa_ids.insert(item.id.clone());
-                state.status.lock().skipped_md5 += 1;
-                emit_status(app, state);
-                continue;
-            }
-
-            // Move .part -> media/<filename>
-            if fs::rename(&part_path, &dest_path).is_err() {
-                if fs::copy(&part_path, &dest_path).is_ok() {
-                    let _ = fs::remove_file(&part_path);
-                } else {
-                    let _ = fs::remove_file(&part_path);
-                    state.status.lock().errors += 1;
-                    emit_status(app, state);
-                    continue;
-                }
-            }
-
-            // Generate static thumbnail off the async runtime
-            let thumb_root = root_path.clone();
-            let thumb_rel = file_rel.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                crate::commands::generate_and_save_thumb(&thumb_root, &thumb_rel);
-            })
-            .await;
-
-            // Merge tags: prefer full submission tags, fallback to gallery tags
-            let merged_tags: Vec<String> = if !sub.tags.is_empty() {
-                sub.tags.clone()
-            } else {
-                item.gallery_tags.clone()
-            };
-            let rating = map_fa_rating(if !sub.rating.is_empty() {
-                &sub.rating
-            } else {
-                &item.rating
-            });
-
-            let insert_res = {
-                let mut guard = pool.get()?;
-                let conn = guard.as_mut().ok_or("Database not initialized")?;
-                let new_item = NewFaItem {
-                    sid: &item.id,
-                    md5: &md5_hex,
-                    remote_url: &raw_media_url,
-                    file_rel: &file_rel,
-                    ext: &ext,
-                    size_bytes: size_bytes as i64,
-                    rating,
-                    created_at: &sub.date,
-                    artist: artist_raw,
-                    tags: &merged_tags,
-                    view_url: &view_url,
-                };
-                insert_fa_item_tx(conn, &new_item)
-            };
-
-            match insert_res {
-                Ok(_) => {
-                    known_fa_ids.insert(item.id.clone());
-                    state.status.lock().imported += 1;
-                    emit_status(app, state);
-                }
-                Err(_) => {
-                    // Clean up media & thumbnail if DB insert failed
-                    let _ = fs::remove_file(&dest_path);
-                    let thumb_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
-                    let _ = fs::remove_file(
-                        root_path.join(".cache").join("thumbs").join(format!("{}.jpg", thumb_hash)),
-                    );
-                    state.status.lock().errors += 1;
-                    emit_status(app, state);
-                }
-            }
         }
         emit_status(app, state);
 
@@ -917,22 +672,317 @@ async fn run_sync_inner(
             break;
         }
         next_page_url = resolved_next;
+
+        // Gentle delay between favorites pages
+        if !sleep_interruptible(Duration::from_millis(450), state, &cancel_flag, &bridge).await {
+            return Err("Cancelled by user.".into());
+        }
     }
 
-    let summary = {
-        let s = state.status.lock();
-        format!(
-            "Done! Imported {}, skipped {} existing / {} duplicate MD5{}.",
-            s.imported,
-            s.skipped_url,
-            s.skipped_md5,
-            if s.errors > 0 {
-                format!(", {} errors", s.errors)
-            } else {
-                String::new()
-            }
+    if to_fetch.is_empty() {
+        set_status_msg(app, state, "Up to date — no new favorites found.", false);
+        return Ok(());
+    }
+
+    // ── Phase 2: Scrape & download filtered candidates with exact progress ──
+    let total_to_fetch = to_fetch.len() as u32;
+    {
+        let mut s = state.status.lock();
+        s.total_to_fetch = total_to_fetch;
+        s.processed = 0;
+        s.download_started_at = Some(chrono::Utc::now().to_rfc3339());
+        s.current_message = format!("Starting download of {} new favorites...", total_to_fetch);
+    }
+    emit_status(app, state);
+
+    for (idx, item) in to_fetch.into_iter().enumerate() {
+        if is_cancelled(state, &cancel_flag) {
+            return Err("Cancelled by user.".into());
+        }
+        if stop_after > 0 && state.status.lock().imported >= stop_after {
+            break;
+        }
+
+        // Periodically recycle the webview process so WebKitGTK/WebView2 stays snappy over
+        // hundreds of pages and never freezes from accumulated back-forward page cache.
+        if navs_since_recycle >= RECYCLE_EVERY_NAVS || consecutive_nav_errors >= 2 {
+            set_status_msg(
+                app,
+                state,
+                "Refreshing FurAffinity browser window to keep memory low...",
+                false,
+            );
+            let view_url = format!("{}/view/{}/", FA_BASE_URL, item.id);
+            win = recycle_fa_window(app, bridge.clone(), &view_url).await?;
+            navs_since_recycle = 0;
+            consecutive_nav_errors = 0;
+            cached_cookie_header = build_cookie_header(&win, FA_BASE_URL).await;
+        }
+
+        let current_num = (idx + 1) as u32;
+        set_status_msg(
+            app,
+            state,
+            format!(
+                "Fetching {}/{} — #{} ({})...",
+                current_num, total_to_fetch, item.id, item.title
+            ),
+            false,
+        );
+
+        // Polite delay before navigating to submission page
+        if !sleep_interruptible(
+            Duration::from_millis(POLITE_DELAY_MS),
+            state,
+            &cancel_flag,
+            &bridge,
         )
-    };
-    set_status_msg(app, state, summary, false);
+        .await
+        {
+            return Err("Cancelled by user.".into());
+        }
+
+        let view_url = format!("{}/view/{}/", FA_BASE_URL, item.id);
+        let sub = match load_submission_page_with_user_gate(
+            app,
+            state,
+            &win,
+            &bridge,
+            &view_url,
+            &cancel_flag,
+        )
+        .await
+        {
+            Ok(s) => {
+                consecutive_nav_errors = 0;
+                navs_since_recycle += 1;
+                s
+            }
+            Err(e) if e.to_lowercase().contains("cancel") || e.contains("window was closed") => {
+                return Err(e);
+            }
+            Err(_) => {
+                consecutive_nav_errors += 1;
+                let mut s = state.status.lock();
+                s.errors += 1;
+                s.processed = current_num;
+                drop(s);
+                emit_status(app, state);
+                continue;
+            }
+        };
+
+        if sub.is_system_message {
+            let mut s = state.status.lock();
+            s.errors += 1;
+            s.processed = current_num;
+            drop(s);
+            emit_status(app, state);
+            continue;
+        }
+
+        let raw_media_url = if !sub.download_url.is_empty() {
+            normalize_fa_url(&sub.download_url)
+        } else {
+            normalize_fa_url(&sub.fallback_img_url)
+        };
+
+        if raw_media_url.is_empty() {
+            let mut s = state.status.lock();
+            s.errors += 1;
+            s.processed = current_num;
+            drop(s);
+            emit_status(app, state);
+            continue;
+        }
+
+        let ext = extract_clean_ext(&raw_media_url);
+        let artist_raw = if !sub.artist.is_empty() && sub.artist != "unknown" {
+            sub.artist.as_str()
+        } else {
+            item.artist.as_str()
+        };
+        let safe_artist = sanitize_filename_segment(artist_raw, 48);
+        let filename = format!("fa_{}_{}.{}", item.id, safe_artist, ext);
+        let file_rel = format!("media/{}", filename);
+        let dest_path = root_path.join("media").join(&filename);
+        let part_path = root_path.join(".cache").join("tmp").join(format!("{}.part", filename));
+
+        set_status_msg(
+            app,
+            state,
+            format!(
+                "Downloading {}/{} — #{} by {}...",
+                current_num, total_to_fetch, item.id, artist_raw
+            ),
+            false,
+        );
+
+        let mut dl_res = stream_download_reqwest(
+            &http_client,
+            &raw_media_url,
+            &cached_cookie_header,
+            &auth.user_agent,
+            &part_path,
+            state,
+            &cancel_flag,
+        )
+        .await;
+
+        // Only refresh cookies from the webview if reqwest actually got rejected
+        if let Err(ref err) = dl_res {
+            if err.contains("HTTP 401") || err.contains("HTTP 403") {
+                cached_cookie_header = build_cookie_header(&win, &raw_media_url).await;
+                dl_res = stream_download_reqwest(
+                    &http_client,
+                    &raw_media_url,
+                    &cached_cookie_header,
+                    &auth.user_agent,
+                    &part_path,
+                    state,
+                    &cancel_flag,
+                )
+                .await;
+            }
+        }
+
+        let (md5_hex, size_bytes) = match dl_res {
+            Ok(ok) => ok,
+            Err(e) if e.to_lowercase().contains("cancel") => return Err(e),
+            Err(_) => {
+                // Fallback: let the authenticated webview download directly to part_path
+                match bridge
+                    .download_via_webview(&win, &raw_media_url, part_path.clone(), Duration::from_secs(45))
+                    .await
+                {
+                    Ok(saved_path) => match validate_and_hash_file(&saved_path) {
+                        Ok(meta) => {
+                            if saved_path != part_path {
+                                let _ = fs::rename(&saved_path, &part_path);
+                            }
+                            meta
+                        }
+                        Err(_) => {
+                            let _ = fs::remove_file(&saved_path);
+                            let _ = fs::remove_file(&part_path);
+                            let mut s = state.status.lock();
+                            s.errors += 1;
+                            s.processed = current_num;
+                            drop(s);
+                            emit_status(app, state);
+                            continue;
+                        }
+                    },
+                    Err(_) => {
+                        let _ = fs::remove_file(&part_path);
+                        let mut s = state.status.lock();
+                        s.errors += 1;
+                        s.processed = current_num;
+                        drop(s);
+                        emit_status(app, state);
+                        continue;
+                    }
+                }
+            }
+        };
+
+        // Deduplicate by MD5 across sources (attaches FA source link to existing e621 item!)
+        let pool = app.state::<db::DbPool>();
+        let md5_dup = {
+            let guard = pool.get()?;
+            let conn = guard.as_ref().ok_or("Database not initialized")?;
+            handle_md5_duplicate(conn, &md5_hex, &view_url)?
+        };
+        if md5_dup {
+            let _ = fs::remove_file(&part_path);
+            known_fa_ids.insert(item.id.clone());
+            let mut s = state.status.lock();
+            s.skipped_md5 += 1;
+            s.processed = current_num;
+            drop(s);
+            emit_status(app, state);
+            continue;
+        }
+
+        // Move .part -> media/<filename>
+        if fs::rename(&part_path, &dest_path).is_err() {
+            if fs::copy(&part_path, &dest_path).is_ok() {
+                let _ = fs::remove_file(&part_path);
+            } else {
+                let _ = fs::remove_file(&part_path);
+                let mut s = state.status.lock();
+                s.errors += 1;
+                s.processed = current_num;
+                drop(s);
+                emit_status(app, state);
+                continue;
+            }
+        }
+
+        // Generate static thumbnail off the async runtime
+        let thumb_root = root_path.clone();
+        let thumb_rel = file_rel.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::commands::generate_and_save_thumb(&thumb_root, &thumb_rel);
+        })
+        .await;
+
+        // Merge tags: prefer full submission tags, fallback to gallery tags
+        let merged_tags: Vec<String> = if !sub.tags.is_empty() {
+            sub.tags.clone()
+        } else {
+            item.gallery_tags.clone()
+        };
+        let rating = map_fa_rating(if !sub.rating.is_empty() {
+            &sub.rating
+        } else {
+            &item.rating
+        });
+
+        let insert_res = {
+            let mut guard = pool.get()?;
+            let conn = guard.as_mut().ok_or("Database not initialized")?;
+            let new_item = NewFaItem {
+                sid: &item.id,
+                md5: &md5_hex,
+                remote_url: &raw_media_url,
+                file_rel: &file_rel,
+                ext: &ext,
+                size_bytes: size_bytes as i64,
+                rating,
+                created_at: &sub.date,
+                artist: artist_raw,
+                tags: &merged_tags,
+                view_url: &view_url,
+            };
+            insert_fa_item_tx(conn, &new_item)
+        };
+
+        match insert_res {
+            Ok(_) => {
+                known_fa_ids.insert(item.id.clone());
+                let mut s = state.status.lock();
+                s.imported += 1;
+                s.processed = current_num;
+                drop(s);
+                emit_status(app, state);
+            }
+            Err(_) => {
+                // Clean up media & thumbnail if DB insert failed
+                let _ = fs::remove_file(&dest_path);
+                let thumb_hash = format!("{:x}", md5::compute(file_rel.as_bytes()));
+                let _ = fs::remove_file(
+                    root_path.join(".cache").join("thumbs").join(format!("{}.jpg", thumb_hash)),
+                );
+                let mut s = state.status.lock();
+                s.errors += 1;
+                s.processed = current_num;
+                drop(s);
+                emit_status(app, state);
+            }
+        }
+    }
+
+    set_status_msg(app, state, "Sync complete.", false);
     Ok(())
 }

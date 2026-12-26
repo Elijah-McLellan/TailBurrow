@@ -490,10 +490,19 @@ function FavoritesViewerInner() {
           ? {
               id: "fa-sync",
               kind: "update" as const,
-              title: sync.faStatus.needs_user_action ? "FurAffinity — Action Needed" : "Syncing FurAffinity",
-              current: sync.faStatus.scanned,
-              total: 0,
-              progressLabel: `${sync.faStatus.imported} added`,
+              title: sync.faStatus.needs_user_action
+                ? "FurAffinity — Action Needed"
+                : (sync.faStatus.total_to_fetch ?? 0) > 0
+                ? "Downloading FurAffinity"
+                : "Scanning FurAffinity",
+              current: (sync.faStatus.total_to_fetch ?? 0) > 0 ? (sync.faStatus.processed ?? 0) : 0,
+              total: sync.faStatus.total_to_fetch ?? 0,
+              progressLabel:
+                (sync.faStatus.total_to_fetch ?? 0) > 0
+                  ? undefined
+                  : (sync.faStatus.pages_scanned ?? 0) > 0
+                  ? `Page ${sync.faStatus.pages_scanned}`
+                  : "Starting…",
               detail: sync.faStatus.current_message,
               highlight: !!sync.faStatus.needs_user_action,
               actionLabel: sync.faStatus.needs_user_action ? "Focus FurAffinity Window" : undefined,

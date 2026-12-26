@@ -17,6 +17,9 @@ pub use webview::{FaWebviewBridge, FA_WINDOW_LABEL};
 pub struct FASyncStatus {
     pub running: bool,
     pub scanned: u32,
+    pub pages_scanned: u32,
+    pub processed: u32,
+    pub total_to_fetch: u32,
     pub skipped_url: u32,
     pub skipped_md5: u32,
     pub imported: u32,
@@ -27,6 +30,7 @@ pub struct FASyncStatus {
     pub current_message: String,
     pub last_error: Option<String>,
     pub started_at: Option<String>,
+    pub download_started_at: Option<String>,
 }
 
 pub struct FAState {
