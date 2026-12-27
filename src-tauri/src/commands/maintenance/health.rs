@@ -519,6 +519,42 @@ pub async fn remove_missing_db_entries(app: AppHandle) -> Result<u32, String> {
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum OrphanDuplicateAction {
+    Removed,
+    Relinked,
+}
+
+/// Resolves an untracked file in `media/` that matches an existing DB item (by MD5 or `source_id`).
+/// - If the tracked item's file is missing on disk, re-links the DB row to this orphan file.
+/// - If the tracked item's file already exists at a different path, removes the redundant orphan copy.
+fn reconcile_duplicate_orphan(
+    conn: &Connection,
+    root: &std::path::Path,
+    existing_item_id: i64,
+    existing_file_rel: &str,
+    orphan_rel: &str,
+    md5_hex: &str,
+    ext: &str,
+) -> Result<OrphanDuplicateAction, String> {
+    let existing_norm = existing_file_rel.replace('\\', "/");
+    let existing_abs = root.join(&existing_norm);
+    let orphan_abs = root.join(orphan_rel);
+
+    if existing_abs != orphan_abs && existing_abs.is_file() {
+        fs::remove_file(&orphan_abs)
+            .map_err(|e| format!("Failed to remove duplicate orphan {}: {e}", orphan_rel))?;
+        Ok(OrphanDuplicateAction::Removed)
+    } else {
+        conn.execute(
+            "UPDATE items SET file_rel = ?1, md5 = COALESCE(NULLIF(md5, ''), ?2), ext = COALESCE(NULLIF(ext, ''), ?3) WHERE item_id = ?4",
+            params![orphan_rel, md5_hex, ext, existing_item_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(OrphanDuplicateAction::Relinked)
+    }
+}
+
 #[tauri::command]
 pub fn maintenance_start_orphan_import(
     app: AppHandle,
@@ -614,7 +650,8 @@ pub fn maintenance_start_orphan_import(
 
             let mut matched_e621 = 0u32;
             let mut imported_local = 0u32;
-            let mut skipped_dup_md5 = 0u32;
+            let mut removed_dups = 0u32;
+            let mut relinked_existing = 0u32;
             let mut errors = 0u32;
             let mut cancelled = false;
             let mut discovered_pools: std::collections::HashSet<i64> = std::collections::HashSet::new();
@@ -652,17 +689,32 @@ pub fn maintenance_start_orphan_import(
                     .unwrap_or("")
                     .to_lowercase();
 
-                // Check if MD5 already exists in DB (avoid inserting duplicate rows)
+                // Check if MD5 already exists in DB (prefer active rows over trashed)
                 let mut conn = db::open(&library::db_path(&root))?;
-                let md5_exists: i64 = conn
+                let existing_md5: Option<(i64, String)> = conn
                     .query_row(
-                        "SELECT COUNT(*) FROM items WHERE md5 = ?1 AND trashed_at IS NULL",
+                        "SELECT item_id, file_rel FROM items WHERE md5 = ?1 ORDER BY (trashed_at IS NULL) DESC, item_id ASC LIMIT 1",
                         params![&md5_hex],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
-                    .unwrap_or(0);
-                if md5_exists > 0 {
-                    skipped_dup_md5 += 1;
+                    .ok();
+                if let Some((existing_id, existing_rel)) = existing_md5 {
+                    match reconcile_duplicate_orphan(
+                        &conn,
+                        &root,
+                        existing_id,
+                        &existing_rel,
+                        &rel,
+                        &md5_hex,
+                        &ext,
+                    ) {
+                        Ok(OrphanDuplicateAction::Removed) => removed_dups += 1,
+                        Ok(OrphanDuplicateAction::Relinked) => {
+                            let _ = generate_thumbnail_sync(&root, &rel);
+                            relinked_existing += 1;
+                        }
+                        Err(_) => errors += 1,
+                    }
                     continue;
                 }
 
@@ -686,22 +738,40 @@ pub fn maintenance_start_orphan_import(
 
                 if let Some(post) = matched_post {
                     let post_id = post.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let id_exists: i64 = conn
-                        .query_row(
-                            "SELECT COUNT(*) FROM items WHERE source = 'e621' AND source_id = ?1",
+                    let existing_by_id: Option<(i64, String)> = if post_id > 0 {
+                        conn.query_row(
+                            "SELECT item_id, file_rel FROM items WHERE source = 'e621' AND source_id = ?1 LIMIT 1",
                             params![post_id.to_string()],
-                            |r| r.get(0),
+                            |r| Ok((r.get(0)?, r.get(1)?)),
                         )
-                        .unwrap_or(0);
+                        .ok()
+                    } else {
+                        None
+                    };
 
-                    if post_id > 0 && id_exists > 0 {
+                    if let Some((existing_id, existing_rel)) = existing_by_id {
                         // This orphan matches an e621 post already tracked in items (active or trashed);
-                        // NEVER fall through to insert it as a duplicate local Safe-rated item.
-                        skipped_dup_md5 += 1;
+                        // either re-link it if the tracked file is missing, or delete the duplicate copy.
+                        match reconcile_duplicate_orphan(
+                            &conn,
+                            &root,
+                            existing_id,
+                            &existing_rel,
+                            &rel,
+                            &md5_hex,
+                            &ext,
+                        ) {
+                            Ok(OrphanDuplicateAction::Removed) => removed_dups += 1,
+                            Ok(OrphanDuplicateAction::Relinked) => {
+                                let _ = generate_thumbnail_sync(&root, &rel);
+                                relinked_existing += 1;
+                            }
+                            Err(_) => errors += 1,
+                        }
                         continue;
                     }
 
-                    if post_id > 0 && id_exists == 0 {
+                    if post_id > 0 {
                         let tags = parse_e621_tags(&post);
                         let primary_artist = sanitize_slug(&pick_primary_artist(&tags.artist));
                         let rating = post.get("rating").and_then(|v| v.as_str()).map(String::from);
@@ -803,11 +873,21 @@ pub fn maintenance_start_orphan_import(
             }
 
             let mut parts = vec![format!(
-                "Processed {} orphans: {} matched on e621, {} imported locally",
-                total, matched_e621, imported_local
+                "Processed {} {}: {} matched on e621, {} imported locally",
+                total,
+                if total == 1 { "orphan" } else { "orphans" },
+                matched_e621,
+                imported_local
             )];
-            if skipped_dup_md5 > 0 {
-                parts.push(format!("{} already in library (same MD5)", skipped_dup_md5));
+            if relinked_existing > 0 {
+                parts.push(format!("{} relinked to existing item", relinked_existing));
+            }
+            if removed_dups > 0 {
+                parts.push(format!(
+                    "{} duplicate {} removed",
+                    removed_dups,
+                    if removed_dups == 1 { "file" } else { "files" }
+                ));
             }
             if errors > 0 {
                 parts.push(format!("{} errors", errors));
@@ -829,5 +909,82 @@ pub fn maintenance_start_orphan_import(
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_duplicate_orphan_removes_dup_or_relinks_missing() {
+        let base = std::env::temp_dir().join(format!(
+            "tailburrow-orphan-reconcile-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("media")).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+
+        // Case 1: tracked file exists on disk -> orphan duplicate is deleted
+        let tracked = base.join("media").join("existing.png");
+        let dup_orphan = base.join("media").join("orphan_dup.png");
+        fs::write(&tracked, b"same-bytes").unwrap();
+        fs::write(&dup_orphan, b"same-bytes").unwrap();
+
+        conn.execute(
+            "INSERT INTO items(source, source_id, md5, file_rel, ext, rating, added_at)
+             VALUES('e621', '100', 'abc123', 'media/existing.png', 'png', 's', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let id1 = conn.last_insert_rowid();
+
+        let action1 = reconcile_duplicate_orphan(
+            &conn,
+            &base,
+            id1,
+            "media/existing.png",
+            "media/orphan_dup.png",
+            "abc123",
+            "png",
+        )
+        .unwrap();
+        assert_eq!(action1, OrphanDuplicateAction::Removed);
+        assert!(tracked.is_file());
+        assert!(!dup_orphan.exists());
+
+        // Case 2: tracked file is missing on disk -> DB row is relinked to orphan file
+        let relink_orphan = base.join("media").join("recovered.png");
+        fs::write(&relink_orphan, b"recovered-bytes").unwrap();
+
+        conn.execute(
+            "INSERT INTO items(source, source_id, md5, file_rel, ext, rating, added_at)
+             VALUES('e621', '200', 'def456', 'media/missing.png', 'png', 's', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let id2 = conn.last_insert_rowid();
+
+        let action2 = reconcile_duplicate_orphan(
+            &conn,
+            &base,
+            id2,
+            "media/missing.png",
+            "media/recovered.png",
+            "def456",
+            "png",
+        )
+        .unwrap();
+        assert_eq!(action2, OrphanDuplicateAction::Relinked);
+        assert!(relink_orphan.is_file());
+        let new_rel: String = conn
+            .query_row("SELECT file_rel FROM items WHERE item_id = ?1", params![id2], |r| r.get(0))
+            .unwrap();
+        assert_eq!(new_rel, "media/recovered.png");
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }
 
