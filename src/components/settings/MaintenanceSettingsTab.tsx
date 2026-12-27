@@ -14,10 +14,10 @@ import type {
 import { formatETA } from "../../helpers";
 
 export interface MaintenanceSettingsTabProps {
+  safeMode: boolean;
   devToolsEnabled: boolean;
   e621CredInfo: E621CredInfo;
   faCredsSet: boolean;
-  isEditingFA: boolean;
   twitterCredsSet: boolean;
   isEditingTwitter: boolean;
   syncMaxNew: string;
@@ -63,7 +63,7 @@ export interface MaintenanceSettingsTabProps {
 }
 
 export function MaintenanceSettingsTab({
-  devToolsEnabled, e621CredInfo, faCredsSet, twitterCredsSet, isEditingTwitter,
+  safeMode, devToolsEnabled, e621CredInfo, faCredsSet, twitterCredsSet, isEditingTwitter,
   syncMaxNew, setSyncMaxNew, syncFullMode, setSyncFullMode, syncStatus,
   faLimit, setFaLimit, faFullMode, setFaFullMode, faStatus, focusFaWindow,
   twitterLimit, setTwitterLimit, twitterStatus,
@@ -218,7 +218,7 @@ export function MaintenanceSettingsTab({
 
     let postCount = healthReport?.total_items ?? 0;
     if (postCount === 0) {
-      try { postCount = await invoke<number>("get_library_stats", { safeMode: false }); }
+      try { postCount = await invoke<number>("get_library_stats", { safeMode }); }
       catch { postCount = 0; }
     }
 
@@ -243,7 +243,7 @@ export function MaintenanceSettingsTab({
       okLabel: "Clear Caches",
       onConfirm: () => handleClearCaches(clearThumbs, clearRemote),
     });
-  }, [healthReport?.total_items, setConfirmModal, handleClearCaches]);
+  }, [healthReport?.total_items, safeMode, setConfirmModal, handleClearCaches]);
 
   const fmtSize = (bytes: number) => {
     if (bytes < 1024) return `${bytes} B`;

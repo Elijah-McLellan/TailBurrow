@@ -7,6 +7,7 @@ pub mod webview;
 
 use parking_lot::Mutex;
 use serde::Serialize;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
@@ -35,7 +36,7 @@ pub struct FASyncStatus {
 
 pub struct FAState {
     pub status: Arc<Mutex<FASyncStatus>>,
-    pub should_cancel: Arc<Mutex<bool>>,
+    pub should_cancel: Arc<AtomicBool>,
     pub bridge: Arc<FaWebviewBridge>,
 }
 
@@ -43,7 +44,7 @@ impl FAState {
     pub fn new() -> Self {
         Self {
             status: Arc::new(Mutex::new(FASyncStatus::default())),
-            should_cancel: Arc::new(Mutex::new(false)),
+            should_cancel: Arc::new(AtomicBool::new(false)),
             bridge: Arc::new(FaWebviewBridge::new()),
         }
     }

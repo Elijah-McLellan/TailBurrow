@@ -3,6 +3,7 @@ import { Trash2, X, Undo, Play } from 'lucide-react';
 import Masonry from 'react-masonry-css';
 import type { LibraryItem } from '../types';
 import { Thumbnail } from './Thumbnail';
+import { VIDEO_EXTENSIONS } from '../constants';
 
 export const TrashModal = ({
   isOpen,
@@ -49,7 +50,7 @@ export const TrashModal = ({
               columnClassName="flex flex-col gap-3"
             >
               {trashedItems.map((item) => {
-                const isVid = ['mp4', 'webm'].includes((item.ext || '').toLowerCase());
+                const isVid = VIDEO_EXTENSIONS.includes((item.ext || '').toLowerCase());
                 return (
                   <div
                     key={item.item_id}

@@ -1,6 +1,7 @@
 /** Playback hook for library/feed slideshows, fullscreen HUD auto-hide, video refs, autoscroll, and bounded image preloading. */
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { E621Post, LibraryItem } from "../types";
+import { VIDEO_EXTENSIONS } from "../constants";
 
 export function useViewerPlayback(opts: {
   activeTab: string;
@@ -59,7 +60,7 @@ export function useViewerPlayback(opts: {
   const imageCacheRef = useRef<Set<string>>(new Set());
 
   const ext = (currentItem?.ext || "").toLowerCase();
-  const isVideo = ext === "mp4" || ext === "webm";
+  const isVideo = VIDEO_EXTENSIONS.includes(ext);
 
   const scheduleHudHide = useCallback(() => {
     if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
@@ -100,7 +101,7 @@ export function useViewerPlayback(opts: {
   // Library slideshow timer
   useEffect(() => {
     if (!isSlideshow || itemCount === 0) return;
-    if (waitForVideoEnd && currentItem && ["mp4", "webm"].includes((currentItem.ext || "").toLowerCase())) return;
+    if (waitForVideoEnd && currentItem && VIDEO_EXTENSIONS.includes((currentItem.ext || "").toLowerCase())) return;
     const timeout = setTimeout(() => {
       setFadeIn(false);
       setTimeout(() => {
@@ -116,7 +117,7 @@ export function useViewerPlayback(opts: {
     const posts = getCurrentFeedPosts();
     if (!feedSlideshow || posts.length === 0 || !selectedFeedPost) return;
     const fExt = (selectedFeedPost.file.ext || "").toLowerCase();
-    if (waitForVideoEnd && (fExt === "mp4" || fExt === "webm")) return;
+    if (waitForVideoEnd && VIDEO_EXTENSIONS.includes(fExt)) return;
     const timeout = setTimeout(() => {
       setFeedFadeIn(false);
       setTimeout(() => {
@@ -163,7 +164,7 @@ export function useViewerPlayback(opts: {
     const images: HTMLImageElement[] = [];
     preloadIndexes.forEach((idx) => {
       const item = items[idx];
-      if (!item || imageCacheRef.current.has(item.url) || ["mp4", "webm"].includes((item.ext || "").toLowerCase())) return;
+      if (!item || imageCacheRef.current.has(item.url) || VIDEO_EXTENSIONS.includes((item.ext || "").toLowerCase())) return;
       const img = new Image();
       img.src = item.url;
       img.onload = () => {
@@ -217,7 +218,7 @@ export function useViewerPlayback(opts: {
             }
           }, 300);
         }
-        const isFeedVideo = selectedFeedPost && (selectedFeedPost.file.ext === "webm" || selectedFeedPost.file.ext === "mp4");
+        const isFeedVideo = !!selectedFeedPost && VIDEO_EXTENSIONS.includes((selectedFeedPost.file.ext || "").toLowerCase());
         if (isFeedVideo) {
           setTimeout(() => {
             if (feedDetailVideoRef.current) {

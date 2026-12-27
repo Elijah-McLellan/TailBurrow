@@ -47,6 +47,7 @@ function loadStoredProgress(): Record<number, ComicProgressEntry> {
 export function useComicsState(
   itemsPerPage: number,
   libraryRoot: string,
+  safeMode: boolean,
   toast: (msg: string, type?: "info" | "error" | "success") => void,
 ) {
   const [pools, setPools] = useState<PoolInfo[]>([]);
@@ -240,6 +241,22 @@ export function useComicsState(
     }
   }, [pools.length, itemsPerPage]);
 
+  // Clear cached/open comic pages whenever Safe Mode toggles so non-safe pages are never retained
+  useEffect(() => {
+    setSelectedPool(null);
+    setPoolPosts([]);
+    setPoolPostsTotal(0);
+    setPoolPostsCache({});
+    setComicAutoscroll(false);
+    setCurrentPageIndex(0);
+    if (!libraryRoot) return;
+    let active = true;
+    invoke<PoolInfo[]>("load_pools_cache", { safeMode })
+      .then((cached) => { if (active && Array.isArray(cached)) setPools(cached); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [safeMode, libraryRoot]);
+
   const openPool = useCallback(
     async (pool: PoolInfo) => {
       setSelectedPool(pool);
@@ -265,13 +282,14 @@ export function useComicsState(
           poolId: pool.pool_id,
           limit: initialLimit,
           offset: 0,
+          safeMode,
         });
         const { posts, total } = page;
         setPoolPosts(posts);
         setPoolPostsTotal(total);
         setPoolPostsCache((prev) => putBoundedPoolCache(prev, pool.pool_id, { posts, total }));
         setCurrentPageIndex(Math.min(resumePage, Math.max(0, posts.length - 1)));
-        if (total !== pool.post_count || !pool.post_count_exact) {
+        if (!safeMode && (total !== pool.post_count || !pool.post_count_exact)) {
           const next = poolsRef.current.map((p) =>
             p.pool_id === pool.pool_id ? { ...p, post_count: total, post_count_exact: true } : p,
           );
@@ -294,7 +312,7 @@ export function useComicsState(
         setPoolPostsLoading(false);
       }
     },
-    [poolPostsCache, comicProgress, toast],
+    [poolPostsCache, comicProgress, safeMode, toast],
   );
 
   const loadMorePoolPosts = useCallback(async () => {
@@ -309,6 +327,7 @@ export function useComicsState(
         poolId: selectedPool.pool_id,
         limit: POOL_PAGE_SIZE,
         offset: loadedCount,
+        safeMode,
       });
       const newCache = { posts: [...cached.posts, ...page.posts], total: page.total };
       setPoolPostsCache((prev) => putBoundedPoolCache(prev, selectedPool.pool_id, newCache));
@@ -319,7 +338,7 @@ export function useComicsState(
     } finally {
       setPoolPostsLoadingMore(false);
     }
-  }, [selectedPool, poolPostsCache, poolPostsLoadingMore]);
+  }, [selectedPool, poolPostsCache, poolPostsLoadingMore, safeMode]);
 
   const closePool = useCallback(() => {
     if (selectedPool && comicContainerRef.current) {

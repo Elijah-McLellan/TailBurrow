@@ -94,12 +94,42 @@ fn sanitize_slug(s: &str) -> String {
 }
 
 fn pick_primary_artist(artists: &[String]) -> String {
-  let deny = ["sound_warning", "conditional_dnp"];
+  let deny = [
+    "sound_warning",
+    "conditional_dnp",
+    "unknown_artist",
+    "epilepsy_warning",
+    "avoid_posting",
+  ];
   artists
     .iter()
     .find(|a| !deny.contains(&a.as_str()))
     .cloned()
     .unwrap_or_else(|| "unknown_artist".into())
+}
+
+pub(in crate::commands) fn parse_e621_tags(post: &serde_json::Value) -> E621Tags {
+  let tags_obj = post.get("tags");
+  let vec_from = |k: &str| -> Vec<String> {
+    tags_obj
+      .and_then(|t| t.get(k))
+      .and_then(|v| v.as_array())
+      .map(|a| {
+        a.iter()
+          .filter_map(|x| x.as_str().map(String::from))
+          .collect()
+      })
+      .unwrap_or_default()
+  };
+  E621Tags {
+    general: vec_from("general"),
+    species: vec_from("species"),
+    character: vec_from("character"),
+    artist: vec_from("artist"),
+    meta: vec_from("meta"),
+    lore: vec_from("lore"),
+    copyright: vec_from("copyright"),
+  }
 }
 
 #[derive(Serialize)]

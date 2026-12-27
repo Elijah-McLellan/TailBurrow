@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import Masonry from "react-masonry-css";
 import type { Feed, FeedPagingState, E621Post, E621CredInfo } from "../types";
-import { ARTIST_DENY_LIST } from "../constants";
+import { ARTIST_DENY_LIST, VIDEO_EXTENSIONS } from "../constants";
 import { getSocialMediaName, restartVideoCleanly } from "../helpers";
 import { TagSection } from "./TagSection";
 import { ResizeHandle } from "./ResizeHandle";
@@ -120,7 +120,7 @@ export function FeedsPanel({
   // Proxy feed detail images AND videos through Rust backend so CDN 403 is avoided
   // and short looping videos play from local MediaServer cache without re-fetching over HTTPS.
   const [feedDetailSrc, setFeedDetailSrc] = useState("");
-  const isSelectedFeedVideo = !!selectedFeedPost && (selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4');
+  const isSelectedFeedVideo = !!selectedFeedPost && VIDEO_EXTENSIONS.includes((selectedFeedPost.file.ext || "").toLowerCase());
   const shouldMuteFeedVideo = globalMute || autoMuteVideos || feedViewerOverlay;
 
   useEffect(() => {
@@ -147,7 +147,7 @@ export function FeedsPanel({
 
   useEffect(() => {
     if (!selectedFeedPost) { setFeedDetailSrc(""); setFeedImageLoading(false); return; }
-    const isVid = selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4';
+    const isVid = VIDEO_EXTENSIONS.includes((selectedFeedPost.file.ext || "").toLowerCase());
     const mediaUrl = isVid
       ? (selectedFeedPost.file.url || selectedFeedPost.sample.url)
       : (selectedFeedPost.sample.url || selectedFeedPost.file.url || selectedFeedPost.preview.url);
@@ -380,7 +380,7 @@ export function FeedsPanel({
                   {feedActionBusy[selectedFeedPost.id] ? <Loader2 className="w-4 h-4 animate-spin" /> : <Star className={`w-4 h-4 ${selectedFeedPost.is_favorited ? 'fill-current' : ''}`} />}
                   {selectedFeedPost.is_favorited ? 'Unfavorite' : 'Save'}
                 </button>
-                <button onClick={async () => { try { if (!document.fullscreenElement) { const isFeedVideo = selectedFeedPost.file.ext === 'webm' || selectedFeedPost.file.ext === 'mp4'; if (isFeedVideo && feedDetailVideoRef.current) { savedFeedVideoTimeRef.current = feedDetailVideoRef.current.currentTime; feedDetailVideoRef.current.pause(); } await document.documentElement.requestFullscreen(); setFeedViewerOverlay(true); } else { await document.exitFullscreen(); setFeedViewerOverlay(false); } } catch (err) { console.warn("Fullscreen failed:", err); } }} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded transition-colors" title="Fullscreen"><Maximize className="w-4 h-4" /></button>
+                <button onClick={async () => { try { if (!document.fullscreenElement) { const isFeedVideo = VIDEO_EXTENSIONS.includes((selectedFeedPost.file.ext || "").toLowerCase()); if (isFeedVideo && feedDetailVideoRef.current) { savedFeedVideoTimeRef.current = feedDetailVideoRef.current.currentTime; feedDetailVideoRef.current.pause(); } await document.documentElement.requestFullscreen(); setFeedViewerOverlay(true); } else { await document.exitFullscreen(); setFeedViewerOverlay(false); } } catch (err) { console.warn("Fullscreen failed:", err); } }} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded transition-colors" title="Fullscreen"><Maximize className="w-4 h-4" /></button>
                 <button onClick={goToNextFeedPost} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded transition-colors"><ChevronRight className="w-4 h-4" /></button>
               </div>
               <div className="p-4">

@@ -276,7 +276,10 @@ pub async fn download_update_asset(
             .build()
             .map_err(|e| format!("Failed to initialize download client: {e}"))?;
 
-        let expected_sha256: Option<String> = if let Some(ref c_url) = checksums_url {
+        let c_url = checksums_url.as_deref().ok_or_else(|| {
+            "Release does not include SHA256SUMS.txt; refusing unverified download.".to_string()
+        })?;
+        let expected_sha256: Option<String> = {
             let resp = client
                 .get(c_url)
                 .header(
@@ -301,8 +304,6 @@ pub async fn download_update_asset(
                 )
             })?;
             Some(checksum)
-        } else {
-            None
         };
 
         let mut resp = client

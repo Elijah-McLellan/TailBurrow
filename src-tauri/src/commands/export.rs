@@ -2,36 +2,40 @@
 use super::*;
 
 #[tauri::command]
-pub fn copy_library_image(app: tauri::AppHandle, item_id: i64) -> Result<(), String> {
-  let path = resolve_library_item_path(&app, item_id)?;
-  let bytes = fs::read(&path)
-    .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-  let rgba = image::load_from_memory(&bytes)
-    .map_err(|e| format!("Failed to decode image: {}", e))?
-    .to_rgba8();
-  let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+pub async fn copy_library_image(app: tauri::AppHandle, item_id: i64) -> Result<(), String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let path = resolve_library_item_path(&app, item_id)?;
+    let bytes = fs::read(&path)
+      .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let rgba = image::load_from_memory(&bytes)
+      .map_err(|e| format!("Failed to decode image: {}", e))?
+      .to_rgba8();
+    let (width, height) = (rgba.width() as usize, rgba.height() as usize);
 
-  let mut clipboard = arboard::Clipboard::new()
-    .map_err(|e| format!("Clipboard unavailable: {}", e))?;
-  clipboard
-    .set_image(arboard::ImageData {
-      width,
-      height,
-      bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-    })
-    .map_err(|e| format!("Failed to copy image: {}", e))
+    let mut clipboard = arboard::Clipboard::new()
+      .map_err(|e| format!("Clipboard unavailable: {}", e))?;
+    clipboard
+      .set_image(arboard::ImageData {
+        width,
+        height,
+        bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+      })
+      .map_err(|e| format!("Failed to copy image: {}", e))
+  })
+  .await
+  .map_err(|e| e.to_string())?
 }
 
 fn resolve_library_item_path(app: &AppHandle, item_id: i64) -> Result<std::path::PathBuf, String> {
-    let root = get_root(app)?;
-    let file_rel: String = with_db(app, |conn| {
-        conn.query_row(
+    let (root, conn) = open_reader_for_app(app)?;
+    let file_rel: String = conn
+        .query_row(
             "SELECT file_rel FROM items WHERE item_id = ?1",
             rusqlite::params![item_id],
             |r| r.get(0),
         )
-        .map_err(|e| format!("Item not found: {e}"))
-    })?;
+        .map_err(|e| format!("Item not found: {e}"))?;
+    drop(conn);
 
     let canon_root = root.canonicalize().map_err(|e| format!("Invalid library root: {e}"))?;
     let candidate = root.join(&file_rel);

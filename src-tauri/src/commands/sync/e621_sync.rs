@@ -209,15 +209,6 @@ pub fn e621_sync_start(
           }
 
           // convert to your existing E621PostInput and reuse download_and_insert_e621_post
-          let tags_obj = p.get("tags").cloned().unwrap_or(serde_json::Value::Null);
-
-          let vec_from = |k: &str| -> Vec<String> {
-            tags_obj.get(k)
-              .and_then(|v| v.as_array())
-              .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-              .unwrap_or_default()
-          };
-
           let (parent_id, children) = crate::e621::extract_relationships(&p);
 
           let post_input = E621PostInput {
@@ -230,15 +221,7 @@ pub fn e621_sync_start(
             score_total: p.get("score").and_then(|s| s.get("total")).and_then(|x| x.as_i64()),
             created_at: p.get("created_at").and_then(|x| x.as_str()).map(|s| s.to_string()),
             sources,
-            tags: E621Tags {
-              general: vec_from("general"),
-              species: vec_from("species"),
-              character: vec_from("character"),
-              artist: vec_from("artist"),
-              meta: vec_from("meta"),
-              lore: vec_from("lore"),
-              copyright: vec_from("copyright"),
-            },
+            tags: parse_e621_tags(&p),
             pools: post_pools_vec,
             parent_id,
             children,

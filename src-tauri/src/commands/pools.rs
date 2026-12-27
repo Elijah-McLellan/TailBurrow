@@ -41,6 +41,41 @@ struct PoolPostMeta {
     file_url: String,
     cover_url: String,
     ext: String,
+    rating: String,
+}
+
+async fn sleep_pool_interruptible(total_ms: u64) -> bool {
+    let mut elapsed = 0u64;
+    while elapsed < total_ms {
+        if POOL_SYNC_CANCEL_REQUESTED.load(Ordering::Relaxed) {
+            return false;
+        }
+        let step = (total_ms - elapsed).min(50);
+        tokio::time::sleep(tokio::time::Duration::from_millis(step)).await;
+        elapsed += step;
+    }
+    !POOL_SYNC_CANCEL_REQUESTED.load(Ordering::Relaxed)
+}
+
+fn safe_pool_ids_in_db(conn: &Connection) -> std::collections::HashSet<i64> {
+    let mut stmt = match conn.prepare(
+        "SELECT DISTINCT pp.pool_id \
+         FROM post_pools pp \
+         JOIN items i ON i.source = 'e621' AND i.source_id = pp.source_id \
+         WHERE i.trashed_at IS NULL AND i.rating = 's' \
+           AND pp.pool_id NOT IN ( \
+               SELECT DISTINCT pp2.pool_id \
+               FROM post_pools pp2 \
+               JOIN items i2 ON i2.source = 'e621' AND i2.source_id = pp2.source_id \
+               WHERE i2.trashed_at IS NULL AND COALESCE(i2.rating, 'e') != 's' \
+           )"
+    ) {
+        Ok(s) => s,
+        Err(_) => return std::collections::HashSet::new(),
+    };
+    stmt.query_map([], |row| row.get::<_, i64>(0))
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
 }
 
 static POOL_POST_CACHE: LazyLock<Mutex<HashMap<i64, Vec<PoolPostMeta>>>> =
@@ -76,11 +111,18 @@ fn pool_post_meta(post: &serde_json::Value) -> Option<PoolPostMeta> {
         if !preview.is_empty() { preview } else if !sample.is_empty() { sample } else { url("file", "url") }
     };
 
+    let rating = post
+        .get("rating")
+        .and_then(|r| r.as_str())
+        .unwrap_or("e")
+        .to_lowercase();
+
     Some(PoolPostMeta {
         source_id: id.to_string(),
         file_url: file_url.to_string(),
         cover_url: if cover_url.is_empty() { file_url.to_string() } else { cover_url.to_string() },
         ext,
+        rating,
     })
 }
 
@@ -291,46 +333,53 @@ pub async fn check_posts_for_pools(app: AppHandle, ids: Vec<i64>) -> Result<Vec<
     let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     let posts = crate::e621::posts(&json);
 
+    // ── Persist results in DB inside a single transaction on a blocking thread ──
     let mut pool_ids = std::collections::HashSet::new();
-
-    // ── Persist results in DB ──
-    let root = get_root(&app)?;
-    let conn = db::open(&library::db_path(&root))?;
+    let mut pairs: Vec<(String, i64)> = Vec::new();
+    let mut scanned_ids: Vec<String> = Vec::new();
 
     for post in &posts {
         let post_id = post.get("id").and_then(|i| i.as_i64()).unwrap_or(0);
         if post_id == 0 { continue; }
-
+        let pid_str = post_id.to_string();
         if let Some(pools) = post.get("pools").and_then(|p| p.as_array()) {
             for pv in pools {
                 if let Some(pid) = pv.as_i64() {
                     pool_ids.insert(pid);
-                    if let Err(e) = conn.execute(
-                        "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?,?)",
-                        params![post_id.to_string(), pid],
-                    ) {
-                        eprintln!("[warn] failed to insert post_pool ({}, {}): {}", post_id, pid, e);
-                    }
+                    pairs.push((pid_str.clone(), pid));
                 }
             }
         }
-        if let Err(e) = conn.execute(
-            "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
-            params![post_id.to_string()],
-        ) {
-            eprintln!("[warn] failed to insert pool_scan_log ({}): {}", post_id, e);
-        }
+        scanned_ids.push(pid_str);
     }
-
-    // Mark ALL requested IDs as scanned (even deleted/unavailable posts not returned by e621)
     for req_id in &ids {
-        let _ = conn.execute(
-            "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
-            params![req_id.to_string()],
-        );
+        scanned_ids.push(req_id.to_string());
     }
 
-    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+    let app_for_db = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let root = get_root(&app_for_db)?;
+        let mut conn = db::open(&library::db_path(&root))?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (source_id, pid) in &pairs {
+            tx.execute(
+                "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?,?)",
+                params![source_id, pid],
+            ).map_err(|e| e.to_string())?;
+        }
+        for sid in &scanned_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
+                params![sid],
+            ).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let _ = sleep_pool_interruptible(500).await;
 
     Ok(pool_ids.into_iter().collect())
 }
@@ -350,6 +399,9 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
     let mut result: Vec<PoolInfo> = vec![];
 
     for chunk in pool_ids.chunks(20) {
+        if POOL_SYNC_CANCEL_REQUESTED.load(Ordering::Relaxed) {
+            break;
+        }
         let ids_str = chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
 
         // 1. Fetch pool metadata
@@ -363,7 +415,9 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
             .map_err(|e| e.to_string())?;
 
         if !resp.status().is_success() {
-            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+            if !sleep_pool_interruptible(500).await {
+                break;
+            }
             continue;
         }
 
@@ -397,10 +451,12 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
 
         // 2. Find the first live post per pool. Deleted posts are absent from this response.
         let mut needs_exact_count = vec![false; batch_pools.len()];
-        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        if !sleep_pool_interruptible(500).await {
+            break;
+        }
         for offset in (0..200).step_by(20) {
-            if offset > 0 {
-                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+            if offset > 0 && !sleep_pool_interruptible(500).await {
+                break;
             }
             let mut ids = Vec::new();
             for (index, candidates) in batch_candidates.iter().enumerate() {
@@ -437,10 +493,15 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
 
         // Pools with deleted leading entries get an exact count while the scan is already running.
         for (index, candidates) in batch_candidates.iter().enumerate() {
+            if POOL_SYNC_CANCEL_REQUESTED.load(Ordering::Relaxed) {
+                break;
+            }
             if !needs_exact_count[index] || batch_pools[index].post_count_exact || candidates.is_empty() || candidates.len() > 300 {
                 continue;
             }
-            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+            if !sleep_pool_interruptible(500).await {
+                break;
+            }
             if let Ok(existing) = fetch_posts_by_ids(&client, &username, &api_key, candidates).await {
                 let entries: Vec<PoolPostMeta> = candidates.iter()
                     .filter_map(|id| existing.get(id))
@@ -465,15 +526,23 @@ pub async fn fetch_pool_infos_batch(_app: AppHandle, pool_ids: Vec<i64>) -> Resu
         }
 
         result.extend(batch_pools);
-        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        if !sleep_pool_interruptible(500).await {
+            break;
+        }
     }
 
     Ok(result)
 }
 
 #[tauri::command]
-pub async fn get_pool_posts(app: AppHandle, pool_id: i64, limit: Option<usize>, offset: Option<usize>) -> Result<PoolPostsPage, String> {
-    let root = get_root(&app)?;
+pub async fn get_pool_posts(
+    app: AppHandle,
+    pool_id: i64,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    safe_mode: Option<bool>,
+) -> Result<PoolPostsPage, String> {
+    let safe_only = safe_mode.unwrap_or(false);
 
     let entries = {
         let cached = POOL_POST_CACHE.lock().ok().and_then(|cache| cache.get(&pool_id).cloned());
@@ -517,34 +586,67 @@ pub async fn get_pool_posts(app: AppHandle, pool_id: i64, limit: Option<usize>, 
         }
     };
 
-    let total = entries.len();
-    let offset = offset.unwrap_or(0).min(total);
-    let limit = limit.unwrap_or(total);
-    let conn = db::open(&library::db_path(&root))?;
-    let mut posts: Vec<PoolPost> = vec![];
+    tauri::async_runtime::spawn_blocking(move || -> Result<PoolPostsPage, String> {
+        let (root, conn) = open_reader_for_app(&app)?;
 
-    for (index, meta) in entries.iter().skip(offset).take(limit).enumerate() {
-        let local: Option<(i64, String, String)> = conn.query_row(
-            "SELECT item_id, file_rel, COALESCE(ext, '') FROM items WHERE source = 'e621' AND source_id = ? AND trashed_at IS NULL",
-            params![meta.source_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        ).ok();
+        // If Safe Mode is active, restrict to safe-rated entries and never surface non-safe local overrides
+        let mut filtered: Vec<PoolPostMeta> = Vec::with_capacity(entries.len());
+        for meta in entries {
+            if safe_only && meta.rating != "s" {
+                continue;
+            }
+            if safe_only {
+                let local_rating: Option<String> = conn
+                    .query_row(
+                        "SELECT COALESCE(rating, 'e') FROM items WHERE source = 'e621' AND source_id = ? AND trashed_at IS NULL",
+                        params![meta.source_id],
+                        |row| row.get(0),
+                    )
+                    .ok();
+                if let Some(r) = local_rating {
+                    if r != "s" {
+                        continue;
+                    }
+                }
+            }
+            filtered.push(meta);
+        }
 
-        let (item_id, file_abs, ext) = match local {
-            Some((item_id, file_rel, ext)) => (item_id, root.join(&file_rel).to_string_lossy().to_string(), ext),
-            None => (0, meta.file_url.clone(), meta.ext.clone()),
-        };
+        let total = filtered.len();
+        let offset = offset.unwrap_or(0).min(total);
+        let limit = limit.unwrap_or(total);
+        let mut posts: Vec<PoolPost> = vec![];
 
-        posts.push(PoolPost {
-            item_id,
-            source_id: meta.source_id.clone(),
-            file_abs,
-            ext,
-            position: (offset + index) as i32,
-        });
-    }
+        for (index, meta) in filtered.iter().skip(offset).take(limit).enumerate() {
+            let local_sql = if safe_only {
+                "SELECT item_id, file_rel, COALESCE(ext, '') FROM items WHERE source = 'e621' AND source_id = ? AND trashed_at IS NULL AND rating = 's'"
+            } else {
+                "SELECT item_id, file_rel, COALESCE(ext, '') FROM items WHERE source = 'e621' AND source_id = ? AND trashed_at IS NULL"
+            };
+            let local: Option<(i64, String, String)> = conn
+                .query_row(local_sql, params![meta.source_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .ok();
 
-    Ok(PoolPostsPage { posts, total })
+            let (item_id, file_abs, ext) = match local {
+                Some((item_id, file_rel, ext)) => (item_id, root.join(&file_rel).to_string_lossy().to_string(), ext),
+                None => (0, meta.file_url.clone(), meta.ext.clone()),
+            };
+
+            posts.push(PoolPost {
+                item_id,
+                source_id: meta.source_id.clone(),
+                file_abs,
+                ext,
+                position: (offset + index) as i32,
+            });
+        }
+
+        Ok(PoolPostsPage { posts, total })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub(super) fn merge_pools_preserving_exact_counts(
@@ -582,7 +684,7 @@ pub(super) async fn sync_new_pools_to_cache(app: &AppHandle, candidate_pool_ids:
         POOL_SYNC_CANCEL_REQUESTED.store(false, Ordering::SeqCst);
     }
 
-    let existing = load_pools_cache(app.clone()).unwrap_or_default();
+    let existing = load_pools_cache(app.clone(), None).await.unwrap_or_default();
     let existing_ids: std::collections::HashSet<i64> = existing.iter().map(|p| p.pool_id).collect();
     let mut missing: Vec<i64> = candidate_pool_ids
         .iter()
@@ -633,7 +735,7 @@ pub(super) async fn sync_new_pools_to_cache(app: &AppHandle, candidate_pool_ids:
         // Reload pools_cache.json right before merging under POOLS_CACHE_LOCK so concurrent updates are never clobbered
         let merged = {
             let _cache_guard = POOLS_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let latest_existing = load_pools_cache(app.clone()).unwrap_or(existing);
+            let latest_existing = read_pools_cache_raw(app).unwrap_or(existing);
             let merged = merge_pools_preserving_exact_counts(latest_existing, fetched_all);
             let _ = save_pools_cache(app.clone(), merged.clone());
             merged
@@ -669,19 +771,31 @@ pub fn save_pools_cache(app: AppHandle, pools: Vec<PoolInfo>) -> Result<(), Stri
     Ok(())
 }
 
-#[tauri::command]
-pub fn load_pools_cache(app: AppHandle) -> Result<Vec<PoolInfo>, String> {
-    let root = get_root(&app)?;
+fn read_pools_cache_raw(app: &AppHandle) -> Result<Vec<PoolInfo>, String> {
+    let root = get_root(app)?;
     let cache_file = root.join(".cache").join("pools_cache.json");
-    
     if !cache_file.exists() {
         return Ok(vec![]);
     }
-    
     let json = std::fs::read_to_string(cache_file).map_err(|e| e.to_string())?;
     let pools: Vec<PoolInfo> = serde_json::from_str(&json).unwrap_or_default();
-    
     Ok(pools)
+}
+
+#[tauri::command]
+pub async fn load_pools_cache(app: AppHandle, safe_mode: Option<bool>) -> Result<Vec<PoolInfo>, String> {
+    let safe_only = safe_mode.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut pools = read_pools_cache_raw(&app)?;
+        if safe_only {
+            let (_root, conn) = open_reader_for_app(&app)?;
+            let allowed = safe_pool_ids_in_db(&conn);
+            pools.retain(|p| allowed.contains(&p.pool_id));
+        }
+        Ok(pools)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -701,23 +815,50 @@ pub fn clear_pools_cache(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_post_pools(app: AppHandle, source_id: String) -> Result<Vec<PoolInfo>, String> {
+pub async fn get_post_pools(
+    app: AppHandle,
+    source_id: String,
+    safe_mode: Option<bool>,
+) -> Result<Vec<PoolInfo>, String> {
+    let safe_only = safe_mode.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let (root, conn) = open_reader_for_app(&app)?;
+
+        if safe_only {
+            let is_safe: bool = conn
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM items WHERE source = 'e621' AND source_id = ? AND trashed_at IS NULL AND rating = 's'",
+                    params![source_id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(false);
+            if !is_safe {
+                return Ok(vec![]);
+            }
+        }
 
         let mut stmt = conn.prepare(
             "SELECT DISTINCT pool_id FROM post_pools WHERE source_id = ?"
         ).map_err(|e| e.to_string())?;
 
-        let pool_ids: Vec<i64> = stmt
+        let mut pool_ids: Vec<i64> = stmt
             .query_map(params![source_id], |row| row.get::<_, i64>(0))
             .map_err(|e| e.to_string())?
             .filter_map(|r| r.ok())
             .collect();
 
+        if safe_only {
+            let allowed = safe_pool_ids_in_db(&conn);
+            pool_ids.retain(|pid| allowed.contains(pid));
+        }
+
         if pool_ids.is_empty() {
             return Ok(vec![]);
         }
+
+        // Drop DB connection before reading cache file
+        drop(stmt);
+        drop(conn);
 
         // Try to load from pools cache
         let cache_file = root.join(".cache").join("pools_cache.json");

@@ -296,8 +296,9 @@ pub async fn list_items(
               let (mul, add) = random_shuffle_seed(offset == 0);
               format!("ORDER BY ((i.item_id * {} + {}) % 2147483647), i.item_id ASC", mul, add)
           }
-          "oldest" => "ORDER BY i.added_at ASC, i.item_id ASC".to_string(),
-          _ => "ORDER BY i.added_at DESC, i.item_id DESC".to_string(), // Default 'newest'
+          "newest" => "ORDER BY COALESCE(i.created_at, i.added_at) DESC, i.item_id DESC".to_string(),
+          "oldest" => "ORDER BY COALESCE(i.created_at, i.added_at) ASC, i.item_id ASC".to_string(),
+          _ => "ORDER BY i.added_at DESC, i.item_id DESC".to_string(), // Default: recently added to library
       };
 
       // Two-stage CTE guarantees SQLite ONLY computes tag/source GROUP_CONCAT subqueries
@@ -436,8 +437,14 @@ pub struct TagSuggestion {
 }
 
 #[tauri::command]
-pub async fn search_tags(app: AppHandle, prefix: String, limit: Option<u32>) -> Result<Vec<TagSuggestion>, String> {
+pub async fn search_tags(
+    app: AppHandle,
+    prefix: String,
+    limit: Option<u32>,
+    safe_mode: Option<bool>,
+) -> Result<Vec<TagSuggestion>, String> {
     let limit = limit.unwrap_or(10);
+    let safe_only = safe_mode.unwrap_or(false);
     let prefix = prefix.trim().to_lowercase();
     if prefix.is_empty() {
         return Ok(vec![]);
@@ -446,15 +453,26 @@ pub async fn search_tags(app: AppHandle, prefix: String, limit: Option<u32>) -> 
     tauri::async_runtime::spawn_blocking(move || {
         let (_root, conn) = open_reader_for_app(&app)?;
         let pattern = format!("{}%", escape_like_literal(&prefix));
-        let mut stmt = conn.prepare(
-            "SELECT t.name, t.type, COUNT(it.item_id) AS cnt \
+        let sql = if safe_only {
+            "SELECT t.name, t.type, COUNT(DISTINCT i.item_id) AS cnt \
              FROM tags t \
-             LEFT JOIN item_tags it ON it.tag_id = t.tag_id \
-             WHERE t.name LIKE ?1 ESCAPE '\\' \
+             JOIN item_tags it ON it.tag_id = t.tag_id \
+             JOIN items i ON i.item_id = it.item_id \
+             WHERE i.trashed_at IS NULL AND i.rating = 's' AND t.name LIKE ?1 ESCAPE '\\' \
              GROUP BY t.tag_id \
              ORDER BY cnt DESC, t.name ASC \
              LIMIT ?2"
-        ).map_err(|e| e.to_string())?;
+        } else {
+            "SELECT t.name, t.type, COUNT(DISTINCT i.item_id) AS cnt \
+             FROM tags t \
+             JOIN item_tags it ON it.tag_id = t.tag_id \
+             JOIN items i ON i.item_id = it.item_id \
+             WHERE i.trashed_at IS NULL AND t.name LIKE ?1 ESCAPE '\\' \
+             GROUP BY t.tag_id \
+             ORDER BY cnt DESC, t.name ASC \
+             LIMIT ?2"
+        };
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
 
         let rows = stmt.query_map(params![pattern, limit], |row| {
             Ok(TagSuggestion {

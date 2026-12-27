@@ -108,7 +108,8 @@ fn dir_entry_count(dir: &std::path::Path) -> u64 {
 
 fn compute_stats_fingerprint(
     conn: &Connection,
-    root: &std::path::Path,
+    thumb_entries: u64,
+    remote_entries: u64,
     safe_mode: bool,
 ) -> Result<StatsFingerprint, String> {
     let safe_filter = if safe_mode { " AND rating = 's'" } else { "" };
@@ -170,8 +171,6 @@ fn compute_stats_fingerprint(
     let tag_links: u64 = conn
         .query_row("SELECT COUNT(*) FROM item_tags", [], |r| r.get::<_, i64>(0))
         .unwrap_or(0) as u64;
-    let thumb_entries = dir_entry_count(&root.join(".cache").join("thumbs"));
-    let remote_entries = dir_entry_count(&root.join(".cache").join("remote_media"));
 
     Ok(StatsFingerprint {
         total_items,
@@ -678,10 +677,15 @@ pub async fn get_library_detailed_stats(
     let safe_only = safe_mode.unwrap_or(false);
     let force = force_refresh.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
+        // Count cache entries before opening SQLite so we never walk directories while holding a DB connection
+        let root = get_root(&app)?;
+        let thumb_entries = dir_entry_count(&root.join(".cache").join("thumbs"));
+        let remote_entries = dir_entry_count(&root.join(".cache").join("remote_media"));
+
         // Use a dedicated read-only SQLite connection so Stats never locks the shared DbPool
         // and never blocks UI queries or background sync writers.
-        let (root, conn) = open_reader_for_app(&app)?;
-        let fp = compute_stats_fingerprint(&conn, &root, safe_only)?;
+        let (_root, conn) = open_reader_for_app(&app)?;
+        let fp = compute_stats_fingerprint(&conn, thumb_entries, remote_entries, safe_only)?;
 
         if !force {
             // 1. Check in-memory cache first (< 1ms)

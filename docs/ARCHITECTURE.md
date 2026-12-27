@@ -1,6 +1,6 @@
 # TailBurrow Architecture & Navigation Map
 
-> **Quick orientation for humans and AI agents:** read this single file (or run `npm run map`) before searching the codebase. Every production module is under ~860 lines and starts with a 1-line summary comment.
+> **Quick orientation for humans and AI agents:** read this single file (or run `npm run map`) before searching the codebase. Production modules are modularized by domain and start with a 1-line summary comment.
 
 ---
 
@@ -71,10 +71,10 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 
 ### Backend (`src-tauri/src/`)
 - **Core Services**:
-  - `lib.rs` — Tauri bootstrap, Linux Wayland/GStreamer config, `CloseRequested` guard, `generate_handler![]` (105 commands)
+  - `lib.rs` — Tauri bootstrap, Linux Wayland/GStreamer config, `CloseRequested` guard, `generate_handler![]` (110 commands)
   - `db.rs` — SQLite schema, indexes, migrations, WAL `DbPool` & concurrent read-only `open_reader()`
   - `library.rs` — library layout (`media/`, `.cache/`, `library.db`), legacy DB migration, asset/FS scoping
-  - `config.rs` — `config.json` / portable `tailburrow.config.json` library root pointer
+  - `config.rs` — `.tailburrow-root`, `config.json`, and portable `tailburrow.config.json` library root pointer
   - `secrets.rs` — AES-256-GCM (`v2:`) per-library secrets vault (`.cache/secrets.json`)
   - `media_server.rs` — local `127.0.0.1` HTTP `Range` streaming server for smooth video seeking & remote media cache
   - `e621.rs` — e621 API v2 post normalization adapter
@@ -106,9 +106,9 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 | `pools-updated` | `PoolInfo[]` | `commands/pools.rs` | `FavoritesViewer.tsx` |
 | `thumb-backfill-progress` | `MaintenanceProgress` | `commands/maintenance/thumb_backfill.rs` | `FavoritesViewer.tsx` |
 | `health-repair-progress` | `MaintenanceProgress` | `commands/maintenance/health.rs` | `FavoritesViewer.tsx` |
-| `maintenance-queue-changed` | `MaintenanceQueueStatus` | `commands/maintenance/queue.rs` | `MaintenanceSettingsTab.tsx` |
+| `maintenance-queue-changed` | `MaintenanceQueueSnapshot` | `commands/maintenance/queue.rs` | `MaintenanceSettingsTab.tsx` |
 | `update-download-progress` | `UpdateDownloadProgress` | `commands/updater.rs` | `useUpdater.ts` |
-| `fa-sync-progress` | `FASyncStatus` | `fa/sync.rs` | `useSyncState.ts`, `FavoritesViewer.tsx` |
+| `fa-sync-progress` | `FASyncStatus` | `fa/sync.rs` | `useSyncState.ts` |
 | `fa-auth-updated` | `string \| null` | `fa/sync.rs` | `useSyncState.ts` |
 | `app-close-requested` | `string[]` (task names) | `lib.rs` | `FavoritesViewer.tsx` |
 

@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { E621CredInfo, E621Post, Feed, FeedPagingState } from "../types";
-import { FEED_PAGE_LIMIT } from "../constants";
+import { FEED_PAGE_LIMIT, VIDEO_EXTENSIONS } from "../constants";
 
 const usesNumericOrderPaging = (q: string) => /\border:(?!id(?:_desc)?\b)\S+/i.test(q);
 
@@ -162,7 +162,7 @@ export function useFeedsState(opts: {
         const safeQuery = safeMode
           ? query
               .split(/\s+/)
-              .filter((t) => !/^-?rating:/.test(t))
+              .filter((t) => !/^-?~?rating:/i.test(t))
               .concat("rating:s")
               .join(" ")
           : query;
@@ -170,6 +170,7 @@ export function useFeedsState(opts: {
           tags: safeQuery,
           limit: FEED_PAGE_LIMIT,
           page: pageParam,
+          safeMode,
         });
         const rawPosts = data.posts || [];
         const blTags = blacklist?.toLowerCase().split(/[\s\n]+/).filter(Boolean) || [];
@@ -272,7 +273,7 @@ export function useFeedsState(opts: {
         const safeQuery = safeMode
           ? q
               .split(/\s+/)
-              .filter((t) => !/^-?rating:/.test(t))
+              .filter((t) => !/^-?rating:/i.test(t))
               .concat("rating:s")
               .join(" ")
           : q;
@@ -280,6 +281,7 @@ export function useFeedsState(opts: {
           tags: safeQuery,
           limit: FEED_PAGE_LIMIT,
           page: pageParam,
+          safeMode,
         });
         const rawPosts = data.posts || [];
         const blTags = blacklist?.toLowerCase().split(/[\s\n]+/).filter(Boolean) || [];
@@ -444,7 +446,7 @@ export function useFeedsState(opts: {
       setFeedFullscreenVideoSrc("");
       return;
     }
-    const isVid = selectedFeedPost.file.ext === "webm" || selectedFeedPost.file.ext === "mp4";
+    const isVid = VIDEO_EXTENSIONS.includes((selectedFeedPost.file.ext || "").toLowerCase());
     if (!isVid) {
       setFeedFullscreenVideoSrc("");
       return;
@@ -477,16 +479,38 @@ export function useFeedsState(opts: {
     };
   }, [feedViewerOverlay, selectedFeedPost?.id]);
 
+  const clearFeedResults = useCallback(() => {
+    setFeedPosts({});
+    setFeedPaging({});
+    feedPagingRef.current = {};
+    setFeedSearchResults([]);
+    setFeedSearchQuery("");
+    feedSearchPagingRef.current = { beforeId: null, page: 0, done: false };
+    setFeedSearchPaging({ beforeId: null, page: 0, done: false });
+    setSelectedFeedPost(null);
+    setFeedDetailOpen(false);
+    setFeedViewerOverlay(false);
+  }, []);
+
+  // Purge cached Discover posts whenever Safe Mode toggles so NSFW posts never survive into Safe Mode
+  useEffect(() => {
+    clearFeedResults();
+  }, [safeMode, clearFeedResults]);
+
   const resetFeeds = useCallback((closeDetail = false) => {
     setFeeds([]);
     setFeedPosts({});
     setFeedPaging({});
+    feedPagingRef.current = {};
     setFeedSearchResults([]);
     setFeedSearchQuery("");
     setSelectedFeedId(null);
     setSelectedFeedPost(null);
     setFeedSearchInput("");
-    if (closeDetail) setFeedDetailOpen(false);
+    if (closeDetail) {
+      setFeedDetailOpen(false);
+      setFeedViewerOverlay(false);
+    }
   }, []);
 
   return {
@@ -516,7 +540,7 @@ export function useFeedsState(opts: {
     feedDrag, setFeedDrag,
     feedPillRefs, feedDragStartRef, feedDragCleanupRef, feedDragRef,
     feedsContainerRef,
-    loadFeeds, saveFeeds, invalidateFeed, removeFeed, resetFeeds,
+    loadFeeds, saveFeeds, invalidateFeed, removeFeed, resetFeeds, clearFeedResults,
     fetchFeedPosts, searchFeedPosts, ensureFavorite,
     getCurrentFeedPosts, goToNextFeedPost, goToPrevFeedPost,
   };

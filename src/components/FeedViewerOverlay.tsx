@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import type { E621Post } from "../types";
 import { restartVideoCleanly } from "../helpers";
+import { VIDEO_EXTENSIONS } from "../constants";
 
 export interface FeedViewerOverlayProps {
   visible: boolean;
@@ -54,7 +55,7 @@ export function FeedViewerOverlay({
 }: FeedViewerOverlayProps) {
   if (!visible || !selectedFeedPost) return null;
 
-  const isVid = selectedFeedPost.file.ext === "webm" || selectedFeedPost.file.ext === "mp4";
+  const isVid = VIDEO_EXTENSIONS.includes((selectedFeedPost.file.ext || "").toLowerCase());
 
   return (
     <div
@@ -199,7 +200,9 @@ export function FeedViewerOverlay({
                   if (isVid && feedFullscreenVideoRef.current) {
                     savedFeedVideoTimeRef.current = feedFullscreenVideoRef.current.currentTime;
                   }
-                  await document.exitFullscreen();
+                  if (document.fullscreenElement) {
+                    await document.exitFullscreen().catch(() => {});
+                  }
                   setFeedViewerOverlay(false);
                 }}
                 className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded"

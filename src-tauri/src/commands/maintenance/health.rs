@@ -29,10 +29,15 @@ pub struct LibraryHealthReport {
     pub remote_cache_bytes: u64,
 }
 
-pub(in crate::commands) fn compute_library_health(
-    conn: &Connection,
-    root: &std::path::Path,
-) -> Result<LibraryHealthReport, String> {
+struct HealthDbSnapshot {
+    db_integrity_ok: bool,
+    db_integrity_message: String,
+    rows: Vec<(i64, String, String, Option<String>)>,
+    duplicate_md5_groups: u64,
+    duplicate_extra_files: u64,
+}
+
+fn query_health_db_snapshot(conn: &Connection) -> Result<HealthDbSnapshot, String> {
     let integrity_msg: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap_or_else(|e| format!("Integrity check error: {e}"));
@@ -56,15 +61,28 @@ pub(in crate::commands) fn compute_library_health(
         )
         .unwrap_or((0, 0));
 
+    Ok(HealthDbSnapshot {
+        db_integrity_ok,
+        db_integrity_message: integrity_msg,
+        rows,
+        duplicate_md5_groups,
+        duplicate_extra_files,
+    })
+}
+
+fn finish_library_health_fs(
+    snap: HealthDbSnapshot,
+    root: &std::path::Path,
+) -> Result<LibraryHealthReport, String> {
     let mut total_items = 0u64;
     let mut trashed_items = 0u64;
     let mut missing_files_count = 0u64;
     let mut missing_files_sample = Vec::new();
     let mut missing_thumbs_count = 0u64;
-    let mut tracked_rels = std::collections::HashSet::with_capacity(rows.len());
+    let mut tracked_rels = std::collections::HashSet::with_capacity(snap.rows.len());
 
     let thumb_cache_dir = root.join(".cache").join("thumbs");
-    for (item_id, source_id, file_rel, trashed_at) in rows {
+    for (item_id, source_id, file_rel, trashed_at) in snap.rows {
         let norm_rel = file_rel.replace('\\', "/");
         tracked_rels.insert(norm_rel.clone());
 
@@ -113,8 +131,8 @@ pub(in crate::commands) fn compute_library_health(
     let remote_cache_bytes = dir_size_bytes(&root.join(".cache").join("remote_media"));
 
     Ok(LibraryHealthReport {
-        db_integrity_ok,
-        db_integrity_message: integrity_msg,
+        db_integrity_ok: snap.db_integrity_ok,
+        db_integrity_message: snap.db_integrity_message,
         total_items,
         trashed_items,
         missing_files_count,
@@ -122,18 +140,30 @@ pub(in crate::commands) fn compute_library_health(
         orphaned_files_count,
         orphaned_bytes,
         missing_thumbs_count,
-        duplicate_md5_groups,
-        duplicate_extra_files,
+        duplicate_md5_groups: snap.duplicate_md5_groups,
+        duplicate_extra_files: snap.duplicate_extra_files,
         thumb_cache_bytes,
         remote_cache_bytes,
     })
+}
+
+#[cfg(test)]
+pub(in crate::commands) fn compute_library_health(
+    conn: &Connection,
+    root: &std::path::Path,
+) -> Result<LibraryHealthReport, String> {
+    let snap = query_health_db_snapshot(conn)?;
+    finish_library_health_fs(snap, root)
 }
 
 #[tauri::command]
 pub async fn run_library_health_check(app: AppHandle) -> Result<LibraryHealthReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let (root, conn) = open_reader_for_app(&app)?;
-        compute_library_health(&conn, &root)
+        let snap = query_health_db_snapshot(&conn)?;
+        // Drop the SQLite connection BEFORE walking the filesystem
+        drop(conn);
+        finish_library_health_fs(snap, &root)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -452,26 +482,31 @@ pub fn maintenance_start_repair_missing(
 #[tauri::command]
 pub async fn remove_missing_db_entries(app: AppHandle) -> Result<u32, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let root = get_root(&app)?;
-        let mut conn = db::open(&library::db_path(&root))?;
-        let missing_ids: Vec<i64> = {
-            let mut stmt = conn
+        let (root, reader) = open_reader_for_app(&app)?;
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = reader
                 .prepare("SELECT item_id, file_rel FROM items")
                 .map_err(|e| e.to_string())?;
-            let ids = stmt
+            let collected: Vec<(i64, String)> = stmt
                 .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
                 .map_err(|e| e.to_string())?
                 .filter_map(Result::ok)
-                .filter(|(_, rel)| !root.join(rel.replace('\\', "/")).is_file())
-                .map(|(id, _)| id)
                 .collect();
-            ids
+            collected
         };
+        drop(reader);
+
+        let missing_ids: Vec<i64> = rows
+            .into_iter()
+            .filter(|(_, rel)| !root.join(rel.replace('\\', "/")).is_file())
+            .map(|(id, _)| id)
+            .collect();
 
         if missing_ids.is_empty() {
             return Ok(0);
         }
 
+        let mut conn = db::open(&library::db_path(&root))?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         for id in &missing_ids {
             tx.execute("DELETE FROM items WHERE item_id = ?1", params![id])
@@ -667,23 +702,7 @@ pub fn maintenance_start_orphan_import(
                     }
 
                     if post_id > 0 && id_exists == 0 {
-                        let tags_obj = post.get("tags").cloned().unwrap_or(serde_json::Value::Null);
-                        let vec_from = |k: &str| -> Vec<String> {
-                            tags_obj
-                                .get(k)
-                                .and_then(|v| v.as_array())
-                                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                                .unwrap_or_default()
-                        };
-                        let tags = E621Tags {
-                            general: vec_from("general"),
-                            species: vec_from("species"),
-                            character: vec_from("character"),
-                            artist: vec_from("artist"),
-                            meta: vec_from("meta"),
-                            lore: vec_from("lore"),
-                            copyright: vec_from("copyright"),
-                        };
+                        let tags = parse_e621_tags(&post);
                         let primary_artist = sanitize_slug(&pick_primary_artist(&tags.artist));
                         let rating = post.get("rating").and_then(|v| v.as_str()).map(String::from);
                         let fav_count = post.get("fav_count").and_then(|v| v.as_i64());

@@ -115,7 +115,7 @@ pub fn fa_sync_status(state: tauri::State<FAState>) -> FASyncStatus {
 
 #[tauri::command]
 pub fn fa_cancel_sync(state: tauri::State<FAState>) {
-    *state.should_cancel.lock() = true;
+    state.should_cancel.store(true, Ordering::SeqCst);
 }
 
 #[tauri::command]

@@ -2,17 +2,14 @@
 export const APP_VERSION = "0.6.0";
 export const TOAST_DURATION_MS = 4000;
 
-// Video extensions
-export const VIDEO_EXTENSIONS = ['mp4', 'webm'];
-export const ANIMATED_EXTENSIONS = ['mp4', 'webm', 'gif'];
+// Video extensions (keep in sync with Rust media_server.rs / library_ops/mod.rs)
+export const VIDEO_EXTENSIONS = ['mp4', 'webm', 'mov', 'm4v', 'ogv'];
 
-export const HUD_TIMEOUT_MS = 2000;
-export const FADE_DURATION_MS = 300;
 export const TOOLTIP_GRACE_MS = 200;
 export const INFINITE_SCROLL_MARGIN = "1000px 0px";
 export const FEED_PAGE_LIMIT = 75;
 
-export const ARTIST_DENY_LIST = ['conditional_dnp', 'sound_warning', 'unknown_artist', 'epilepsy_warning'];
+export const ARTIST_DENY_LIST = ['conditional_dnp', 'sound_warning', 'unknown_artist', 'epilepsy_warning', 'avoid_posting'];
 
 export const tagCategoryStyles: Record<string, { bg: string; heading: string }> = {
   'text-yellow-400': { bg: 'bg-yellow-400/30 hover:bg-yellow-400/45', heading: 'text-yellow-400' },

@@ -1,5 +1,6 @@
 /** Global keyboard shortcut handler across Library, Discover, Comics, and fullscreen overlays. */
 import { useEffect } from "react";
+import { VIDEO_EXTENSIONS } from "../constants";
 
 export interface KBShortcutParams {
   activeTab: string;
@@ -111,8 +112,19 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
         return;
       }
 
+      const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
+
+      // Allow closing Settings with bare 's', but block all other shortcuts while Settings is open
+      if (params.showSettings) {
+        if (!hasModifier && key === "s" && params.activeTab !== "feeds") {
+          e.preventDefault();
+          params.setShowSettings(false);
+        }
+        return;
+      }
+
       // Keyboard shortcuts cheatsheet (?)
-      if (e.key === "?") {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "?") {
         e.preventDefault();
         params.setShowShortcutsModal(prev => !prev);
         return;
@@ -125,17 +137,18 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
       // Comic zoom & single-page navigation
       if (params.activeTab === 'comics' && params.selectedPool) {
         if (e.ctrlKey || e.metaKey) {
+          const minScale = params.comicReadingMode === "strip" ? 45 : 20;
           if (key === '=' || key === '+') { e.preventDefault(); params.setComicScale(s => Math.min(100, s + 10)); return; }
-          if (key === '-') { e.preventDefault(); params.setComicScale(s => Math.max(10, s - 10)); return; }
+          if (key === '-') { e.preventDefault(); params.setComicScale(s => Math.max(minScale, s - 10)); return; }
         }
-        if (params.comicReadingMode === "single" && !params.showSettings) {
+        if (params.comicReadingMode === "single" && !hasModifier) {
           if (key === "a" || e.key === "ArrowLeft") { e.preventDefault(); params.goToPrevComicPage(); return; }
           if (key === "d" || e.key === "ArrowRight") { e.preventDefault(); params.goToNextComicPage(); return; }
         }
       }
 
       // Shortcuts
-      if (key === "s" && params.activeTab !== "feeds") { e.preventDefault(); params.setShowSettings(prev => !prev); return; }
+      if (!hasModifier && key === "s" && params.activeTab !== "feeds") { e.preventDefault(); params.setShowSettings(prev => !prev); return; }
       if (params.activeTab === 'viewer' && key === "a" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         params.selectAll();
@@ -146,10 +159,11 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
         if (params.hasLock) {
           params.setIsLockedTrue();
         }
+        return;
       }
 
-      // Viewer shortcuts
-      if (params.activeTab === "viewer" && !params.showSettings) {
+      // Viewer shortcuts (single keys only — never intercept Ctrl/Meta/Alt chords)
+      if (!hasModifier && params.activeTab === "viewer") {
         if (key === "a" || e.key === "ArrowLeft") { e.preventDefault(); params.goToPrev(true); }
         else if (key === "d" || e.key === "ArrowRight") { e.preventDefault(); params.goToNext(true); }
         else if (key === "m" && (params.libraryDetailOpen || params.viewerOverlay)) {
@@ -194,8 +208,8 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
         else if (key === "e") { e.preventDefault(); params.openEditModal(); }
       }
 
-      // Feed shortcuts
-      if (params.activeTab === "feeds" && !params.showSettings && params.feedDetailOpen && params.selectedFeedPost) {
+      // Feed shortcuts (single keys only)
+      if (!hasModifier && params.activeTab === "feeds" && params.feedDetailOpen && params.selectedFeedPost) {
         if (key === "a" || e.key === "ArrowLeft") { e.preventDefault(); params.goToPrevFeedPost(); }
         else if (key === "d" || e.key === "ArrowRight") { e.preventDefault(); params.goToNextFeedPost(); }
         else if (key === "m") { e.preventDefault(); params.setAutoMuteVideos(v => !v); }
@@ -209,7 +223,7 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
           const sfp = params.selectedFeedPostData;
           (async () => {
             try {
-              const isFeedVideo = sfp && (sfp.file.ext === 'webm' || sfp.file.ext === 'mp4');
+              const isFeedVideo = !!sfp && VIDEO_EXTENSIONS.includes((sfp.file.ext || "").toLowerCase());
               if (!document.fullscreenElement) {
                 if (isFeedVideo && params.feedDetailVideoRef.current) {
                   params.savedFeedVideoTimeRef.current = params.feedDetailVideoRef.current.currentTime;

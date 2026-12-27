@@ -127,6 +127,7 @@ pub async fn get_diagnostic_report(app: AppHandle) -> Result<String, String> {
                 let pools: i64 = conn
                     .query_row("SELECT COUNT(DISTINCT pool_id) FROM post_pools", [], |r| r.get(0))
                     .unwrap_or(0);
+                drop(conn);
                 let db_bytes = fs::metadata(library::db_path(&root))
                     .map(|m| m.len())
                     .unwrap_or(0);

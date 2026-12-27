@@ -62,7 +62,7 @@ fn set_status_msg(app: &AppHandle, state: &FAState, msg: impl Into<String>, need
 }
 
 fn is_cancelled(state: &FAState, cancel_flag: &AtomicBool) -> bool {
-    cancel_flag.load(Ordering::Relaxed) || *state.should_cancel.lock()
+    cancel_flag.load(Ordering::Relaxed) || state.should_cancel.load(Ordering::Relaxed)
 }
 
 async fn sleep_interruptible(
@@ -216,15 +216,24 @@ async fn wait_for_authenticated_session(
     }
 }
 
-/// Navigates to a gallery page and pauses for the user if a human check interrupts mid-sync.
-async fn load_gallery_page_with_user_gate(
+/// Shared helper that navigates to a URL, probes page data, and pauses for user completion if a
+/// browser verification check appears mid-sync.
+#[allow(clippy::too_many_arguments)]
+async fn load_page_with_user_gate<T, F, Fut>(
     app: &AppHandle,
     state: &FAState,
     win: &WebviewWindow,
     bridge: &FaWebviewBridge,
     url: &str,
+    settle_ms: u64,
     cancel_flag: &AtomicBool,
-) -> Result<FaGalleryPage, String> {
+    mut probe: F,
+    is_challenge_page: fn(&T) -> bool,
+) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
     navigate_and_wait(win, bridge, url, Duration::from_secs(45), cancel_flag).await?;
 
     loop {
@@ -234,14 +243,12 @@ async fn load_gallery_page_with_user_gate(
         if bridge.is_window_closed() {
             return Err("FurAffinity browser window was closed.".into());
         }
-        // Brief settle for DOM hydration
-        if !sleep_interruptible(Duration::from_millis(350), state, cancel_flag, bridge).await {
+        if !sleep_interruptible(Duration::from_millis(settle_ms), state, cancel_flag, bridge).await {
             return Err("Cancelled by user.".into());
         }
 
-        let page = probe_gallery_page(win, bridge).await?;
-        let challenge = page.is_challenge || looks_like_challenge(&page.title, "");
-        if challenge {
+        let page = probe().await?;
+        if is_challenge_page(&page) {
             set_status_msg(
                 app,
                 state,
@@ -260,7 +267,28 @@ async fn load_gallery_page_with_user_gate(
     }
 }
 
-/// Navigates to a submission page and pauses for the user if a human check interrupts mid-sync.
+async fn load_gallery_page_with_user_gate(
+    app: &AppHandle,
+    state: &FAState,
+    win: &WebviewWindow,
+    bridge: &FaWebviewBridge,
+    url: &str,
+    cancel_flag: &AtomicBool,
+) -> Result<FaGalleryPage, String> {
+    load_page_with_user_gate(
+        app,
+        state,
+        win,
+        bridge,
+        url,
+        350,
+        cancel_flag,
+        || probe_gallery_page(win, bridge),
+        |p| p.is_challenge || looks_like_challenge(&p.title, ""),
+    )
+    .await
+}
+
 async fn load_submission_page_with_user_gate(
     app: &AppHandle,
     state: &FAState,
@@ -269,38 +297,18 @@ async fn load_submission_page_with_user_gate(
     url: &str,
     cancel_flag: &AtomicBool,
 ) -> Result<FaSubmissionPage, String> {
-    navigate_and_wait(win, bridge, url, Duration::from_secs(45), cancel_flag).await?;
-
-    loop {
-        if is_cancelled(state, cancel_flag) {
-            return Err("Cancelled by user.".into());
-        }
-        if bridge.is_window_closed() {
-            return Err("FurAffinity browser window was closed.".into());
-        }
-        if !sleep_interruptible(Duration::from_millis(250), state, cancel_flag, bridge).await {
-            return Err("Cancelled by user.".into());
-        }
-
-        let page = probe_submission_page(win, bridge).await?;
-        let challenge = page.is_challenge || looks_like_challenge(&page.title, "");
-        if challenge {
-            set_status_msg(
-                app,
-                state,
-                "Browser check appeared — please complete it in the FurAffinity window to resume...",
-                true,
-            );
-            let _ = win.show();
-            let _ = win.unminimize();
-            let _ = win.set_focus();
-            if !sleep_interruptible(Duration::from_millis(1500), state, cancel_flag, bridge).await {
-                return Err("Cancelled by user.".into());
-            }
-            continue;
-        }
-        return Ok(page);
-    }
+    load_page_with_user_gate(
+        app,
+        state,
+        win,
+        bridge,
+        url,
+        250,
+        cancel_flag,
+        || probe_submission_page(win, bridge),
+        |p| p.is_challenge || looks_like_challenge(&p.title, ""),
+    )
+    .await
 }
 
 /// Builds a `Cookie` header string for `reqwest` from the webview's cookie store.
@@ -418,10 +426,10 @@ pub async fn run_sync(
 ) {
     let state = app.state::<FAState>();
     let bridge = state.bridge.clone();
-    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_flag = state.should_cancel.clone();
 
     {
-        *state.should_cancel.lock() = false;
+        cancel_flag.store(false, Ordering::SeqCst);
         let mut s = state.status.lock();
         *s = FASyncStatus {
             running: true,
@@ -886,12 +894,19 @@ async fn run_sync_inner(
             }
         };
 
-        // Deduplicate by MD5 across sources (attaches FA source link to existing e621 item!)
-        let pool = app.state::<db::DbPool>();
+        // Deduplicate by MD5 across sources off the async runtime (attaches FA source link to existing e621 item!)
         let md5_dup = {
-            let guard = pool.get()?;
-            let conn = guard.as_ref().ok_or("Database not initialized")?;
-            handle_md5_duplicate(conn, &md5_hex, &view_url)?
+            let db_app = app.clone();
+            let md5_c = md5_hex.clone();
+            let view_c = view_url.clone();
+            tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+                let pool = db_app.state::<db::DbPool>();
+                let guard = pool.get()?;
+                let conn = guard.as_ref().ok_or("Database not initialized")?;
+                handle_md5_duplicate(conn, &md5_c, &view_c)
+            })
+            .await
+            .map_err(|e| e.to_string())??
         };
         if md5_dup {
             let _ = fs::remove_file(&part_path);
@@ -940,22 +955,38 @@ async fn run_sync_inner(
         });
 
         let insert_res = {
-            let mut guard = pool.get()?;
-            let conn = guard.as_mut().ok_or("Database not initialized")?;
-            let new_item = NewFaItem {
-                sid: &item.id,
-                md5: &md5_hex,
-                remote_url: &raw_media_url,
-                file_rel: &file_rel,
-                ext: &ext,
-                size_bytes: size_bytes as i64,
-                rating,
-                created_at: &sub.date,
-                artist: artist_raw,
-                tags: &merged_tags,
-                view_url: &view_url,
-            };
-            insert_fa_item_tx(conn, &new_item)
+            let db_app = app.clone();
+            let sid_c = item.id.clone();
+            let md5_c = md5_hex.clone();
+            let remote_c = raw_media_url.clone();
+            let rel_c = file_rel.clone();
+            let ext_c = ext.clone();
+            let created_c = sub.date.clone();
+            let artist_c = artist_raw.to_string();
+            let tags_c = merged_tags.clone();
+            let view_c = view_url.clone();
+            let rating_c = rating.to_string();
+            tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+                let pool = db_app.state::<db::DbPool>();
+                let mut guard = pool.get()?;
+                let conn = guard.as_mut().ok_or("Database not initialized")?;
+                let new_item = NewFaItem {
+                    sid: &sid_c,
+                    md5: &md5_c,
+                    remote_url: &remote_c,
+                    file_rel: &rel_c,
+                    ext: &ext_c,
+                    size_bytes: size_bytes as i64,
+                    rating: &rating_c,
+                    created_at: &created_c,
+                    artist: &artist_c,
+                    tags: &tags_c,
+                    view_url: &view_c,
+                };
+                insert_fa_item_tx(conn, &new_item).map(|_| ())
+            })
+            .await
+            .map_err(|e| e.to_string())?
         };
 
         match insert_res {

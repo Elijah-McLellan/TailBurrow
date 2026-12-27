@@ -330,14 +330,6 @@ pub async fn download_e621_post_by_id(app: AppHandle, post_id: i64) -> Result<St
             .and_then(|f| f.get("md5"))
             .and_then(|u| u.as_str())
             .map(String::from);
-        let tags_obj = post.get("tags").cloned().unwrap_or(serde_json::Value::Null);
-        let vec_from = |k: &str| -> Vec<String> {
-            tags_obj
-                .get(k)
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default()
-        };
         let sources: Vec<String> = post
             .get("sources")
             .and_then(|s| s.as_array())
@@ -363,15 +355,7 @@ pub async fn download_e621_post_by_id(app: AppHandle, post_id: i64) -> Result<St
                 .and_then(|v| v.as_i64()),
             created_at: post.get("created_at").and_then(|v| v.as_str()).map(String::from),
             sources,
-            tags: E621Tags {
-                general: vec_from("general"),
-                species: vec_from("species"),
-                character: vec_from("character"),
-                artist: vec_from("artist"),
-                meta: vec_from("meta"),
-                lore: vec_from("lore"),
-                copyright: vec_from("copyright"),
-            },
+            tags: parse_e621_tags(post),
             pools: pools.clone(),
             parent_id,
             children,

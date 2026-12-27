@@ -99,7 +99,7 @@ pub fn request_cancel_all_background_tasks(app: &tauri::AppHandle) {
     }
 
     if let Some(fa_state) = app.try_state::<FAState>() {
-        *fa_state.should_cancel.lock() = true;
+        fa_state.should_cancel.store(true, Ordering::SeqCst);
     }
 
     if let Some(twitter_state) = app.try_state::<crate::twitter::TwitterState>() {

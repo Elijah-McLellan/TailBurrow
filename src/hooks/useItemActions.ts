@@ -62,12 +62,12 @@ export function useItemActions(opts: {
       message: "Permanently delete all items in trash? This cannot be undone.",
       okLabel: "Delete Forever",
       onConfirm: async () => {
-        await invoke("empty_trash");
+        await invoke("empty_trash", { safeMode });
         setTrashedItems([]);
         setTrashCount(0);
       },
     });
-  }, [setConfirmModal]);
+  }, [setConfirmModal, safeMode]);
 
   const openEditModal = useCallback(() => {
     if (!currentItem) return;
@@ -85,19 +85,45 @@ export function useItemActions(opts: {
       await invoke("update_item_tags", { itemId: currentItem.item_id, tags: editingTags });
       await invoke("update_item_rating", { itemId: currentItem.item_id, rating: editingRating });
       await invoke("update_item_sources", { itemId: currentItem.item_id, sources: editingSources });
-      setItems((prev) =>
-        prev.map((item) =>
-          item.item_id === currentItem.item_id
-            ? { ...item, tags: editingTags, rating: editingRating, sources: editingSources }
-            : item,
-        ),
-      );
+      const nextTagSet = new Set(editingTags);
+      setItems((prev) => {
+        const next = prev.map((item) => {
+          if (item.item_id !== currentItem.item_id) return item;
+          const keep = (arr: string[]) => arr.filter((t) => nextTagSet.has(t));
+          const tags_artist = keep(item.tags_artist);
+          const tags_copyright = keep(item.tags_copyright);
+          const tags_character = keep(item.tags_character);
+          const tags_species = keep(item.tags_species);
+          const tags_meta = keep(item.tags_meta);
+          const tags_lore = keep(item.tags_lore);
+          const categorized = new Set([
+            ...tags_artist, ...tags_copyright, ...tags_character,
+            ...tags_species, ...tags_meta, ...tags_lore,
+          ]);
+          const tags_general = editingTags.filter((t) => !categorized.has(t));
+          return {
+            ...item,
+            tags: editingTags,
+            tags_artist,
+            tags_copyright,
+            tags_character,
+            tags_species,
+            tags_meta,
+            tags_lore,
+            tags_general,
+            rating: editingRating,
+            sources: editingSources,
+          };
+        });
+        itemsRef.current = next;
+        return next;
+      });
       setShowEditModal(false);
     } catch (error) {
       console.error("Failed to save metadata:", error);
       toast("Failed to save: " + String(error), "error");
     }
-  }, [currentItem, editingTags, editingRating, editingSources, setItems, toast]);
+  }, [currentItem, editingTags, editingRating, editingSources, setItems, itemsRef, toast]);
 
   const deleteCurrentItem = useCallback(async () => {
     if (!currentItem) return;

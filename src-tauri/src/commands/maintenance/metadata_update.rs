@@ -166,27 +166,7 @@ pub fn maintenance_start_metadata_update(
                                 ).ok();
 
                                 // Parse tags
-                                let tags_obj = post.get("tags").cloned()
-                                    .unwrap_or(serde_json::Value::Null);
-
-                                let vec_from = |k: &str| -> Vec<String> {
-                                    tags_obj.get(k)
-                                        .and_then(|v| v.as_array())
-                                        .map(|a| a.iter()
-                                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                                            .collect())
-                                        .unwrap_or_default()
-                                };
-
-                                let tags = E621Tags {
-                                    general: vec_from("general"),
-                                    species: vec_from("species"),
-                                    character: vec_from("character"),
-                                    artist: vec_from("artist"),
-                                    meta: vec_from("meta"),
-                                    lore: vec_from("lore"),
-                                    copyright: vec_from("copyright"),
-                                };
+                                let tags = parse_e621_tags(post);
 
                                 // Replace tags atomically inside this post's savepoint
                                 if let Err(e) = sp

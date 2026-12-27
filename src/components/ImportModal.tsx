@@ -1,6 +1,7 @@
 /** Modal for batch importing local files with shared tags, rating, and sources. */
 import { Upload, X, Plus, Play, Loader2 } from "lucide-react";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { VIDEO_EXTENSIONS } from "../constants";
 
 interface ImportModalProps {
   showImportModal: boolean;
@@ -51,7 +52,7 @@ export function ImportModal({
               {importFiles.map((filePath, i) => {
                 const fileName = filePath.split(/[/\\]/).pop() || filePath;
                 const fileExt = (fileName.split('.').pop() || '').toLowerCase();
-                const isVid = ['mp4', 'webm'].includes(fileExt);
+                const isVid = VIDEO_EXTENSIONS.includes(fileExt);
                 return (
                   <div key={i} className="flex items-center gap-3 px-3 py-2 rounded-lg bg-[#1c1b26] group">
                     <div className="w-10 h-10 rounded overflow-hidden flex-shrink-0 bg-[#0f0f17]">

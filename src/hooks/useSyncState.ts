@@ -8,7 +8,6 @@ import type {
   MaintenanceProgress, DeletedPostInfo,
 } from "../types";
 import { parsePositiveInt } from "../helpers";
-import { useToast } from "./useToast";
 
 export interface UseSyncStateReturn {
   // e621
@@ -141,8 +140,10 @@ async function waitForSync<T extends { running: boolean }>(get: () => Promise<T>
   throw new Error(`${label} sync timed out`);
 }
 
-export function useSyncState(loadData: (append: boolean) => Promise<void>): UseSyncStateReturn {
-  const { toast } = useToast();
+export function useSyncState(
+  loadData: (append: boolean) => Promise<void>,
+  toast: (message: string, type?: "info" | "error" | "success") => void,
+): UseSyncStateReturn {
 
   // e621
   const [e621CredInfo, setE621CredInfo] = useState<E621CredInfo>({ username: null, has_api_key: false });
@@ -170,7 +171,6 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
   const [faLoggingIn, setFaLoggingIn] = useState(false);
   const [faLimit, setFaLimit] = useState('');
   const [faFullMode, setFaFullMode] = useState(false);
-  const faSyncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const prevFaRunningRef = useRef(false);
 
   // Twitter
@@ -194,7 +194,6 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
   // Cleanup intervals on unmount
   useEffect(() => {
     return () => {
-      if (faSyncIntervalRef.current) clearInterval(faSyncIntervalRef.current);
       clearInterval(twitterSyncIntervalRef.current ?? undefined);
     };
   }, []);
@@ -485,7 +484,7 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
         }
       }
 
-      if (twitterInfo?.has_creds) {
+      if (twitterInfo?.has_creds && localStorage.getItem("dev_tools_enabled") === "true") {
         try {
           await invoke("twitter_start_sync", { limit: null });
           const status = await waitForSync(() => invoke<TwitterSyncStatus>("twitter_sync_status"), "Twitter");
@@ -494,7 +493,10 @@ export function useSyncState(loadData: (append: boolean) => Promise<void>): UseS
           result.twitter = { imported: status.imported, errors: status.errors };
           if (status.last_error) result.errors.push(`Twitter: ${status.last_error}`);
         } catch (e) {
-          result.errors.push(`Twitter: ${e instanceof Error ? e.message : String(e)}`);
+          const msg = e instanceof Error ? e.message : String(e);
+          if (!msg.includes("experimental-scrapers")) {
+            result.errors.push(`Twitter: ${msg}`);
+          }
         }
       }
 

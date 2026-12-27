@@ -54,8 +54,12 @@ type SettingsTab = "general" | "credentials" | "security" | "maintenance" | "sta
 function FavoritesViewerInner() {
   const { toasts, toast, dismissToast } = useToast();
   const lock = useAppLock(toast);
-  const lib = useLibraryData(lock.safeMode);
-  const sync = useSyncState(lib.loadData);
+  const trashDeltaRef = useRef<((delta: number) => void) | null>(null);
+  const handleTrashDelta = useCallback((delta: number) => {
+    trashDeltaRef.current?.(delta);
+  }, []);
+  const lib = useLibraryData(lock.safeMode, toast, handleTrashDelta);
+  const sync = useSyncState(lib.loadData, toast);
 
   // Persist settings to backend (debounced so resize drags / typing don't flood disk writes)
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -122,7 +126,7 @@ function FavoritesViewerInner() {
     reloadLibrary,
     toast,
   });
-  const comics = useComicsState(lib.itemsPerPage, lib.libraryRoot, toast);
+  const comics = useComicsState(lib.itemsPerPage, lib.libraryRoot, lock.safeMode, toast);
   const updater = useUpdater(toast);
   const importer = useImportFiles({
     libraryRoot: lib.libraryRoot,
@@ -166,16 +170,17 @@ function FavoritesViewerInner() {
     setZipProgress,
     toast,
   });
+  trashDeltaRef.current = (delta: number) => actions.setTrashCount((prev) => Math.max(0, prev + delta));
 
   // Pool badges on current item change
   useEffect(() => {
     if (!lib.currentItem || lib.currentItem.source !== "e621") { lib.setCurrentPostPools([]); return; }
     let cancelled = false;
-    invoke<PoolInfo[]>("get_post_pools", { sourceId: lib.currentItem.source_id })
+    invoke<PoolInfo[]>("get_post_pools", { sourceId: lib.currentItem.source_id, safeMode: lock.safeMode })
       .then((pools) => { if (!cancelled) lib.setCurrentPostPools(pools); })
       .catch(() => { if (!cancelled) lib.setCurrentPostPools([]); });
     return () => { cancelled = true; };
-  }, [lib.currentItem?.item_id]);
+  }, [lib.currentItem?.item_id, lock.safeMode]);
 
   // Settings persistence & dark background
   useEffect(() => { try { localStorage.setItem("preferred_sort_order", lib.sortOrder); } catch { /* ignore */ } }, [lib.sortOrder]);
@@ -203,6 +208,7 @@ function FavoritesViewerInner() {
     if (lib.filterKeyRef.current === key) return;
     lib.filterKeyRef.current = key;
     if (firstMountRef.current) { firstMountRef.current = false; return; }
+    if (lock.isLocked || !lib.libraryRoot) return;
     if (!lib.initialLoading) {
       lib.loadRequestIdRef.current++;
       lib.hasMoreRef.current = true;
@@ -211,19 +217,59 @@ function FavoritesViewerInner() {
       lib.setLastClickedIndex(null);
       if (libraryGridRef.current) libraryGridRef.current.scrollTop = 0;
       lib.loadData(false, { resetView: true });
+      invoke<number>("get_trash_count", { safeMode: lock.safeMode }).then(actions.setTrashCount).catch(() => {});
     }
-  }, [lib.sortOrder, lib.filterSource, lock.safeMode]);
+  }, [lib.sortOrder, lib.filterSource, lock.safeMode, lock.isLocked, lib.libraryRoot]);
+
+  // Clear visible library/discover/comics data immediately on lock so NSFW items can never flash on Safe Mode unlock,
+  // and load the library once unlocked with the active safeMode.
+  const prevLockedRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!lock.lockChecked) return;
+    const wasLocked = prevLockedRef.current;
+    prevLockedRef.current = lock.isLocked;
+
+    if (lock.isLocked) {
+      lib.loadRequestIdRef.current++;
+      lib.setItems([]);
+      lib.itemsRef.current = [];
+      lib.setCurrentIndex(0);
+      lib.setLibraryDetailOpen(false);
+      lib.setCurrentPostPools([]);
+      lib.setSelectedItemIds(new Set());
+      lib.setTagSuggestions([]);
+      lib.setShowSuggestions(false);
+      feedsState.clearFeedResults();
+      comics.resetComics();
+      actions.setTrashedItems([]);
+      actions.setTrashCount(0);
+      return;
+    }
+
+    if (wasLocked === true && lib.libraryRoot) {
+      lib.loadRequestIdRef.current++;
+      lib.hasMoreRef.current = true;
+      lib.setHasMoreItems(true);
+      lib.loadData(false, { resetView: true });
+      invoke<number>("get_trash_count", { safeMode: lock.safeMode }).then(actions.setTrashCount).catch(() => {});
+      invoke<PoolInfo[]>("load_pools_cache", { safeMode: lock.safeMode })
+        .then((cached) => { if (Array.isArray(cached)) comics.setPools(cached); })
+        .catch(() => {});
+    }
+  }, [lock.lockChecked, lock.isLocked, lock.safeMode, lib.libraryRoot]);
 
   // Initial app bootstrap
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      let locked = false;
       try {
-        const locked = await invoke<boolean>("has_app_lock");
+        locked = await invoke<boolean>("has_app_lock");
         lock.setHasLock(locked);
         if (!locked) { lock.setIsLocked(false); lock.setGlobalMute(false); }
         lock.setLockChecked(true);
       } catch {
+        locked = false;
         lock.setIsLocked(false);
         lock.setGlobalMute(false);
         lock.setLockChecked(true);
@@ -246,7 +292,10 @@ function FavoritesViewerInner() {
             if (saved["e621_feeds"]) localStorage.setItem("e621_feeds", saved["e621_feeds"]);
           } catch (e) { console.warn("Failed to restore settings from library:", e); }
           await invoke("auto_clean_trash").catch(() => {});
-          await lib.loadData(false);
+          // Never preload NSFW library items while the lock screen is active
+          if (!locked) {
+            await lib.loadData(false);
+          }
         } else {
           lib.setInitialLoading(false);
         }
@@ -254,19 +303,24 @@ function FavoritesViewerInner() {
         await sync.refreshE621CredInfo();
         await sync.refreshFaCreds();
         await sync.refreshTwitterCreds();
-        try {
-          const cachedPools = await invoke<PoolInfo[]>("load_pools_cache");
-          if (cachedPools && cachedPools.length > 0 && !cancelled) comics.setPools(cachedPools);
-        } catch { console.warn("No pools cache found"); }
+        if (!locked && root) {
+          try {
+            const cachedPools = await invoke<PoolInfo[]>("load_pools_cache", { safeMode: false });
+            if (cachedPools && cachedPools.length > 0 && !cancelled) comics.setPools(cachedPools);
+          } catch { console.warn("No pools cache found"); }
+          invoke<number>("get_trash_count", { safeMode: false }).then(actions.setTrashCount).catch(() => {});
+        }
       } catch (error) {
         if (!cancelled) console.error("Failed to initialize:", error);
       } finally {
         if (!cancelled) lib.setInitialLoading(false);
       }
     })();
-    invoke<number>("get_trash_count").then(actions.setTrashCount).catch(() => {});
     return () => { cancelled = true; };
   }, []);
+
+  const safeModeRef = useRef(lock.safeMode);
+  safeModeRef.current = lock.safeMode;
 
   // Backend progress & auto-synced pools events
   useEffect(() => {
@@ -280,7 +334,11 @@ function FavoritesViewerInner() {
 
     sub<ZipExportProgress>("zip-export-progress", setZipProgress);
     sub<PoolSyncProgress>("pool-sync-progress", (p) => setAutoPoolProgress(p.running ? p : null));
-    sub<PoolInfo[]>("pools-updated", (p) => { if (Array.isArray(p)) { comics.poolsRef.current = p; comics.setPools(p); } });
+    sub<PoolInfo[]>("pools-updated", () => {
+      invoke<PoolInfo[]>("load_pools_cache", { safeMode: safeModeRef.current })
+        .then((p) => { if (active && Array.isArray(p)) { comics.poolsRef.current = p; comics.setPools(p); } })
+        .catch(() => {});
+    });
     sub<string[]>("app-close-requested", (p) => { if (Array.isArray(p) && p.length > 0) setPendingCloseTasks(p); });
     sub<MaintenanceProgress>("thumb-backfill-progress", setThumbBackfillProgress);
     sub<MaintenanceProgress>("health-repair-progress", (p) => {
@@ -388,7 +446,11 @@ function FavoritesViewerInner() {
     return () => clearInterval(t);
   }, [showSettings, sync.syncStatus?.running, lib.loadData, toast]);
 
-  useEffect(() => { if (showSettings) invoke<number>("get_trash_count").then(actions.setTrashCount).catch(() => {}); }, [showSettings]);
+  useEffect(() => {
+    if (showSettings && !lock.isLocked) {
+      invoke<number>("get_trash_count", { safeMode: lock.safeMode }).then(actions.setTrashCount).catch(() => {});
+    }
+  }, [showSettings, lock.isLocked, lock.safeMode]);
 
   // ─── Shell-level actions ───
   const openExternalUrl = useCallback(async (url: string) => {
@@ -430,9 +492,12 @@ function FavoritesViewerInner() {
     sync.setCredWarned(false); sync.setCredScreenDismissed(false);
     await sync.refreshE621CredInfo();
     await sync.refreshFaCreds();
+    await sync.refreshTwitterCreds();
+    await invoke("auto_clean_trash").catch(() => {});
     await lib.loadData(false);
-    try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache"); if (cachedPools?.length) comics.setPools(cachedPools); } catch { /* ignore */ }
-  }, [lib, sync, comics, feedsState]);
+    try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache", { safeMode: lock.safeMode }); if (cachedPools?.length) comics.setPools(cachedPools); } catch { /* ignore */ }
+    invoke<number>("get_trash_count", { safeMode: lock.safeMode }).then(actions.setTrashCount).catch(() => {});
+  }, [lib, sync, comics, feedsState, actions, lock.safeMode]);
 
   const unloadLibrary = useCallback(async () => {
     await invoke("clear_library_root");
@@ -522,7 +587,7 @@ function FavoritesViewerInner() {
       )}
 
       {lock.lockChecked && !lock.isLocked && !lib.libraryRoot && !lib.initialLoading && (
-        <WelcomeScreen changeLibraryRoot={lib.changeLibraryRoot} />
+        <WelcomeScreen changeLibraryRoot={changeLibraryRootFull} />
       )}
 
       {lock.lockChecked && !lock.isLocked && !lib.initialLoading && lib.libraryRoot && !sync.e621CredInfo.has_api_key && !showSettings && !sync.credScreenDismissed && (
@@ -624,7 +689,7 @@ function FavoritesViewerInner() {
           exportSelectedZip={() => actions.exportItemsAsZip(Array.from(lib.selectedItemIds))}
           exportingZip={actions.exportingZip} zipProgress={zipProgress}
           deleteCurrentItem={actions.deleteCurrentItem} openPool={comics.openPool}
-          toggleTagAndSearch={lib.toggleTagAndSearch} changeLibraryRoot={changeLibraryRootFull}
+          toggleTagAndSearch={lib.toggleTagAndSearch}
           detailVideoRef={playback.detailVideoRef} fullscreenVideoRef={playback.fullscreenVideoRef}
           savedVideoTimeRef={playback.savedVideoTimeRef} speedSliderRef={playback.speedSliderRef}
           openExternalUrl={openExternalUrl} isVideo={playback.isVideo} safeMode={lock.safeMode}

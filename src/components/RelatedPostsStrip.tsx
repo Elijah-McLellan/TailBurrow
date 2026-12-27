@@ -1,6 +1,7 @@
 /** Parent/child post relations preview strip in the library detail pane with one-click download. */
 import { useEffect, useState, useCallback } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { VIDEO_EXTENSIONS } from "../constants";
 import { Database, Download, ExternalLink, GitBranch, Loader2 } from "lucide-react";
 import type { PostRelationsDto, RelatedPostDto } from "../types";
 
@@ -106,7 +107,7 @@ export function RelatedPostsStrip({
   const renderCard = (post: RelatedPostDto, role: "Parent" | "Child") => {
     const thumbSrc = post.thumb_abs
       ? convertFileSrc(post.thumb_abs)
-      : post.file_abs && !["mp4", "webm", "swf"].includes((post.ext || "").toLowerCase())
+      : post.file_abs && !VIDEO_EXTENSIONS.includes((post.ext || "").toLowerCase()) && (post.ext || "").toLowerCase() !== "swf"
       ? convertFileSrc(post.file_abs)
       : post.preview_url || "";
 

@@ -1,18 +1,37 @@
-/** Single comic page renderer handling local media, remote fallback, and animated previews. */
-import { useState, useEffect } from "react";
+/** Single comic page renderer handling local media, remote fallback, and teardown-safe video playback. */
+import { useState, useEffect, useRef } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Loader2, Database } from "lucide-react";
+import { Loader2, Database, Play } from "lucide-react";
 import type { PoolPost as PoolPostType } from "../types";
+import { VIDEO_EXTENSIONS } from "../constants";
 
 export const ComicPage = ({ post, comicScale }: {
   post: PoolPostType; comicScale: number;
 }) => {
-  const isVideo = ['mp4', 'webm'].includes(post.ext.toLowerCase());
+  const isVideo = VIDEO_EXTENSIONS.includes(post.ext.toLowerCase());
   const isLocal = post.item_id !== 0;
   const [src, setSrc] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [videoActivated, setVideoActivated] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    setVideoActivated(false);
+  }, [post.file_abs, post.item_id]);
+
+  // Explicitly tear down the GStreamer/WebKitGTK video pipeline on unmount or source switch
+  useEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+    };
+  }, [src, videoActivated]);
 
   useEffect(() => {
     let cancelled = false;
@@ -78,7 +97,7 @@ export const ComicPage = ({ post, comicScale }: {
           className="w-full aspect-video flex flex-col items-center justify-center gap-2 text-gray-500"
           style={{ backgroundColor: '#0a0a12' }}
         >
-          <p className="text-sm">Failed to load video</p>
+          <p className="text-sm">Failed to load {isVideo ? "video" : "page"}</p>
           <button
             onClick={() => {
               try {
@@ -92,15 +111,33 @@ export const ComicPage = ({ post, comicScale }: {
           </button>
         </div>
       ) : isVideo ? (
-        <video
-          key={src}
-          src={src}
-          controls
-          playsInline
-          preload="metadata"
-          className="w-full h-auto max-w-full"
-          style={{ backgroundColor: '#0a0a12'}}
-        />
+        videoActivated ? (
+          <video
+            ref={videoRef}
+            key={src}
+            src={src}
+            controls
+            autoPlay
+            playsInline
+            preload="metadata"
+            className="w-full h-auto max-w-full"
+            style={{ backgroundColor: '#0a0a12'}}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setVideoActivated(true)}
+            className="w-full aspect-video flex flex-col items-center justify-center gap-2 text-gray-300 hover:text-white bg-[#0a0a12] hover:bg-[#141422] border border-[#1d1b2d] transition-colors"
+            title="Load and play video page"
+          >
+            <div className="w-12 h-12 rounded-full bg-[#967abc]/25 border border-[#967abc]/50 flex items-center justify-center">
+              <Play className="w-6 h-6 text-[#967abc] ml-0.5" />
+            </div>
+            <span className="text-xs font-mono text-[#9e98aa]">
+              Page {post.position + 1} • {post.ext.toUpperCase()} — Click to play
+            </span>
+          </button>
+        )
       ) : (
         <img
           src={src}

@@ -49,175 +49,72 @@ pub fn e621_clear_unavailable(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn add_e621_post(app: AppHandle, post: E621PostInput) -> Result<Status, String> {
-    let root = get_root(&app)?;
-    library::ensure_layout(&root)?;
+    let pools_to_sync = post.pools.clone();
+    let app_for_job = app.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || -> Result<Status, String> {
+        let root = get_root(&app_for_job)?;
+        library::ensure_layout(&root)?;
 
-    // ── Dedup check including trashed rows to avoid UNIQUE(source, source_id) failure ──
-    let dedup_conn = db::open(&library::db_path(&root))?;
-    db::init_schema(&dedup_conn)?;
+        // Restore from trash if the item is currently trashed and still on disk;
+        // otherwise delegate to the shared streaming download_and_insert_e621_post helper.
+        {
+            let conn = db::open(&library::db_path(&root))?;
+            db::init_schema(&conn)?;
+            let existing_row: Option<(i64, Option<String>, String)> = conn
+                .query_row(
+                    "SELECT item_id, trashed_at, file_rel FROM items WHERE source='e621' AND source_id=?",
+                    params![post.id.to_string()],
+                    |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .ok();
 
-    let existing_row: Option<(i64, Option<String>, String)> = dedup_conn
-        .query_row(
-            "SELECT item_id, trashed_at, file_rel FROM items WHERE source='e621' AND source_id=?",
-            params![post.id.to_string()],
-            |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .ok();
+            if let Some((existing_id, trashed_at, existing_rel)) = existing_row {
+                if trashed_at.is_none() {
+                    return Ok(Status { ok: true, message: "Already downloaded".into() });
+                }
+                if root.join(existing_rel.replace('\\', "/")).is_file() {
+                    conn.execute("UPDATE items SET trashed_at = NULL WHERE item_id = ?1", params![existing_id])
+                        .map_err(|e| e.to_string())?;
+                    return Ok(Status { ok: true, message: "Restored from trash into library".into() });
+                }
+                conn.execute("DELETE FROM items WHERE item_id = ?1", params![existing_id])
+                    .map_err(|e| e.to_string())?;
+            }
 
-    if let Some((existing_id, trashed_at, existing_rel)) = existing_row {
-        if trashed_at.is_none() {
-            return Ok(Status { ok: true, message: "Already downloaded".into() });
+            if let Some(md5) = &post.file_md5 {
+                let md5_exists: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM items WHERE md5=? AND trashed_at IS NULL",
+                        params![md5],
+                        |r: &Row| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if md5_exists > 0 {
+                    return Ok(Status { ok: true, message: "Already downloaded (md5 match)".into() });
+                }
+            }
         }
-        // Restore trashed item if its file is still on disk; otherwise remove stale row and re-download
-        if root.join(existing_rel.replace('\\', "/")).is_file() {
-            dedup_conn
-                .execute("UPDATE items SET trashed_at = NULL WHERE item_id = ?1", params![existing_id])
-                .map_err(|e| e.to_string())?;
-            return Ok(Status { ok: true, message: "Restored from trash into library".into() });
-        } else {
-            dedup_conn
-                .execute("DELETE FROM items WHERE item_id = ?1", params![existing_id])
-                .map_err(|e| e.to_string())?;
-        }
-    }
 
-    if let Some(md5) = &post.file_md5 {
-        let md5_exists: i64 = dedup_conn
-            .query_row(
-                "SELECT COUNT(*) FROM items WHERE md5=? AND trashed_at IS NULL",
-                params![md5],
-                |r: &Row| r.get(0),
-            )
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .build()
             .map_err(|e| e.to_string())?;
-
-        if md5_exists > 0 {
-            return Ok(Status { ok: true, message: "Already downloaded (md5 match)".into() });
-        }
-    }
-
-    // Drop the dedup connection before downloading
-    drop(dedup_conn);
-
-    // ── Build filename ──
-    let primary_artist = sanitize_slug(&pick_primary_artist(&post.tags.artist));
-    let ext = post.file_ext.trim().to_lowercase();
-
-    if ext.is_empty() {
-        return Err("Missing file_ext from e621".into());
-    }
-
-    let base = format!("{primary_artist}_e621_{}.{}", post.id, ext);
-    let media_dir = root.join("media");
-    let mut filename = base.clone();
-    let mut dest_path = media_dir.join(&filename);
-
-    let mut n = 1;
-    while dest_path.exists() {
-        filename = format!("{primary_artist}_e621_{}_dup{}.{}", post.id, n, ext);
-        dest_path = media_dir.join(&filename);
-        n += 1;
-    }
-
-    // ── Download to temp file ──
-    let tmp_dir = root.join(".cache").join("tmp");
-    fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
-    let tmp_path = tmp_dir.join(format!("{filename}.part"));
-
-    let client = reqwest::Client::new();
-    let resp = client
-        .get(&post.file_url)
-        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (local archiver)"))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Download failed: HTTP {}", resp.status()));
-    }
-
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
-    file.write_all(&bytes).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())?;
-
-    fs::rename(&tmp_path, &dest_path).map_err(|e| e.to_string())?;
-
-    // ── DB insert (with cleanup on failure) ──
-    let cleanup_path = dest_path.clone();
-    let db_result = (|| -> Result<(), String> {
-        let file_rel = format!("media/{}", filename.replace('\\', "/"));
-        generate_and_save_thumb(&root, &file_rel);
-
-        let added_at = Utc::now().to_rfc3339();
-
-        let mut conn = db::open(&library::db_path(&root))?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-
-        let children_json = serde_json::to_string(&post.children).unwrap_or_else(|_| "[]".into());
-        tx.execute(
-            r#"
-            INSERT INTO items(source, source_id, md5, remote_url, file_rel, ext, rating, fav_count, score_total, created_at, added_at, primary_artist, parent_id, children_json)
-            VALUES('e621', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            "#,
-            params![
-                post.id.to_string(),
-                post.file_md5,
-                post.file_url,
-                file_rel,
-                ext,
-                post.rating,
-                post.fav_count,
-                post.score_total,
-                post.created_at,
-                added_at,
-                primary_artist,
-                post.parent_id,
-                children_json
-            ],
-        ).map_err(|e| e.to_string())?;
-
-        let item_id = tx.last_insert_rowid();
-
-        insert_tags_for_item(&tx, item_id, &post.tags)?;
-
-        for u in &post.sources {
-            let sid = upsert_source(&tx, u)?;
-            tx.execute(
-                "INSERT OR IGNORE INTO item_sources(item_id, source_row_id) VALUES(?, ?)",
-                params![item_id, sid],
-            ).map_err(|e| e.to_string())?;
-        }
-
-        for pid in &post.pools {
-            tx.execute(
-                "INSERT OR IGNORE INTO post_pools(source_id, pool_id) VALUES(?,?)",
-                params![post.id.to_string(), pid],
-            ).ok();
-        }
-        tx.execute(
-            "INSERT OR IGNORE INTO pool_scan_log(source_id) VALUES(?)",
-            params![post.id.to_string()],
-        ).ok();
-
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-
-    if let Err(e) = db_result {
-        let _ = fs::remove_file(&cleanup_path);
-        return Err(e);
-    }
+        download_and_insert_e621_post(&app_for_job, &client, &post, None)?;
+        Ok(Status { ok: true, message: "Downloaded into library".into() })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     // Automatically sync any newly discovered comic pools in the background
-    if !post.pools.is_empty() {
+    if !pools_to_sync.is_empty() && status.message == "Downloaded into library" {
         let app_clone = app.clone();
-        let pool_ids = post.pools.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = sync_new_pools_to_cache(&app_clone, &pool_ids).await;
+            let _ = sync_new_pools_to_cache(&app_clone, &pools_to_sync).await;
         });
     }
 
-    Ok(Status { ok: true, message: "Downloaded into library".into() })
+    Ok(status)
 }
 
 #[derive(Serialize)]
@@ -342,15 +239,41 @@ pub async fn e621_test_connection() -> Result<Status, String> {
 }
 
 #[tauri::command]
-pub async fn e621_fetch_posts(tags: String, limit: u32, page: Option<String>) -> Result<serde_json::Value, String> {
+pub async fn e621_fetch_posts(
+  tags: String,
+  limit: u32,
+  page: Option<String>,
+  safe_mode: Option<bool>,
+) -> Result<serde_json::Value, String> {
   let (username, api_key) = load_e621_creds()?;
+  let safe_only = safe_mode.unwrap_or(false);
 
-  let client = reqwest::Client::new();
+  let effective_tags = if safe_only {
+    let mut parts: Vec<String> = tags
+      .split_whitespace()
+      .filter(|t| {
+        let lower = t.to_lowercase();
+        let stripped = lower.trim_start_matches('-').trim_start_matches('~');
+        !stripped.starts_with("rating:")
+      })
+      .map(|s| s.to_string())
+      .collect();
+    parts.push("rating:s".to_string());
+    parts.join(" ")
+  } else {
+    tags
+  };
+
+  let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(30))
+    .connect_timeout(std::time::Duration::from_secs(15))
+    .build()
+    .unwrap_or_else(|_| reqwest::Client::new());
   let mut req = client
     .get("https://e621.net/posts.json")
     .basic_auth(username, Some(api_key))
     .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (feeds)"))
-    .query(&[("tags", tags), ("limit", limit.to_string()), ("mode", "extended".to_string())]);
+    .query(&[("tags", effective_tags), ("limit", limit.to_string()), ("mode", "extended".to_string())]);
 
   if let Some(p) = page {
     req = req.query(&[("page", p)]);
@@ -362,7 +285,11 @@ pub async fn e621_fetch_posts(tags: String, limit: u32, page: Option<String>) ->
   }
 
   let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-  Ok(serde_json::json!({ "posts": crate::e621::normalized_posts(&json) }))
+  let mut posts = crate::e621::normalized_posts(&json);
+  if safe_only {
+    posts.retain(|p| p.get("rating").and_then(|r| r.as_str()) == Some("s"));
+  }
+  Ok(serde_json::json!({ "posts": posts }))
 }
 
 

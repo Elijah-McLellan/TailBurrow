@@ -4,11 +4,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
-const ALLOWED_DROP_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "mp4", "webm", "mov"]);
+import { VIDEO_EXTENSIONS } from "../constants";
+
+const ALLOWED_DROP_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", ...VIDEO_EXTENSIONS]);
 
 const IMPORT_DIALOG_FILTERS = [
   { name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp", "avif"] },
-  { name: "Videos", extensions: ["mp4", "webm"] },
+  { name: "Videos", extensions: VIDEO_EXTENSIONS },
   { name: "All Files", extensions: ["*"] },
 ];
 

@@ -76,7 +76,6 @@ interface LibraryPanelProps {
   deleteCurrentItem: () => Promise<void>;
   openPool: (pool: PoolInfo) => Promise<void>;
   toggleTagAndSearch: (tag: string) => void;
-  changeLibraryRoot: () => Promise<void>;
 
   detailVideoRef: React.RefObject<HTMLVideoElement | null>;
   fullscreenVideoRef: React.RefObject<HTMLVideoElement | null>;

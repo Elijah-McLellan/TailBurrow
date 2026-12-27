@@ -4,7 +4,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { AppConfig, ItemDto, LibraryItem, PoolInfo } from "../types";
 import { mapItemDto } from "../helpers";
-import { useToast } from "./useToast";
 
 export interface UseLibraryDataReturn {
   items: LibraryItem[];
@@ -63,7 +62,6 @@ export interface UseLibraryDataReturn {
   setBulkTagInput: React.Dispatch<React.SetStateAction<string>>;
   bulkTagMode: 'add' | 'remove';
   setBulkTagMode: React.Dispatch<React.SetStateAction<'add' | 'remove'>>;
-  loadedFeedsRef: React.MutableRefObject<boolean>;
   downloadE621Ids: () => Set<number>;
   gridColumns: number;
   setGridColumns: React.Dispatch<React.SetStateAction<number>>;
@@ -86,8 +84,11 @@ export interface UseLibraryDataReturn {
   filterKeyRef: React.MutableRefObject<string>;
 }
 
-export function useLibraryData(safeMode = false): UseLibraryDataReturn {
-  const { toast } = useToast();
+export function useLibraryData(
+  safeMode: boolean,
+  toast: (message: string, type?: "info" | "error" | "success") => void,
+  onTrashCountDelta?: (delta: number) => void,
+): UseLibraryDataReturn {
 
   // Core data
   const [items, setItems] = useState<LibraryItem[]>([]);
@@ -130,7 +131,6 @@ export function useLibraryData(safeMode = false): UseLibraryDataReturn {
   const hasMoreRef = useRef(true);
   const pendingTagSearchRef = useRef(false);
   const filterKeyRef = useRef("");
-  const loadedFeedsRef = useRef(false);
 
   // Mirror refs
   const searchTagsRef = useRef(searchTags);
@@ -278,7 +278,11 @@ export function useLibraryData(safeMode = false): UseLibraryDataReturn {
     if (isFetchingSuggestionsRef.current) return;
     isFetchingSuggestionsRef.current = true;
     try {
-      const results = await invoke<{ name: string; tag_type: string; count: number }[]>("search_tags", { prefix, limit: 8 });
+      const results = await invoke<{ name: string; tag_type: string; count: number }[]>("search_tags", {
+        prefix,
+        limit: 8,
+        safeMode,
+      });
       setTagSuggestions(results);
       setShowSuggestions(results.length > 0);
       setSelectedSuggestionIndex(-1);
@@ -288,7 +292,7 @@ export function useLibraryData(safeMode = false): UseLibraryDataReturn {
     } finally {
       isFetchingSuggestionsRef.current = false;
     }
-  }, []);
+  }, [safeMode]);
 
   const toggleTag = useCallback((tag: string) => {
     setSelectedTags(prev => prev.includes(tag) ? prev.filter(t => t !== tag) : [...prev, tag]);
@@ -401,8 +405,9 @@ export function useLibraryData(safeMode = false): UseLibraryDataReturn {
     });
 
     setSelectedItemIds(new Set());
+    onTrashCountDelta?.(ids.length);
     toast(`Moved ${ids.length} items to trash.`, "success");
-  }, [selectedItemIds, toast]);
+  }, [selectedItemIds, onTrashCountDelta, toast]);
 
   const bulkAddTag = useCallback(async () => {
     const tag = bulkTagInput.trim().toLowerCase();
@@ -487,7 +492,6 @@ export function useLibraryData(safeMode = false): UseLibraryDataReturn {
     showBulkTagModal, setShowBulkTagModal,
     bulkTagInput, setBulkTagInput,
     bulkTagMode, setBulkTagMode,
-    loadedFeedsRef,
     downloadE621Ids,
     gridColumns, setGridColumns,
     loadData, loadMoreItems,
