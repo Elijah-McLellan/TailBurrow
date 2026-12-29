@@ -144,18 +144,7 @@ export function FeedsPanel({
 
   useEffect(() => {
     const video = feedDetailVideoRef.current;
-    // Auto-fetch the currently selected feed if its cache was invalidated (e.g. after following/unfollowing an artist)
-  useEffect(() => {
-    if (!selectedFeedId || feedSearchInput) return;
-    if (!e621CredInfo.username || !e621CredInfo.has_api_key) return;
-    if (loadingFeeds[selectedFeedId] || feedPaging[selectedFeedId] || feedPosts[selectedFeedId]) return;
-    const feed = feeds.find((f) => f.id === selectedFeedId);
-    if (feed) {
-      fetchFeedPosts(feed.id, feed.query, { reset: true });
-    }
-  }, [selectedFeedId, feedSearchInput, feeds, feedPosts, loadingFeeds, feedPaging, e621CredInfo.username, e621CredInfo.has_api_key, fetchFeedPosts]);
-
-  return () => {
+    return () => {
       if (video) {
         video.pause();
         video.removeAttribute("src");
@@ -198,18 +187,7 @@ export function FeedsPanel({
           else setFeedImageLoading(false);
         }
       });
-    // Auto-fetch the currently selected feed if its cache was invalidated (e.g. after following/unfollowing an artist)
-  useEffect(() => {
-    if (!selectedFeedId || feedSearchInput) return;
-    if (!e621CredInfo.username || !e621CredInfo.has_api_key) return;
-    if (loadingFeeds[selectedFeedId] || feedPaging[selectedFeedId] || feedPosts[selectedFeedId]) return;
-    const feed = feeds.find((f) => f.id === selectedFeedId);
-    if (feed) {
-      fetchFeedPosts(feed.id, feed.query, { reset: true });
-    }
-  }, [selectedFeedId, feedSearchInput, feeds, feedPosts, loadingFeeds, feedPaging, e621CredInfo.username, e621CredInfo.has_api_key, fetchFeedPosts]);
-
-  return () => { active = false; };
+    return () => { active = false; };
   }, [selectedFeedPost?.id]);
 
   // Auto-fetch the currently selected feed if its cache was invalidated (e.g. after following/unfollowing an artist)
@@ -233,18 +211,7 @@ export function FeedsPanel({
               const isDragging = feedDrag?.id === feed.id;
               const insertBefore = feedDrag && feedDrag.id !== feed.id && feedDrag.insertIndex === index;
               const insertAfter = feedDrag && feedDrag.id !== feed.id && feedDrag.insertIndex === index + 1 && index === feeds.length - 1;
-              // Auto-fetch the currently selected feed if its cache was invalidated (e.g. after following/unfollowing an artist)
-  useEffect(() => {
-    if (!selectedFeedId || feedSearchInput) return;
-    if (!e621CredInfo.username || !e621CredInfo.has_api_key) return;
-    if (loadingFeeds[selectedFeedId] || feedPaging[selectedFeedId] || feedPosts[selectedFeedId]) return;
-    const feed = feeds.find((f) => f.id === selectedFeedId);
-    if (feed) {
-      fetchFeedPosts(feed.id, feed.query, { reset: true });
-    }
-  }, [selectedFeedId, feedSearchInput, feeds, feedPosts, loadingFeeds, feedPaging, e621CredInfo.username, e621CredInfo.has_api_key, fetchFeedPosts]);
-
-  return (
+              return (
                 <div key={feed.id} className="flex items-center" style={{ transition: isDragging ? 'none' : 'all 200ms ease' }}>
                   <div className={`transition-all duration-200 ease-out rounded-full ${insertBefore ? 'w-1 h-8 bg-[#967abc] mx-1' : 'w-0 h-8 mx-0'}`} />
                   <button
