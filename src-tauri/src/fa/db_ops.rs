@@ -117,16 +117,43 @@ pub(crate) struct NewFaItem<'a> {
     pub view_url: &'a str,
 }
 
+/// One-time idempotent migration that converts legacy human-readable FA `created_at` strings
+/// (e.g. `"Dec 25, 2026 10:00 PM"`) into ISO-8601 timestamps so sorting and Stats work accurately.
+pub(crate) fn normalize_legacy_fa_dates(conn: &Connection) {
+    let rows: Vec<(i64, String, String)> = {
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT item_id, created_at, added_at FROM items \
+             WHERE source = 'furaffinity' AND created_at IS NOT NULL \
+               AND created_at NOT GLOB '[0-9][0-9][0-9][0-9]-*'",
+        ) else {
+            return;
+        };
+        let collected: Vec<(i64, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .collect();
+        collected
+    };
+
+    for (item_id, raw_created, added_at) in rows {
+        let iso = super::parser::parse_fa_date_to_iso(&raw_created).unwrap_or(added_at);
+        let _ = conn.execute(
+            "UPDATE items SET created_at = ?1 WHERE item_id = ?2",
+            params![iso, item_id],
+        );
+    }
+}
+
 /// Inserts a FurAffinity submission, its tags, artist tag, and source URL atomically in one transaction.
 pub(crate) fn insert_fa_item_tx(conn: &mut Connection, item: &NewFaItem<'_>) -> Result<i64, String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let now = chrono::Utc::now().to_rfc3339();
     let mime = mime_for_ext(item.ext);
-    let created = if item.created_at.trim().is_empty() {
-        now.as_str()
-    } else {
-        item.created_at
-    };
+    let parsed_created = super::parser::parse_fa_date_to_iso(item.created_at);
+    let created = parsed_created.as_deref().unwrap_or(now.as_str());
 
     tx.execute(
         "INSERT INTO items (source, source_id, md5, remote_url, file_rel, ext, mime, size_bytes, rating, fav_count, score_total, created_at, added_at, primary_artist)

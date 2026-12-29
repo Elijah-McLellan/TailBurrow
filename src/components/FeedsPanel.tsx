@@ -1,5 +1,5 @@
 /** Discover tab: saved feed pills with drag-reorder, infinite grid, and detail pane. */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import {
@@ -120,6 +120,7 @@ export function FeedsPanel({
   // Proxy feed detail images AND videos through Rust backend so CDN 403 is avoided
   // and short looping videos play from local MediaServer cache without re-fetching over HTTPS.
   const [feedDetailSrc, setFeedDetailSrc] = useState("");
+  const pendingFeedResumeRef = useRef(false);
   const isSelectedFeedVideo = !!selectedFeedPost && VIDEO_EXTENSIONS.includes((selectedFeedPost.file.ext || "").toLowerCase());
   const shouldMuteFeedVideo = globalMute || autoMuteVideos || feedViewerOverlay;
 
@@ -351,7 +352,33 @@ export function FeedsPanel({
                     <video ref={feedDetailVideoRef} key={`${selectedFeedPost.id}-${feedDetailSrc}`} src={feedDetailSrc} controls autoPlay playsInline
                       muted={shouldMuteFeedVideo}
                       className="max-w-full max-h-full object-contain"
-                      onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteFeedVideo; if (!shouldMuteFeedVideo) vid.volume = 1.0; if (savedFeedVideoTimeRef.current > 0) { vid.currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; } }}
+                      onLoadedMetadata={(e) => {
+                        const vid = e.target as HTMLVideoElement;
+                        vid.muted = shouldMuteFeedVideo;
+                        if (!shouldMuteFeedVideo) vid.volume = 1.0;
+                        if (savedFeedVideoTimeRef.current > 0) {
+                          vid.currentTime = savedFeedVideoTimeRef.current;
+                          savedFeedVideoTimeRef.current = 0;
+                        }
+                        pendingFeedResumeRef.current = !feedViewerOverlay;
+                        if (!feedViewerOverlay && vid.paused) {
+                          vid.play().catch(() => {});
+                        }
+                      }}
+                      onCanPlay={(e) => {
+                        const vid = e.target as HTMLVideoElement;
+                        if (pendingFeedResumeRef.current && !feedViewerOverlay) {
+                          pendingFeedResumeRef.current = false;
+                          if (vid.paused) vid.play().catch(() => {});
+                        }
+                      }}
+                      onSeeked={(e) => {
+                        const vid = e.target as HTMLVideoElement;
+                        if (pendingFeedResumeRef.current && !feedViewerOverlay) {
+                          pendingFeedResumeRef.current = false;
+                          if (vid.paused) vid.play().catch(() => {});
+                        }
+                      }}
                       onLoadedData={() => setFeedImageLoading(false)} onError={() => setFeedImageLoading(false)}
                       onEnded={(e) => { if (waitForVideoEnd && feedSlideshow) goToNextFeedPost(); else restartVideoCleanly(e.currentTarget); }}
                     />

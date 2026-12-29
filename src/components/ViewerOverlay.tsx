@@ -186,7 +186,18 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
               <span className="text-xs text-[#9e98aa] font-mono w-6">{slideshowSpeed / 1000}s</span>
               <button onClick={() => setAutoMuteVideos(!autoMuteVideos)} className={`p-1.5 rounded ${autoMuteVideos ? 'bg-[#967abc] hover:bg-[#967abc]/80' : 'bg-[#1d1b2d] hover:bg-[#4c4b5a]'}`}>{autoMuteVideos ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}</button>
               <button onClick={() => setWaitForVideoEnd(!waitForVideoEnd)} className={`p-1.5 rounded ${waitForVideoEnd ? 'bg-[#967abc] hover:bg-[#967abc]/80' : 'bg-[#1d1b2d] hover:bg-[#4c4b5a]'}`}><Clock className="w-4 h-4" /></button>
-              <button onClick={async () => { if (document.fullscreenElement) await document.exitFullscreen(); setViewerOverlay(false); }} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded"><Maximize className="w-4 h-4" /></button>
+              <button
+                onClick={async () => {
+                  if (isVideo && fullscreenVideoRef.current && fullscreenVideoRef.current.currentTime > 0) {
+                    savedVideoTimeRef.current = fullscreenVideoRef.current.currentTime;
+                  }
+                  if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+                  setViewerOverlay(false);
+                }}
+                className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded"
+              >
+                <Maximize className="w-4 h-4" />
+              </button>
               <button onClick={() => goToNext(true)} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded"><ChevronRight className="w-4 h-4" /></button>
               <span className="text-xs text-[#4c4b5a] ml-1">{currentIndex + 1}/{itemCount}</span>
             </div>

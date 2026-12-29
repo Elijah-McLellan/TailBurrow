@@ -48,6 +48,7 @@ export function useComicsState(
   itemsPerPage: number,
   libraryRoot: string,
   safeMode: boolean,
+  isLocked: boolean,
   toast: (msg: string, type?: "info" | "error" | "success") => void,
 ) {
   const [pools, setPools] = useState<PoolInfo[]>([]);
@@ -83,9 +84,10 @@ export function useComicsState(
     useState<Record<number, ComicProgressEntry>>({});
 
   // Load permanent bookmarks & reading progress from SQLite whenever the library root changes,
-  // migrating any legacy localStorage entries into SQLite automatically.
+  // migrating any legacy localStorage entries into SQLite once and then clearing the global key
+  // so bookmarks never bleed across different libraries.
   useEffect(() => {
-    if (!libraryRoot) {
+    if (!libraryRoot || isLocked) {
       setComicProgress({});
       return;
     }
@@ -114,30 +116,56 @@ export function useComicsState(
           }
         }
         setComicProgress(merged);
-        try {
-          localStorage.setItem(COMIC_PROGRESS_KEY, JSON.stringify(merged));
-        } catch {
-          /* ignore */
-        }
-        for (const [pid, entry] of toMigrate) {
-          invoke("save_comic_progress_entry", {
-            poolId: pid,
-            lastPage: entry.lastPage,
-            totalPages: entry.totalPages,
-            bookmarkedPage: entry.bookmarkedPage ?? null,
-            updatedAt: entry.updatedAt || Date.now(),
-          }).catch(() => {});
+        if (toMigrate.length > 0) {
+          Promise.all(
+            toMigrate.map(([pid, entry]) =>
+              invoke("save_comic_progress_entry", {
+                poolId: pid,
+                lastPage: entry.lastPage,
+                totalPages: entry.totalPages,
+                bookmarkedPage: entry.bookmarkedPage ?? null,
+                updatedAt: entry.updatedAt || Date.now(),
+              }),
+            ),
+          )
+            .then(() => {
+              try {
+                localStorage.removeItem(COMIC_PROGRESS_KEY);
+              } catch {
+                /* ignore */
+              }
+            })
+            .catch(() => {});
+        } else if (Object.keys(legacy).length > 0) {
+          try {
+            localStorage.removeItem(COMIC_PROGRESS_KEY);
+          } catch {
+            /* ignore */
+          }
         }
       })
       .catch(() => {
-        if (active) setComicProgress(loadStoredProgress());
+        if (active) setComicProgress({});
       });
     return () => {
       active = false;
     };
-  }, [libraryRoot]);
+  }, [libraryRoot, isLocked]);
 
   const comicContainerRef = useRef<HTMLDivElement>(null);
+  const poolPostsRef = useRef<PoolPost[]>([]);
+  const poolPostsTotalRef = useRef(0);
+  const selectedPoolRef = useRef<PoolInfo | null>(null);
+  const poolPostsLoadingMoreRef = useRef(false);
+  useEffect(() => {
+    poolPostsRef.current = poolPosts;
+  }, [poolPosts]);
+  useEffect(() => {
+    poolPostsTotalRef.current = poolPostsTotal;
+  }, [poolPostsTotal]);
+  useEffect(() => {
+    selectedPoolRef.current = selectedPool;
+  }, [selectedPool]);
   const poolScrollPositions = useRef<Map<number, number>>(new Map());
 
   const persistProgress = useCallback(
@@ -148,11 +176,6 @@ export function useComicsState(
       setComicProgress((prev) => {
         const next = updater(prev);
         const updatedEntry = next[poolId];
-        try {
-          localStorage.setItem(COMIC_PROGRESS_KEY, JSON.stringify(next));
-        } catch {
-          /* ignore quota errors */
-        }
         if (updatedEntry) {
           invoke("save_comic_progress_entry", {
             poolId,
@@ -241,21 +264,23 @@ export function useComicsState(
     }
   }, [pools.length, itemsPerPage]);
 
-  // Clear cached/open comic pages whenever Safe Mode toggles so non-safe pages are never retained
+  // Clear cached/open comic pages whenever Safe Mode, library, or lock state changes so
+  // non-safe pools are never preloaded while locked or retained across mode switches.
   useEffect(() => {
+    setPools([]);
     setSelectedPool(null);
     setPoolPosts([]);
     setPoolPostsTotal(0);
     setPoolPostsCache({});
     setComicAutoscroll(false);
     setCurrentPageIndex(0);
-    if (!libraryRoot) return;
+    if (!libraryRoot || isLocked) return;
     let active = true;
     invoke<PoolInfo[]>("load_pools_cache", { safeMode })
       .then((cached) => { if (active && Array.isArray(cached)) setPools(cached); })
       .catch(() => {});
     return () => { active = false; };
-  }, [safeMode, libraryRoot]);
+  }, [safeMode, libraryRoot, isLocked]);
 
   const openPool = useCallback(
     async (pool: PoolInfo) => {
@@ -316,29 +341,39 @@ export function useComicsState(
   );
 
   const loadMorePoolPosts = useCallback(async () => {
-    if (!selectedPool || poolPostsLoadingMore) return;
-    const cached = poolPostsCache[selectedPool.pool_id];
-    if (!cached) return;
-    const loadedCount = cached.posts.length;
-    if (loadedCount >= cached.total) return;
+    const pool = selectedPoolRef.current;
+    if (!pool || poolPostsLoadingMoreRef.current) return;
+    const loadedCount = poolPostsRef.current.length;
+    const total = poolPostsTotalRef.current;
+    if (total > 0 && loadedCount >= total) return;
+    poolPostsLoadingMoreRef.current = true;
     setPoolPostsLoadingMore(true);
     try {
       const page = await invoke<PoolPostsPage>("get_pool_posts", {
-        poolId: selectedPool.pool_id,
+        poolId: pool.pool_id,
         limit: POOL_PAGE_SIZE,
         offset: loadedCount,
         safeMode,
       });
-      const newCache = { posts: [...cached.posts, ...page.posts], total: page.total };
-      setPoolPostsCache((prev) => putBoundedPoolCache(prev, selectedPool.pool_id, newCache));
-      setPoolPosts(newCache.posts);
+      // Ignore stale response if user switched to another comic mid-fetch
+      if (selectedPoolRef.current?.pool_id !== pool.pool_id) return;
+      const existing = poolPostsRef.current;
+      const seenPositions = new Set(existing.map((p) => p.position));
+      const appended = page.posts.filter((p) => !seenPositions.has(p.position));
+      const merged = appended.length > 0 ? [...existing, ...appended] : existing;
+      poolPostsRef.current = merged;
+      poolPostsTotalRef.current = page.total;
+      const newCache = { posts: merged, total: page.total };
+      setPoolPostsCache((prev) => putBoundedPoolCache(prev, pool.pool_id, newCache));
+      setPoolPosts(merged);
       setPoolPostsTotal(page.total);
     } catch {
       /* ignore */
     } finally {
+      poolPostsLoadingMoreRef.current = false;
       setPoolPostsLoadingMore(false);
     }
-  }, [selectedPool, poolPostsCache, poolPostsLoadingMore, safeMode]);
+  }, [safeMode]);
 
   const closePool = useCallback(() => {
     if (selectedPool && comicContainerRef.current) {
@@ -374,20 +409,41 @@ export function useComicsState(
     updateCurrentPage(selectedPool.pool_id, currentPageIndex - 1, total);
   }, [selectedPool, currentPageIndex, poolPosts.length, poolPostsTotal, updateCurrentPage]);
 
-  // Comic autoscroll
+  // Comic autoscroll with fractional pixel accumulator (smooth at low speeds & high-refresh monitors)
+  // and proactive next-batch page loading so pages never stall while autoscrolling.
   useEffect(() => {
     if (!comicAutoscroll || readingMode !== "strip" || !comicContainerRef.current) return;
     let frameId: number;
     let lastTime = performance.now();
+    let remainder = 0;
     const scroll = (now: number) => {
-      const delta = (now - lastTime) / 16.667;
-      lastTime = now;
-      comicContainerRef.current?.scrollBy(0, Math.round(comicAutoscrollSpeed * delta));
+      const el = comicContainerRef.current;
+      if (el) {
+        const delta = Math.min(4, Math.max(0, (now - lastTime) / 16.667));
+        lastTime = now;
+        remainder += comicAutoscrollSpeed * delta;
+        const step = Math.trunc(remainder);
+        if (step >= 1) {
+          remainder -= step;
+          el.scrollBy(0, step);
+        }
+        // Proactively load the next batch of comic pages before reaching the bottom
+        const remainingPx = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (
+          remainingPx < 2200 &&
+          poolPostsRef.current.length < poolPostsTotalRef.current &&
+          !poolPostsLoadingMoreRef.current
+        ) {
+          loadMorePoolPosts();
+        }
+      } else {
+        lastTime = now;
+      }
       frameId = requestAnimationFrame(scroll);
     };
     frameId = requestAnimationFrame(scroll);
     return () => cancelAnimationFrame(frameId);
-  }, [comicAutoscroll, comicAutoscrollSpeed, readingMode]);
+  }, [comicAutoscroll, comicAutoscrollSpeed, readingMode, loadMorePoolPosts]);
 
   const resetComics = useCallback(() => {
     setPools([]);

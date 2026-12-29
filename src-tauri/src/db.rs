@@ -162,6 +162,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
   conn.execute("CREATE INDEX IF NOT EXISTS idx_post_pools_pool_id ON post_pools(pool_id)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_unavailable_seen_at ON unavailable_posts(seen_at)", []).ok();
 
+  crate::fa::db_ops::normalize_legacy_fa_dates(conn);
+
   Ok(())
 }
 

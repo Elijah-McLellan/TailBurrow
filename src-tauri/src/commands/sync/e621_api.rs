@@ -4,7 +4,15 @@ use crate::commands::*;
 use super::SYNC_CANCELLED_ERR;
 
 #[tauri::command]
-pub fn e621_unavailable_list(app: AppHandle, limit: u32) -> Result<Vec<UnavailableDto>, String> {
+pub fn e621_unavailable_list(
+  app: AppHandle,
+  limit: u32,
+  safe_mode: Option<bool>,
+) -> Result<Vec<UnavailableDto>, String> {
+  if safe_mode.unwrap_or(false) {
+    // Unavailable entries have no rating metadata and may expose explicit URLs/IDs in Safe Mode.
+    return Ok(vec![]);
+  }
   with_db(&app, |conn| {
 
     let mut stmt = conn.prepare(
@@ -100,7 +108,7 @@ pub async fn add_e621_post(app: AppHandle, post: E621PostInput) -> Result<Status
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .map_err(|e| e.to_string())?;
-        download_and_insert_e621_post(&app_for_job, &client, &post, None)?;
+        download_and_insert_e621_post(&app_for_job, &client, &post, None, true)?;
         Ok(Status { ok: true, message: "Downloaded into library".into() })
     })
     .await
@@ -295,11 +303,14 @@ pub async fn e621_fetch_posts(
 
 /// Synchronous version of post download + DB insert for use in background threads.
 /// Streams the download in chunks so cancellation interrupts large files immediately.
+/// When `restore_trashed` is true (interactive download / enrich), a trashed matching row is
+/// restored if its file exists on disk or purged and re-downloaded instead of silently skipping.
 pub(in crate::commands) fn download_and_insert_e621_post(
     app: &AppHandle,
     client: &reqwest::blocking::Client,
     post: &E621PostInput,
     cancel_flag: Option<&AtomicBool>,
+    restore_trashed: bool,
 ) -> Result<(), String> {
     let is_cancelled = || cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed));
     if is_cancelled() {
@@ -310,35 +321,43 @@ pub(in crate::commands) fn download_and_insert_e621_post(
     library::ensure_layout(&root)?;
 
     // ── Dedup check (including trashed rows so UNIQUE(source, source_id) is never violated) ──
-    let conn = db::open_reader(&library::db_path(&root))?;
-
-    let exists: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM items WHERE source='e621' AND source_id=?",
-            params![post.id.to_string()],
-            |r: &Row| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-
-    if exists > 0 {
-        return Ok(());
-    }
-
-    if let Some(ref md5) = post.file_md5 {
-        let md5_exists: i64 = conn
+    {
+        let conn = db::open(&library::db_path(&root))?;
+        let existing_row: Option<(i64, Option<String>, String)> = conn
             .query_row(
-                "SELECT COUNT(*) FROM items WHERE md5=? AND trashed_at IS NULL",
-                params![md5],
-                |r: &Row| r.get(0),
+                "SELECT item_id, trashed_at, file_rel FROM items WHERE source='e621' AND source_id=?",
+                params![post.id.to_string()],
+                |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .map_err(|e| e.to_string())?;
+            .ok();
 
-        if md5_exists > 0 {
-            return Ok(());
+        if let Some((existing_id, trashed_at, existing_rel)) = existing_row {
+            if trashed_at.is_none() || !restore_trashed {
+                return Ok(());
+            }
+            if root.join(existing_rel.replace('\\', "/")).is_file() {
+                conn.execute("UPDATE items SET trashed_at = NULL WHERE item_id = ?1", params![existing_id])
+                    .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+            conn.execute("DELETE FROM items WHERE item_id = ?1", params![existing_id])
+                .map_err(|e| e.to_string())?;
+        }
+
+        if let Some(ref md5) = post.file_md5 {
+            let md5_exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM items WHERE md5=? AND trashed_at IS NULL",
+                    params![md5],
+                    |r: &Row| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+
+            if md5_exists > 0 {
+                return Ok(());
+            }
         }
     }
-
-    drop(conn);
 
     // ── Build filename ──
     let primary_artist = sanitize_slug(&pick_primary_artist(&post.tags.artist));

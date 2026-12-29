@@ -442,10 +442,19 @@ pub fn maintenance_start_fa_upgrade(
                         &client,
                         &post_input,
                         Some(&cancel_flag),
+                        true,
                     ) {
                         Ok(_) => {
                             upgraded_file += 1;
                             enriched += 1;
+                        }
+                        Err(e) if e == SYNC_CANCELLED_ERR || cancel_flag.load(Ordering::Relaxed) => {
+                            conn.execute(
+                                "UPDATE items SET trashed_at = NULL WHERE item_id = ?",
+                                params![item_id],
+                            )
+                            .ok();
+                            return Err("Cancelled by user.".into());
                         }
                         Err(e) => {
                             conn.execute(

@@ -110,6 +110,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 | `update-download-progress` | `UpdateDownloadProgress` | `commands/updater.rs` | `useUpdater.ts` |
 | `fa-sync-progress` | `FASyncStatus` | `fa/sync.rs` | `useSyncState.ts` |
 | `fa-auth-updated` | `string \| null` | `fa/sync.rs` | `useSyncState.ts` |
+| `stats-storage-updated` | `StatsStorageUpdate` | `commands/stats.rs` | `StatsTab.tsx` |
 | `app-close-requested` | `string[]` (task names) | `lib.rs` | `FavoritesViewer.tsx` |
 
 ---

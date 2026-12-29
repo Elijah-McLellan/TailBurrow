@@ -3,6 +3,8 @@ import { useEffect } from "react";
 import { VIDEO_EXTENSIONS } from "../constants";
 
 export interface KBShortcutParams {
+  isLocked: boolean;
+  hasCurrentItem: boolean;
   activeTab: string;
   viewerOverlay: boolean;
   feedViewerOverlay: boolean;
@@ -68,6 +70,7 @@ export interface KBShortcutParams {
 export function useKeyboardShortcuts(params: KBShortcutParams): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (params.isLocked) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       if (target && target.tagName === "SELECT") { (target as HTMLElement).blur(); }
@@ -86,12 +89,18 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
         if (params.showImportModal) { params.setShowImportModal(false); return; }
         if (params.viewerOverlay) {
           params.pokeHud();
-          if (document.fullscreenElement) document.exitFullscreen();
+          if (params.isVideo && params.fullscreenVideoRef.current && params.fullscreenVideoRef.current.currentTime > 0) {
+            params.savedVideoTimeRef.current = params.fullscreenVideoRef.current.currentTime;
+          }
+          if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
           params.setViewerOverlay(false);
           return;
         }
         if (params.feedViewerOverlay) {
-          if (document.fullscreenElement) document.exitFullscreen();
+          if (params.feedFullscreenVideoRef.current && params.feedFullscreenVideoRef.current.currentTime > 0) {
+            params.savedFeedVideoTimeRef.current = params.feedFullscreenVideoRef.current.currentTime;
+          }
+          if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
           params.setFeedViewerOverlay(false);
           return;
         }
@@ -182,7 +191,7 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
             else vid.pause();
           }
         }
-        else if (key === "f") {
+        else if (key === "f" && (params.hasCurrentItem || document.fullscreenElement)) {
           e.preventDefault();
           (async () => {
             try {
@@ -205,7 +214,7 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
             }
           })();
         }
-        else if (key === "e") { e.preventDefault(); params.openEditModal(); }
+        else if (key === "e" && params.hasCurrentItem) { e.preventDefault(); params.openEditModal(); }
       }
 
       // Feed shortcuts (single keys only)
@@ -249,6 +258,7 @@ export function useKeyboardShortcuts(params: KBShortcutParams): void {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    params.isLocked, params.hasCurrentItem,
     params.activeTab, params.viewerOverlay, params.feedViewerOverlay,
     params.pokeHud, params.goToPrev, params.goToNext, params.openEditModal,
     params.showSettings, params.showShortcutsModal, params.showEditModal, params.showTrashModal,

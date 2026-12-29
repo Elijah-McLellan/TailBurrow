@@ -422,12 +422,16 @@ export function useLibraryData(
         await invoke("update_item_tags", { itemId: id, tags: currentTags });
       }
     }
-    setItems(prev => prev.map(item => {
-      if (selectedItemIds.has(item.item_id) && !item.tags.includes(tag)) {
-        return { ...item, tags: [...item.tags, tag], tags_general: [...item.tags_general, tag] };
-      }
-      return item;
-    }));
+    setItems(prev => {
+      const next = prev.map(item => {
+        if (selectedItemIds.has(item.item_id) && !item.tags.includes(tag)) {
+          return { ...item, tags: [...item.tags, tag], tags_general: [...item.tags_general, tag] };
+        }
+        return item;
+      });
+      itemsRef.current = next;
+      return next;
+    });
     setBulkTagInput('');
     setShowBulkTagModal(false);
     toast(`Added "${tag}" to ${ids.length} items.`, "success");
@@ -443,22 +447,27 @@ export function useLibraryData(
       const currentTags = (item.tags || []).filter(t => t !== tag);
       await invoke("update_item_tags", { itemId: id, tags: currentTags });
     }
-    setItems(prev => prev.map(item => {
-      if (selectedItemIds.has(item.item_id)) {
-        return {
-          ...item,
-          tags: item.tags.filter(t => t !== tag),
-          tags_general: item.tags_general.filter(t => t !== tag),
-          tags_artist: item.tags_artist.filter(t => t !== tag),
-          tags_character: item.tags_character.filter(t => t !== tag),
-          tags_copyright: item.tags_copyright.filter(t => t !== tag),
-          tags_species: item.tags_species.filter(t => t !== tag),
-          tags_meta: item.tags_meta.filter(t => t !== tag),
-          tags_lore: item.tags_lore.filter(t => t !== tag),
-        };
-      }
-      return item;
-    }));
+    setItems(prev => {
+      const next = prev.map(item => {
+        if (selectedItemIds.has(item.item_id)) {
+          return {
+            ...item,
+            artist: item.artist.filter(t => t !== tag),
+            tags: item.tags.filter(t => t !== tag),
+            tags_general: item.tags_general.filter(t => t !== tag),
+            tags_artist: item.tags_artist.filter(t => t !== tag),
+            tags_character: item.tags_character.filter(t => t !== tag),
+            tags_copyright: item.tags_copyright.filter(t => t !== tag),
+            tags_species: item.tags_species.filter(t => t !== tag),
+            tags_meta: item.tags_meta.filter(t => t !== tag),
+            tags_lore: item.tags_lore.filter(t => t !== tag),
+          };
+        }
+        return item;
+      });
+      itemsRef.current = next;
+      return next;
+    });
     setBulkTagInput('');
     setShowBulkTagModal(false);
     toast(`Removed "${tag}" from ${ids.length} items.`, "success");

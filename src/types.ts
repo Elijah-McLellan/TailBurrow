@@ -238,6 +238,7 @@ export type LibraryDetailedStats = {
   most_tagged: HighlightPost | null;
   cached?: boolean;
   computed_at?: string | null;
+  disk_usage_pending?: boolean;
 };
 
 export type FfmpegStatus = {

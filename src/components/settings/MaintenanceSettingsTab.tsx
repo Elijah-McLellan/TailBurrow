@@ -143,17 +143,21 @@ export function MaintenanceSettingsTab({
     try { await invoke("maintenance_cancel_thumb_backfill"); } catch (e) { console.error(e); }
   }, []);
 
+  useEffect(() => {
+    setHealthReport(null);
+  }, [safeMode]);
+
   const runHealthCheck = useCallback(async () => {
     setRunningHealth(true);
     try {
-      const report = await invoke<LibraryHealthReport>("run_library_health_check");
+      const report = await invoke<LibraryHealthReport>("run_library_health_check", { safeMode });
       setHealthReport(report);
     } catch (e) {
       toast("Health check failed: " + String(e), "error");
     } finally {
       setRunningHealth(false);
     }
-  }, [toast]);
+  }, [safeMode, toast]);
 
   const handleOptimizeDb = useCallback(async () => {
     setOptimizingDb(true);

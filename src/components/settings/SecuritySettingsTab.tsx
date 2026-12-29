@@ -90,22 +90,24 @@ export function SecuritySettingsTab({
             >
               {hasSafePin ? "Update" : "Set"}
             </button>
-            <button
-              onClick={async () => {
-                const pinToVerify = safeCurrentPin || safePinInput;
-                if (!pinToVerify) { toast("Enter current safe PIN to remove.", "error"); return; }
-                try {
-                  await invoke("clear_safe_pin", { pin: pinToVerify });
-                  setSafePinInput('');
-                  setSafeCurrentPin('');
-                  setHasSafePin(false);
-                  toast("Safe mode PIN removed.", "success");
-                } catch (e) { toast(String(e), "error"); }
-              }}
-              className="px-4 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700"
-            >
-              Remove
-            </button>
+            {hasSafePin && (
+              <button
+                onClick={async () => {
+                  const pinToVerify = safeCurrentPin || safePinInput;
+                  if (!pinToVerify) { toast("Enter current safe PIN (or main lock PIN) to remove.", "error"); return; }
+                  try {
+                    await invoke("clear_safe_pin", { pin: pinToVerify });
+                    setSafePinInput('');
+                    setSafeCurrentPin('');
+                    setHasSafePin(false);
+                    toast("Safe mode PIN removed.", "success");
+                  } catch (e) { toast(String(e), "error"); }
+                }}
+                className="px-4 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700"
+              >
+                Remove
+              </button>
+            )}
           </div>
         </div>
       )}

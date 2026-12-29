@@ -224,6 +224,81 @@ pub fn extract_clean_ext(url: &str) -> String {
     }
 }
 
+/// Normalizes FurAffinity human-readable submission dates (e.g. `"Dec 25, 2026 10:00 PM"`,
+/// `"December 5, 2026 09:15 AM"`, `"on Dec 25, 2026 10:00 PM"`) into ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`)
+/// so SQLite `ORDER BY created_at` and Stats year extraction work consistently with e621 posts.
+pub fn parse_fa_date_to_iso(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Already ISO-8601 / RFC3339 (e.g. "2026-12-25T22:00:00Z" or "2026-12-25 22:00:00")
+    if trimmed.len() >= 10
+        && trimmed.is_char_boundary(10)
+        && trimmed[..4].chars().all(|c| c.is_ascii_digit())
+        && trimmed.as_bytes()[4] == b'-'
+        && trimmed.as_bytes()[7] == b'-'
+    {
+        return Some(trimmed.to_string());
+    }
+
+    // Strip optional leading "on " and ordinal suffixes ("25th" -> "25", "1st" -> "1", etc.)
+    let cleaned_prefix = trimmed
+        .strip_prefix("on ")
+        .or_else(|| trimmed.strip_prefix("On "))
+        .unwrap_or(trimmed);
+    let normalized: String = cleaned_prefix
+        .split_whitespace()
+        .map(|tok| {
+            let trailing_comma = tok.ends_with(',');
+            let core = tok.trim_end_matches(',');
+            let stripped = core
+                .strip_suffix("st")
+                .or_else(|| core.strip_suffix("nd"))
+                .or_else(|| core.strip_suffix("rd"))
+                .or_else(|| core.strip_suffix("th"));
+            if let Some(num) = stripped {
+                if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+                    return if trailing_comma {
+                        format!("{},", num)
+                    } else {
+                        num.to_string()
+                    };
+                }
+            }
+            tok.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    const FORMATS: &[&str] = &[
+        "%b %e, %Y %I:%M %p",
+        "%B %e, %Y %I:%M %p",
+        "%b %e, %Y %H:%M",
+        "%B %e, %Y %H:%M",
+        "%b %e %Y %I:%M %p",
+        "%B %e %Y %I:%M %p",
+        "%e %b %Y %I:%M %p",
+        "%e %B %Y %I:%M %p",
+        "%Y-%m-%d %H:%M:%S",
+    ];
+
+    for fmt in FORMATS {
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(&normalized, fmt) {
+            return Some(dt.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        }
+    }
+
+    const DATE_ONLY: &[&str] = &["%b %e, %Y", "%B %e, %Y", "%b %e %Y", "%B %e %Y"];
+    for fmt in DATE_ONLY {
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(&normalized, fmt) {
+            return Some(format!("{}T00:00:00Z", d.format("%Y-%m-%d")));
+        }
+    }
+
+    None
+}
+
 /// Checks downloaded bytes & HTTP Content-Type so HTML error/challenge pages are never saved as media.
 pub fn validate_media_payload(bytes: &[u8], content_type: Option<&str>) -> Result<(), String> {
     if bytes.len() < 32 {
@@ -350,6 +425,23 @@ mod tests {
             extract_clean_ext("https://d.furaffinity.net/art/foo/noext"),
             "jpg"
         );
+    }
+
+    #[test]
+    fn parses_fa_dates_to_iso() {
+        assert_eq!(
+            parse_fa_date_to_iso("Dec 25, 2026 10:00 PM").as_deref(),
+            Some("2026-12-25T22:00:00Z")
+        );
+        assert_eq!(
+            parse_fa_date_to_iso("on December 5th, 2025 09:15 AM").as_deref(),
+            Some("2025-12-05T09:15:00Z")
+        );
+        assert_eq!(
+            parse_fa_date_to_iso("2026-01-02T03:04:05Z").as_deref(),
+            Some("2026-01-02T03:04:05Z")
+        );
+        assert_eq!(parse_fa_date_to_iso("3 hours ago"), None);
     }
 
     #[test]

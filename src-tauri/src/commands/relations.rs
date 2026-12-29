@@ -366,7 +366,7 @@ pub async fn download_e621_post_by_id(app: AppHandle, post_id: i64) -> Result<St
             .timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(|e| e.to_string())?;
-        download_and_insert_e621_post(&app, &client, &input, None)?;
+        download_and_insert_e621_post(&app, &client, &input, None, true)?;
 
         if !pools.is_empty() {
             let _ = tauri::async_runtime::block_on(sync_new_pools_to_cache(&app, &pools));

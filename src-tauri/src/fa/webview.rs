@@ -661,7 +661,13 @@ const JS_EXTRACT_SUBMISSION: &str = r##"
     });
 
     const dateEl = document.querySelector("span.popup_date");
-    const date = dateEl ? (dateEl.getAttribute("title") || dateEl.textContent || "").trim() : "";
+    let date = "";
+    if (dateEl) {
+        const tAttr = (dateEl.getAttribute("title") || "").trim();
+        const tText = (dateEl.textContent || "").trim();
+        // Prefer whichever attribute holds an absolute date with a 4-digit year over relative "3 hours ago"
+        date = /\b(19|20)\d{2}\b/.test(tAttr) ? tAttr : (/\b(19|20)\d{2}\b/.test(tText) ? tText : (tAttr || tText));
+    }
 
     let downloadUrl = "";
     const dlLink = document.querySelector(".download a[href*='d.furaffinity.net'], a[href*='//d.furaffinity.net/art/'], a[href*='https://d.furaffinity.net/art/']");

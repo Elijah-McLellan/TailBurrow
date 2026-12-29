@@ -143,7 +143,12 @@ pub fn verify_safe_pin(pin: String) -> Result<bool, String> {
 pub fn clear_safe_pin(pin: String) -> Result<(), String> {
     let stored = crate::secrets::get_secret("app_safe_hash")?
         .ok_or("No safe PIN configured")?;
-    if !verify_pin_hash(pin.trim(), "tailburrow_safe", &stored) {
+    let trimmed = pin.trim();
+    let matches_safe = !trimmed.is_empty() && verify_pin_hash(trimmed, "tailburrow_safe", &stored);
+    let matches_lock = !trimmed.is_empty()
+        && crate::secrets::get_secret("app_lock_hash")?
+            .is_some_and(|lock_h| verify_pin_hash(trimmed, "tailburrow_lock", &lock_h));
+    if !matches_safe && !matches_lock {
         return Err("Incorrect PIN".into());
     }
     crate::secrets::delete_secret("app_safe_hash")?;

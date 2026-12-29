@@ -20,6 +20,8 @@ pub fn get_config(app: AppHandle) -> Result<config::AppConfig, String> {
 
 #[tauri::command]
 pub fn set_library_root(app: AppHandle, library_root: String) -> Result<Status, String> {
+  // Stop any running background tasks tied to the previous library before switching roots
+  request_cancel_all_background_tasks(&app);
   let root = PathBuf::from(&library_root);
 
   if !root.exists() {

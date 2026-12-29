@@ -48,10 +48,12 @@ interface BackendDiag {
 
 export function DebugOverlay({
   enabled,
+  safeMode,
   onDisable,
   toast,
 }: {
   enabled: boolean;
+  safeMode: boolean;
   onDisable: () => void;
   toast: (msg: string, type?: "info" | "error" | "success") => void;
 }) {
@@ -71,7 +73,7 @@ export function DebugOverlay({
   const refreshBackend = useCallback(async () => {
     setRefreshing(true);
     try {
-      const json = await invoke<string>("get_diagnostic_report");
+      const json = await invoke<string>("get_diagnostic_report", { safeMode });
       setRawReport(json);
       setBackend(JSON.parse(json) as BackendDiag);
     } catch {
@@ -79,7 +81,12 @@ export function DebugOverlay({
     } finally {
       setRefreshing(false);
     }
-  }, []);
+  }, [safeMode]);
+
+  useEffect(() => {
+    setRawReport("");
+    setBackend(null);
+  }, [safeMode]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -183,7 +190,7 @@ export function DebugOverlay({
             type="button"
             onClick={async () => {
               try {
-                const payload = rawReport || (await invoke<string>("get_diagnostic_report"));
+                const payload = rawReport || (await invoke<string>("get_diagnostic_report", { safeMode }));
                 await navigator.clipboard.writeText(payload);
                 toast("Debug snapshot copied to clipboard.", "success");
               } catch (e) {

@@ -121,6 +121,7 @@ export function LibraryPanel({
 
   const hasSelectionRef = useRef(selectedItemIds.size > 0);
   hasSelectionRef.current = selectedItemIds.size > 0;
+  const pendingResumeRef = useRef(false);
 
   // Shared IntersectionObserver for viewport-culling off-screen GridItems so
   // scrolling deep into 30k+ libraries does not accumulate gigabytes of DOM & bitmaps.
@@ -308,7 +309,33 @@ export function LibraryPanel({
                     <video ref={detailVideoRef} key={currentItem.url} src={currentItem.url} controls autoPlay playsInline muted={shouldMuteDetailVideo}
                       className="max-w-full max-h-full object-contain"
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onImageContextMenu(currentItem, e); }}
-                      onLoadedMetadata={(e) => { const vid = e.target as HTMLVideoElement; vid.muted = shouldMuteDetailVideo; if (!shouldMuteDetailVideo) vid.volume = 1.0; if (savedVideoTimeRef.current > 0) { vid.currentTime = savedVideoTimeRef.current; savedVideoTimeRef.current = 0; vid.play().catch(() => {}); } }}
+                      onLoadedMetadata={(e) => {
+                        const vid = e.target as HTMLVideoElement;
+                        vid.muted = shouldMuteDetailVideo;
+                        if (!shouldMuteDetailVideo) vid.volume = 1.0;
+                        if (savedVideoTimeRef.current > 0) {
+                          vid.currentTime = savedVideoTimeRef.current;
+                          savedVideoTimeRef.current = 0;
+                        }
+                        pendingResumeRef.current = !viewerOverlay;
+                        if (!viewerOverlay && vid.paused) {
+                          vid.play().catch(() => {});
+                        }
+                      }}
+                      onCanPlay={(e) => {
+                        const vid = e.target as HTMLVideoElement;
+                        if (pendingResumeRef.current && !viewerOverlay) {
+                          pendingResumeRef.current = false;
+                          if (vid.paused) vid.play().catch(() => {});
+                        }
+                      }}
+                      onSeeked={(e) => {
+                        const vid = e.target as HTMLVideoElement;
+                        if (pendingResumeRef.current && !viewerOverlay) {
+                          pendingResumeRef.current = false;
+                          if (vid.paused) vid.play().catch(() => {});
+                        }
+                      }}
                       onLoadedData={() => setImageLoading(false)} onError={() => setImageLoading(false)}
                       onEnded={(e) => {
                         if (waitForVideoEnd && isSlideshow) {

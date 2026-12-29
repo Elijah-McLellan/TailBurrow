@@ -59,7 +59,7 @@ function FavoritesViewerInner() {
     trashDeltaRef.current?.(delta);
   }, []);
   const lib = useLibraryData(lock.safeMode, toast, handleTrashDelta);
-  const sync = useSyncState(lib.loadData, toast);
+  const sync = useSyncState(lib.loadData, toast, lock.safeMode);
 
   // Persist settings to backend (debounced so resize drags / typing don't flood disk writes)
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -126,7 +126,7 @@ function FavoritesViewerInner() {
     reloadLibrary,
     toast,
   });
-  const comics = useComicsState(lib.itemsPerPage, lib.libraryRoot, lock.safeMode, toast);
+  const comics = useComicsState(lib.itemsPerPage, lib.libraryRoot, lock.safeMode, lock.isLocked, toast);
   const updater = useUpdater(toast);
   const importer = useImportFiles({
     libraryRoot: lib.libraryRoot,
@@ -361,6 +361,7 @@ function FavoritesViewerInner() {
   }, []);
 
   useKeyboardShortcuts({
+    isLocked: lock.isLocked, hasCurrentItem: !!lib.currentItem,
     activeTab, viewerOverlay: playback.viewerOverlay, feedViewerOverlay: feedsState.feedViewerOverlay,
     showSettings, showShortcutsModal, showEditModal: actions.showEditModal, showTrashModal: actions.showTrashModal,
     showAddFeedModal: feedsState.showAddFeedModal, showImportModal: importer.showImportModal,
@@ -399,9 +400,8 @@ function FavoritesViewerInner() {
     selectedFeedPostData: feedsState.selectedFeedPost as unknown as { file: { ext: string } } | null,
   });
 
-  // Maintenance & sync polling
+  // Maintenance & sync polling (keep active across settings tab switches and modal close)
   useEffect(() => {
-    if (settingsTab !== "maintenance") return;
     const anyRunning = sync.deletedCheckStatus?.running || sync.metaUpdateStatus?.running || sync.faUpgradeStatus?.running;
     if (!anyRunning) return;
     const tick = async () => {
@@ -421,7 +421,7 @@ function FavoritesViewerInner() {
     tick();
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
-  }, [settingsTab, sync.deletedCheckStatus?.running, sync.metaUpdateStatus?.running, sync.faUpgradeStatus?.running, lib.loadData]);
+  }, [sync.deletedCheckStatus?.running, sync.metaUpdateStatus?.running, sync.faUpgradeStatus?.running, lib.loadData]);
 
   useEffect(() => {
     if (!showSettings && !sync.syncStatus?.running) return;
@@ -483,24 +483,64 @@ function FavoritesViewerInner() {
     const dir = await openDialog({ directory: true, multiple: false });
     if (!dir || Array.isArray(dir)) return;
     await invoke("set_library_root", { libraryRoot: dir });
-    await lib.refreshLibraryRoot();
+    lock.setSafeMode(false);
+    const locked = await invoke<boolean>("has_app_lock").catch(() => false);
+    lock.setHasLock(locked);
+    if (locked) {
+      setShowSettings(false);
+      lock.setIsLockedTrue();
+    } else {
+      lock.setIsLocked(false);
+      lock.setGlobalMute(false);
+    }
+    lib.loadRequestIdRef.current++;
+    lib.setItems([]);
+    lib.itemsRef.current = [];
+    lib.setCurrentIndex(0);
+    lib.setTotalDatabaseItems(0);
+    lib.setLibraryDetailOpen(false);
+    lib.setCurrentPostPools([]);
+    lib.setSelectedItemIds(new Set());
+    actions.setTrashedItems([]);
+    actions.setTrashCount(0);
     comics.resetComics();
     feedsState.resetFeeds(false);
     sync.setE621CredInfo({ username: null, has_api_key: false });
     sync.setApiUsername(""); sync.setApiKey("");
     sync.setFaCredsSet(false); sync.setFaUsername(null); sync.setFaTargetUsername("");
+    sync.setTwitterCredsSet(false);
     sync.setCredWarned(false); sync.setCredScreenDismissed(false);
+    await lib.refreshLibraryRoot();
+    try {
+      const settingsJson = await invoke<string>("load_app_settings");
+      const saved = JSON.parse(settingsJson || "{}");
+      if (saved["grid_columns"]) { lib.setGridColumns(Number(saved["grid_columns"])); localStorage.setItem("grid_columns", saved["grid_columns"]); }
+      if (saved["preferred_sort_order"]) { lib.setSortOrder(saved["preferred_sort_order"]); localStorage.setItem("preferred_sort_order", saved["preferred_sort_order"]); }
+      if (saved["items_per_page"]) { lib.setItemsPerPage(Number(saved["items_per_page"])); localStorage.setItem("items_per_page", saved["items_per_page"]); }
+      if (saved["blacklist_tags"] !== undefined) { setBlacklist(saved["blacklist_tags"]); localStorage.setItem("blacklist_tags", saved["blacklist_tags"]); }
+      if (saved["feed_detail_width"]) { feedsState.setFeedDetailWidth(Number(saved["feed_detail_width"])); localStorage.setItem("feed_detail_width", saved["feed_detail_width"]); }
+      if (saved["library_detail_width"]) { lib.setLibraryDetailWidth(Number(saved["library_detail_width"])); localStorage.setItem("library_detail_width", saved["library_detail_width"]); }
+      if (saved["e621_feeds"]) localStorage.setItem("e621_feeds", saved["e621_feeds"]);
+    } catch { /* ignore */ }
+    feedsState.loadFeeds();
     await sync.refreshE621CredInfo();
     await sync.refreshFaCreds();
     await sync.refreshTwitterCreds();
     await invoke("auto_clean_trash").catch(() => {});
-    await lib.loadData(false);
-    try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache", { safeMode: lock.safeMode }); if (cachedPools?.length) comics.setPools(cachedPools); } catch { /* ignore */ }
-    invoke<number>("get_trash_count", { safeMode: lock.safeMode }).then(actions.setTrashCount).catch(() => {});
-  }, [lib, sync, comics, feedsState, actions, lock.safeMode]);
+    if (!locked) {
+      await lib.loadData(false, { resetView: true });
+      try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache", { safeMode: false }); if (cachedPools?.length) comics.setPools(cachedPools); } catch { /* ignore */ }
+      invoke<number>("get_trash_count", { safeMode: false }).then(actions.setTrashCount).catch(() => {});
+    }
+  }, [lib, sync, comics, feedsState, actions, lock]);
 
   const unloadLibrary = useCallback(async () => {
     await invoke("clear_library_root");
+    lock.setHasLock(false);
+    lock.setSafeMode(false);
+    lock.setIsLocked(false);
+    lock.setGlobalMute(false);
+    lib.loadRequestIdRef.current++;
     lib.setLibraryRoot(""); lib.setItems([]); lib.itemsRef.current = [];
     lib.setCurrentIndex(0); lib.setTotalDatabaseItems(0);
     lib.setLibraryDetailOpen(false); lib.setCurrentPostPools([]); lib.setSelectedItemIds(new Set());
@@ -512,7 +552,7 @@ function FavoritesViewerInner() {
     sync.setFaCredsSet(false); sync.setFaUsername(null); sync.setFaTargetUsername("");
     sync.setTwitterCredsSet(false);
     sync.setCredWarned(false); sync.setCredScreenDismissed(false);
-  }, [lib, sync, comics, feedsState, actions]);
+  }, [lib, sync, comics, feedsState, actions, lock]);
 
   const resetLibrarySearch = useCallback(() => {
     lib.setSearchTags("");
@@ -911,7 +951,8 @@ function FavoritesViewerInner() {
       />
 
       <DebugOverlay
-        enabled={debugOverlayEnabled && !playback.viewerOverlay && !feedsState.feedViewerOverlay}
+        enabled={debugOverlayEnabled && !lock.isLocked && !playback.viewerOverlay && !feedsState.feedViewerOverlay}
+        safeMode={lock.safeMode}
         onDisable={async () => {
           setDebugOverlayEnabled(false);
           try { await invoke("set_diagnostics_enabled", { enabled: false }); } catch { /* ignore */ }

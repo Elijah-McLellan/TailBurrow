@@ -233,7 +233,7 @@ pub fn e621_sync_start(
             let mut st = state2.lock().map_err(|_| "Sync state lock poisoned")?;
             st.status.new_attempted += 1;
           }
-          match download_and_insert_e621_post(&app2, &download_client, &post_input, Some(&cancel_flag)) {
+          match download_and_insert_e621_post(&app2, &download_client, &post_input, Some(&cancel_flag), false) {
             Ok(_) => {
               for &pid in &post_input.pools {
                 discovered_pool_ids.insert(pid);

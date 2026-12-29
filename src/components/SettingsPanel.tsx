@@ -74,6 +74,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
             {settingsTab === "stats" && (
               <StatsTab
                 safeMode={safeMode}
+                libraryRoot={props.libraryRoot}
                 onSearchTag={(tag) => {
                   setShowSettings(false);
                   onStatsSearchTag(tag);

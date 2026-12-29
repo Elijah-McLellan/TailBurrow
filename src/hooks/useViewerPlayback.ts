@@ -180,52 +180,69 @@ export function useViewerPlayback(opts: {
     return () => { images.forEach((img) => { img.onload = null; img.onerror = null; img.src = "data:,"; }); };
   }, [currentIndex, itemCount, items, libraryDetailOpen, viewerOverlay]);
 
-  // Autoscroll animation loop
+  // Autoscroll animation loop with fractional pixel accumulator (smooth at low speeds & high-refresh displays)
   useEffect(() => {
     if (!autoscroll) return;
     let frameId: number;
     let lastTime = performance.now();
+    let remainder = 0;
     const scroll = (now: number) => {
-      const delta = (now - lastTime) / 16.667;
+      const delta = Math.min(4, Math.max(0, (now - lastTime) / 16.667));
       lastTime = now;
-      if (!autoscrollTargetRef.current) {
+      if (!autoscrollTargetRef.current || !document.contains(autoscrollTargetRef.current)) {
+        autoscrollTargetRef.current = null;
         const candidates = document.querySelectorAll(".overflow-y-auto");
         for (const el of candidates) {
           if (el.scrollHeight > el.clientHeight) { autoscrollTargetRef.current = el as HTMLElement; break; }
         }
       }
-      if (autoscrollTargetRef.current) autoscrollTargetRef.current.scrollBy(0, Math.round(autoscrollSpeed * delta));
-      else window.scrollBy(0, Math.round(autoscrollSpeed * delta));
+      remainder += autoscrollSpeed * delta;
+      const step = Math.trunc(remainder);
+      if (step >= 1) {
+        remainder -= step;
+        if (autoscrollTargetRef.current) autoscrollTargetRef.current.scrollBy(0, step);
+        else window.scrollBy(0, step);
+      }
       frameId = requestAnimationFrame(scroll);
     };
     frameId = requestAnimationFrame(scroll);
     return () => { cancelAnimationFrame(frameId); autoscrollTargetRef.current = null; };
   }, [autoscroll, autoscrollSpeed, activeTab]);
 
-  // Sync video position when exiting browser fullscreen
+  // Sync video position and resume playback cleanly when exiting browser fullscreen
   useEffect(() => {
     const handler = () => {
       if (!document.fullscreenElement) {
-        if (viewerOverlay && fullscreenVideoRef.current && isVideo) savedVideoTimeRef.current = fullscreenVideoRef.current.currentTime;
-        if (feedViewerOverlay && feedFullscreenVideoRef.current) savedFeedVideoTimeRef.current = feedFullscreenVideoRef.current.currentTime;
+        if (viewerOverlay && fullscreenVideoRef.current && isVideo && fullscreenVideoRef.current.currentTime > 0) {
+          savedVideoTimeRef.current = fullscreenVideoRef.current.currentTime;
+        }
+        if (feedViewerOverlay && feedFullscreenVideoRef.current && feedFullscreenVideoRef.current.currentTime > 0) {
+          savedFeedVideoTimeRef.current = feedFullscreenVideoRef.current.currentTime;
+        }
         if (viewerOverlay) setViewerOverlay(false);
         if (feedViewerOverlay) setFeedViewerOverlay(false);
         if (isVideo) {
           setTimeout(() => {
-            if (detailVideoRef.current) {
-              if (savedVideoTimeRef.current > 0) { detailVideoRef.current.currentTime = savedVideoTimeRef.current; savedVideoTimeRef.current = 0; }
-              detailVideoRef.current.play().catch(() => {});
+            const vid = detailVideoRef.current;
+            if (!vid) return;
+            if (savedVideoTimeRef.current > 0 && vid.readyState >= 1) {
+              vid.currentTime = savedVideoTimeRef.current;
+              savedVideoTimeRef.current = 0;
             }
-          }, 300);
+            if (vid.paused) vid.play().catch(() => {});
+          }, 150);
         }
         const isFeedVideo = !!selectedFeedPost && VIDEO_EXTENSIONS.includes((selectedFeedPost.file.ext || "").toLowerCase());
         if (isFeedVideo) {
           setTimeout(() => {
-            if (feedDetailVideoRef.current) {
-              if (savedFeedVideoTimeRef.current > 0) { feedDetailVideoRef.current.currentTime = savedFeedVideoTimeRef.current; savedFeedVideoTimeRef.current = 0; }
-              feedDetailVideoRef.current.play().catch(() => {});
+            const vid = feedDetailVideoRef.current;
+            if (!vid) return;
+            if (savedFeedVideoTimeRef.current > 0 && vid.readyState >= 1) {
+              vid.currentTime = savedFeedVideoTimeRef.current;
+              savedFeedVideoTimeRef.current = 0;
             }
-          }, 300);
+            if (vid.paused) vid.play().catch(() => {});
+          }, 150);
         }
       }
     };

@@ -93,7 +93,11 @@ pub fn clear_diagnostic_data() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_diagnostic_report(app: AppHandle) -> Result<String, String> {
+pub async fn get_diagnostic_report(
+    app: AppHandle,
+    safe_mode: Option<bool>,
+) -> Result<String, String> {
+    let safe_only = safe_mode.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let enabled = DIAGNOSTICS_ENABLED.load(Ordering::Relaxed);
         let cpus = std::thread::available_parallelism()
@@ -113,20 +117,46 @@ pub async fn get_diagnostic_report(app: AppHandle) -> Result<String, String> {
         }
         let ffmpeg_ok = ffmpeg_cmd.status().map(|s| s.success()).unwrap_or(false);
 
+        let safe_and = if safe_only { " AND rating = 's'" } else { "" };
         let db_summary = match open_reader_for_app(&app) {
             Ok((root, conn)) => {
                 let items: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM items WHERE trashed_at IS NULL", [], |r| r.get(0))
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM items WHERE trashed_at IS NULL{}", safe_and),
+                        [],
+                        |r| r.get(0),
+                    )
                     .unwrap_or(0);
                 let trashed: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM items WHERE trashed_at IS NOT NULL", [], |r| r.get(0))
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM items WHERE trashed_at IS NOT NULL{}", safe_and),
+                        [],
+                        |r| r.get(0),
+                    )
                     .unwrap_or(0);
-                let tags: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))
-                    .unwrap_or(0);
-                let pools: i64 = conn
-                    .query_row("SELECT COUNT(DISTINCT pool_id) FROM post_pools", [], |r| r.get(0))
-                    .unwrap_or(0);
+                let tags: i64 = if safe_only {
+                    conn.query_row(
+                        "SELECT COUNT(DISTINCT it.tag_id) FROM item_tags it JOIN items i ON i.item_id = it.item_id WHERE i.trashed_at IS NULL AND i.rating = 's'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0)
+                } else {
+                    conn.query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))
+                        .unwrap_or(0)
+                };
+                let pools: i64 = if safe_only {
+                    conn.query_row(
+                        "SELECT COUNT(DISTINCT pp.pool_id) FROM post_pools pp JOIN items i ON i.source='e621' AND i.source_id = pp.source_id WHERE i.trashed_at IS NULL AND i.rating = 's' \
+                         AND pp.pool_id NOT IN (SELECT DISTINCT pp2.pool_id FROM post_pools pp2 JOIN items i2 ON i2.source='e621' AND i2.source_id = pp2.source_id WHERE i2.trashed_at IS NULL AND COALESCE(i2.rating, 'e') != 's')",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0)
+                } else {
+                    conn.query_row("SELECT COUNT(DISTINCT pool_id) FROM post_pools", [], |r| r.get(0))
+                        .unwrap_or(0)
+                };
                 drop(conn);
                 let db_bytes = fs::metadata(library::db_path(&root))
                     .map(|m| m.len())

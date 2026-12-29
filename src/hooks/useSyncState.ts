@@ -143,6 +143,7 @@ async function waitForSync<T extends { running: boolean }>(get: () => Promise<T>
 export function useSyncState(
   loadData: (append: boolean) => Promise<void>,
   toast: (message: string, type?: "info" | "error" | "success") => void,
+  safeMode = false,
 ): UseSyncStateReturn {
 
   // e621
@@ -265,10 +266,15 @@ export function useSyncState(
     await refreshSyncStatus();
   }, [refreshSyncStatus]);
 
+  useEffect(() => {
+    setUnavailableList([]);
+    setShowUnavailable(false);
+  }, [safeMode]);
+
   const loadUnavailable = useCallback(async () => {
-    setUnavailableList(await invoke<UnavailableDto[]>("e621_unavailable_list", { limit: 200 }));
+    setUnavailableList(await invoke<UnavailableDto[]>("e621_unavailable_list", { limit: 200, safeMode }));
     setShowUnavailable(true);
-  }, []);
+  }, [safeMode]);
 
   const clearUnavailable = useCallback(async () => {
     try {

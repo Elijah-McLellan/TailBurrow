@@ -37,14 +37,15 @@ struct HealthDbSnapshot {
     duplicate_extra_files: u64,
 }
 
-fn query_health_db_snapshot(conn: &Connection) -> Result<HealthDbSnapshot, String> {
+fn query_health_db_snapshot(conn: &Connection, safe_only: bool) -> Result<HealthDbSnapshot, String> {
     let integrity_msg: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap_or_else(|e| format!("Integrity check error: {e}"));
     let db_integrity_ok = integrity_msg.eq_ignore_ascii_case("ok");
 
+    let safe_where = if safe_only { " WHERE rating = 's'" } else { "" };
     let mut items_stmt = conn
-        .prepare("SELECT item_id, source_id, file_rel, trashed_at FROM items")
+        .prepare(&format!("SELECT item_id, source_id, file_rel, trashed_at FROM items{}", safe_where))
         .map_err(|e| e.to_string())?;
     let rows: Vec<(i64, String, String, Option<String>)> = items_stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
@@ -53,9 +54,13 @@ fn query_health_db_snapshot(conn: &Connection) -> Result<HealthDbSnapshot, Strin
         .collect();
     drop(items_stmt);
 
+    let safe_and = if safe_only { " AND rating = 's'" } else { "" };
     let (duplicate_md5_groups, duplicate_extra_files): (u64, u64) = conn
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(c - 1), 0) FROM (SELECT COUNT(*) AS c FROM items WHERE trashed_at IS NULL AND md5 IS NOT NULL AND md5 != '' GROUP BY md5 HAVING c > 1)",
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(c - 1), 0) FROM (SELECT COUNT(*) AS c FROM items WHERE trashed_at IS NULL AND md5 IS NOT NULL AND md5 != ''{} GROUP BY md5 HAVING c > 1)",
+                safe_and
+            ),
             [],
             |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
         )
@@ -73,6 +78,7 @@ fn query_health_db_snapshot(conn: &Connection) -> Result<HealthDbSnapshot, Strin
 fn finish_library_health_fs(
     snap: HealthDbSnapshot,
     root: &std::path::Path,
+    safe_only: bool,
 ) -> Result<LibraryHealthReport, String> {
     let mut total_items = 0u64;
     let mut trashed_items = 0u64;
@@ -108,19 +114,22 @@ fn finish_library_health_fs(
         }
     }
 
-    // Walk media/ to detect orphaned files not referenced in db.sqlite
+    // Walk media/ to detect orphaned files not referenced in db.sqlite.
+    // In Safe Mode, skip reporting raw orphan counts so hidden non-safe files aren't misclassified as orphans.
     let mut orphaned_files_count = 0u64;
     let mut orphaned_bytes = 0u64;
-    let media_dir = root.join("media");
-    if let Ok(entries) = fs::read_dir(&media_dir) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let rel = format!("media/{}", name);
-                    if !tracked_rels.contains(&rel) {
-                        orphaned_files_count += 1;
-                        orphaned_bytes = orphaned_bytes.saturating_add(meta.len());
+    if !safe_only {
+        let media_dir = root.join("media");
+        if let Ok(entries) = fs::read_dir(&media_dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let rel = format!("media/{}", name);
+                        if !tracked_rels.contains(&rel) {
+                            orphaned_files_count += 1;
+                            orphaned_bytes = orphaned_bytes.saturating_add(meta.len());
+                        }
                     }
                 }
             }
@@ -152,18 +161,22 @@ pub(in crate::commands) fn compute_library_health(
     conn: &Connection,
     root: &std::path::Path,
 ) -> Result<LibraryHealthReport, String> {
-    let snap = query_health_db_snapshot(conn)?;
-    finish_library_health_fs(snap, root)
+    let snap = query_health_db_snapshot(conn, false)?;
+    finish_library_health_fs(snap, root, false)
 }
 
 #[tauri::command]
-pub async fn run_library_health_check(app: AppHandle) -> Result<LibraryHealthReport, String> {
+pub async fn run_library_health_check(
+    app: AppHandle,
+    safe_mode: Option<bool>,
+) -> Result<LibraryHealthReport, String> {
+    let safe_only = safe_mode.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let (root, conn) = open_reader_for_app(&app)?;
-        let snap = query_health_db_snapshot(&conn)?;
+        let snap = query_health_db_snapshot(&conn, safe_only)?;
         // Drop the SQLite connection BEFORE walking the filesystem
         drop(conn);
-        finish_library_health_fs(snap, &root)
+        finish_library_health_fs(snap, &root, safe_only)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -523,11 +536,14 @@ pub async fn remove_missing_db_entries(app: AppHandle) -> Result<u32, String> {
 enum OrphanDuplicateAction {
     Removed,
     Relinked,
+    SkippedVariant,
 }
 
-/// Resolves an untracked file in `media/` that matches an existing DB item (by MD5 or `source_id`).
-/// - If the tracked item's file is missing on disk, re-links the DB row to this orphan file.
-/// - If the tracked item's file already exists at a different path, removes the redundant orphan copy.
+/// Resolves an untracked file in `media/` that matches an existing DB item (by exact MD5 or `source_id`).
+/// - If the tracked item's file is missing on disk, re-links the DB row to this orphan file and updates `md5`/`ext`.
+/// - If the tracked item's file exists AND `allow_delete_if_exists` is true (exact byte-identical MD5 match), removes the duplicate copy.
+/// - If `allow_delete_if_exists` is false (approximate IQDB match with different MD5), never deletes the distinct file.
+#[allow(clippy::too_many_arguments)]
 fn reconcile_duplicate_orphan(
     conn: &Connection,
     root: &std::path::Path,
@@ -536,18 +552,23 @@ fn reconcile_duplicate_orphan(
     orphan_rel: &str,
     md5_hex: &str,
     ext: &str,
+    allow_delete_if_exists: bool,
 ) -> Result<OrphanDuplicateAction, String> {
     let existing_norm = existing_file_rel.replace('\\', "/");
     let existing_abs = root.join(&existing_norm);
     let orphan_abs = root.join(orphan_rel);
 
     if existing_abs != orphan_abs && existing_abs.is_file() {
-        fs::remove_file(&orphan_abs)
-            .map_err(|e| format!("Failed to remove duplicate orphan {}: {e}", orphan_rel))?;
-        Ok(OrphanDuplicateAction::Removed)
+        if allow_delete_if_exists {
+            fs::remove_file(&orphan_abs)
+                .map_err(|e| format!("Failed to remove duplicate orphan {}: {e}", orphan_rel))?;
+            Ok(OrphanDuplicateAction::Removed)
+        } else {
+            Ok(OrphanDuplicateAction::SkippedVariant)
+        }
     } else {
         conn.execute(
-            "UPDATE items SET file_rel = ?1, md5 = COALESCE(NULLIF(md5, ''), ?2), ext = COALESCE(NULLIF(ext, ''), ?3) WHERE item_id = ?4",
+            "UPDATE items SET file_rel = ?1, md5 = ?2, ext = CASE WHEN ?3 != '' THEN ?3 ELSE ext END WHERE item_id = ?4",
             params![orphan_rel, md5_hex, ext, existing_item_id],
         )
         .map_err(|e| e.to_string())?;
@@ -652,6 +673,7 @@ pub fn maintenance_start_orphan_import(
             let mut imported_local = 0u32;
             let mut removed_dups = 0u32;
             let mut relinked_existing = 0u32;
+            let mut skipped_variants = 0u32;
             let mut errors = 0u32;
             let mut cancelled = false;
             let mut discovered_pools: std::collections::HashSet<i64> = std::collections::HashSet::new();
@@ -707,12 +729,14 @@ pub fn maintenance_start_orphan_import(
                         &rel,
                         &md5_hex,
                         &ext,
+                        true,
                     ) {
                         Ok(OrphanDuplicateAction::Removed) => removed_dups += 1,
                         Ok(OrphanDuplicateAction::Relinked) => {
                             let _ = generate_thumbnail_sync(&root, &rel);
                             relinked_existing += 1;
                         }
+                        Ok(OrphanDuplicateAction::SkippedVariant) => skipped_variants += 1,
                         Err(_) => errors += 1,
                     }
                     continue;
@@ -720,9 +744,11 @@ pub fn maintenance_start_orphan_import(
 
                 // Try matching on e621: 1) exact MD5 lookup, 2) IQDB reverse image search
                 let mut matched_post: Option<serde_json::Value> = None;
+                let mut matched_by_md5 = false;
                 if let Some((ref username, ref api_key)) = creds {
                     if let Ok(Some(p)) = find_e621_by_md5(&client, username, api_key, &md5_hex) {
                         matched_post = Some(p);
+                        matched_by_md5 = true;
                     } else if !cancel_flag.load(Ordering::Relaxed) {
                         if let Ok(Some(p)) = find_e621_by_iqdb(&client, username, api_key, &abs_path, Some(&cancel_flag)) {
                             matched_post = Some(p);
@@ -750,8 +776,8 @@ pub fn maintenance_start_orphan_import(
                     };
 
                     if let Some((existing_id, existing_rel)) = existing_by_id {
-                        // This orphan matches an e621 post already tracked in items (active or trashed);
-                        // either re-link it if the tracked file is missing, or delete the duplicate copy.
+                        // Only delete if exact MD5 matched; approximate IQDB hits with a different MD5
+                        // may be higher-res/alt variants and must never be silently deleted.
                         match reconcile_duplicate_orphan(
                             &conn,
                             &root,
@@ -760,12 +786,14 @@ pub fn maintenance_start_orphan_import(
                             &rel,
                             &md5_hex,
                             &ext,
+                            matched_by_md5,
                         ) {
                             Ok(OrphanDuplicateAction::Removed) => removed_dups += 1,
                             Ok(OrphanDuplicateAction::Relinked) => {
                                 let _ = generate_thumbnail_sync(&root, &rel);
                                 relinked_existing += 1;
                             }
+                            Ok(OrphanDuplicateAction::SkippedVariant) => skipped_variants += 1,
                             Err(_) => errors += 1,
                         }
                         continue;
@@ -889,6 +917,9 @@ pub fn maintenance_start_orphan_import(
                     if removed_dups == 1 { "file" } else { "files" }
                 ));
             }
+            if skipped_variants > 0 {
+                parts.push(format!("{} kept (visual match with different MD5)", skipped_variants));
+            }
             if errors > 0 {
                 parts.push(format!("{} errors", errors));
             }
@@ -949,19 +980,37 @@ mod tests {
             "media/orphan_dup.png",
             "abc123",
             "png",
+            true,
         )
         .unwrap();
         assert_eq!(action1, OrphanDuplicateAction::Removed);
         assert!(tracked.is_file());
         assert!(!dup_orphan.exists());
 
-        // Case 2: tracked file is missing on disk -> DB row is relinked to orphan file
+        // Case 1b: IQDB visual match with different MD5 -> never delete distinct file
+        let variant_orphan = base.join("media").join("variant.png");
+        fs::write(&variant_orphan, b"different-variant-bytes").unwrap();
+        let action_var = reconcile_duplicate_orphan(
+            &conn,
+            &base,
+            id1,
+            "media/existing.png",
+            "media/variant.png",
+            "zzz999",
+            "png",
+            false,
+        )
+        .unwrap();
+        assert_eq!(action_var, OrphanDuplicateAction::SkippedVariant);
+        assert!(variant_orphan.is_file());
+
+        // Case 2: tracked file is missing on disk -> DB row is relinked and md5/ext updated
         let relink_orphan = base.join("media").join("recovered.png");
         fs::write(&relink_orphan, b"recovered-bytes").unwrap();
 
         conn.execute(
             "INSERT INTO items(source, source_id, md5, file_rel, ext, rating, added_at)
-             VALUES('e621', '200', 'def456', 'media/missing.png', 'png', 's', '2026-01-01T00:00:00Z')",
+             VALUES('e621', '200', 'oldmd5', 'media/missing.jpg', 'jpg', 's', '2026-01-01T00:00:00Z')",
             [],
         )
         .unwrap();
@@ -971,18 +1020,23 @@ mod tests {
             &conn,
             &base,
             id2,
-            "media/missing.png",
+            "media/missing.jpg",
             "media/recovered.png",
             "def456",
             "png",
+            false,
         )
         .unwrap();
         assert_eq!(action2, OrphanDuplicateAction::Relinked);
         assert!(relink_orphan.is_file());
-        let new_rel: String = conn
-            .query_row("SELECT file_rel FROM items WHERE item_id = ?1", params![id2], |r| r.get(0))
+        let (new_rel, new_md5, new_ext): (String, String, String) = conn
+            .query_row("SELECT file_rel, md5, ext FROM items WHERE item_id = ?1", params![id2], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .unwrap();
         assert_eq!(new_rel, "media/recovered.png");
+        assert_eq!(new_md5, "def456");
+        assert_eq!(new_ext, "png");
 
         let _ = fs::remove_dir_all(&base);
     }

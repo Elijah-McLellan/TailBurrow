@@ -103,6 +103,7 @@ export function useItemActions(opts: {
           const tags_general = editingTags.filter((t) => !categorized.has(t));
           return {
             ...item,
+            artist: tags_artist,
             tags: editingTags,
             tags_artist,
             tags_copyright,

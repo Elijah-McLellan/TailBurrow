@@ -128,6 +128,13 @@ export function ComicsPanel({
 
     const container = comicContainerRef.current;
     if (!container) return;
+
+    // Proactively load more comic pages when nearing the bottom (covers autoscroll + fast scroll)
+    const remainingPx = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (remainingPx < 1800 && poolPosts.length < poolPostsTotal && !poolPostsLoadingMore) {
+      loadMorePoolPosts();
+    }
+
     const midY = container.getBoundingClientRect().top + container.clientHeight * 0.35;
 
     let closestIdx = currentPageIndex;
@@ -148,6 +155,8 @@ export function ComicsPanel({
     readingMode,
     poolPosts.length,
     poolPostsTotal,
+    poolPostsLoadingMore,
+    loadMorePoolPosts,
     currentPageIndex,
     comicContainerRef,
     updateCurrentPage,

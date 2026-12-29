@@ -1,6 +1,7 @@
 /** Settings -> Stats dashboard showing library charts, top artists, unusual tags, and cache size. */
 import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
   HardDrive,
@@ -186,9 +187,11 @@ function RankedBars({
 
 export function StatsTab({
   safeMode,
+  libraryRoot,
   onSearchTag,
 }: {
   safeMode: boolean;
+  libraryRoot: string;
   onSearchTag: (tag: string) => void;
 }) {
   const [stats, setStats] = useState<LibraryDetailedStats | null>(null);
@@ -209,11 +212,41 @@ export function StatsTab({
     } finally {
       setLoading(false);
     }
-  }, [safeMode]);
+  }, [safeMode, libraryRoot]);
 
   useEffect(() => {
+    setStats(null);
     loadStats(false);
   }, [loadStats]);
+
+  // Receive non-blocking HDD disk-size updates once the background scan finishes
+  useEffect(() => {
+    let active = true;
+    const unlistenPromise = listen<{
+      safe_mode: boolean;
+      library_root: string;
+      media_bytes: number;
+      thumb_cache_bytes: number;
+      remote_cache_bytes: number;
+    }>("stats-storage-updated", (event) => {
+      if (!active || event.payload.safe_mode !== safeMode || event.payload.library_root !== libraryRoot) return;
+      setStats((prev) =>
+        prev
+          ? {
+              ...prev,
+              media_bytes: event.payload.media_bytes,
+              thumb_cache_bytes: event.payload.thumb_cache_bytes,
+              remote_cache_bytes: event.payload.remote_cache_bytes,
+              disk_usage_pending: false,
+            }
+          : prev,
+      );
+    });
+    return () => {
+      active = false;
+      unlistenPromise.then((fn) => fn()).catch(() => {});
+    };
+  }, [safeMode, libraryRoot]);
 
   if (loading && !stats) {
     return (
@@ -286,11 +319,17 @@ export function StatsTab({
         <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3">
           <div className="flex items-center justify-between text-[#9e98aa] text-[11px] mb-1">
             <span>Storage</span>
-            <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+            {stats.disk_usage_pending ? (
+              <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
+            ) : (
+              <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+            )}
           </div>
-          <div className="text-xl font-bold text-white font-mono">{formatBytes(stats.media_bytes)}</div>
+          <div className="text-xl font-bold text-white font-mono">
+            {stats.disk_usage_pending && stats.media_bytes === 0 ? "Scanning…" : formatBytes(stats.media_bytes)}
+          </div>
           <div className="text-[10px] text-[#6f6a80] mt-1">
-            Cache: {formatBytes(totalCacheBytes)}
+            {stats.disk_usage_pending ? "Updating disk usage…" : `Cache: ${formatBytes(totalCacheBytes)}`}
           </div>
         </div>
 
