@@ -546,3 +546,228 @@ pub async fn e621_unfavorite(post_id: i64) -> Result<Status, String> {
     Ok(Status { ok: true, message: "Unfavorited".into() })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct E621TagSubscription {
+    pub id: i64,
+    pub tag_id: i64,
+    pub tag_name: String,
+    #[serde(default)]
+    pub category: i64,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct E621FollowResult {
+    pub subscription: Option<E621TagSubscription>,
+    pub already_followed: bool,
+    pub resolved_tag: String,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TagSubSkipped {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TagSubCreateResponse {
+    #[serde(default)]
+    added: Vec<E621TagSubscription>,
+    #[serde(default)]
+    skipped: Vec<TagSubSkipped>,
+}
+
+const FOLLOW_ARTIST_DENY_LIST: &[&str] = &[
+    "conditional_dnp",
+    "avoid_posting",
+    "sound_warning",
+    "unknown_artist",
+    "epilepsy_warning",
+    "third-party_edit",
+    "anonymous_artist",
+];
+
+fn normalize_artist_tag_for_follow(raw: &str) -> Result<String, String> {
+    let normalized = raw
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_");
+    if normalized.is_empty() {
+        return Err("Artist tag cannot be empty.".into());
+    }
+    if FOLLOW_ARTIST_DENY_LIST.contains(&normalized.as_str()) {
+        return Err(format!("'{}' is not a followable artist tag.", normalized));
+    }
+    Ok(normalized)
+}
+
+fn parse_tag_sub_create_json(
+    requested: &str,
+    body: &str,
+) -> Result<E621FollowResult, String> {
+    let parsed: TagSubCreateResponse = serde_json::from_str(body)
+        .map_err(|e| format!("Unexpected response from e621 tag subscriptions: {e}"))?;
+
+    if let Some(sub) = parsed.added.into_iter().next() {
+        let resolved = sub.tag_name.clone();
+        let message = if resolved.eq_ignore_ascii_case(requested) {
+            format!("Following {}", resolved)
+        } else {
+            format!("Following {} (resolved from {})", resolved, requested)
+        };
+        return Ok(E621FollowResult {
+            subscription: Some(sub),
+            already_followed: false,
+            resolved_tag: resolved,
+            message,
+        });
+    }
+
+    if let Some(skip) = parsed.skipped.into_iter().next() {
+        let reason_lower = skip.reason.to_lowercase();
+        let name = if skip.name.is_empty() { requested.to_string() } else { skip.name };
+        if reason_lower.contains("already") {
+            return Ok(E621FollowResult {
+                subscription: None,
+                already_followed: true,
+                resolved_tag: name.clone(),
+                message: format!("Already following {}", name),
+            });
+        }
+        return Err(format!("Could not follow '{}': {}", name, skip.reason));
+    }
+
+    Err(format!("e621 did not add subscription for '{}'.", requested))
+}
+
+#[tauri::command]
+pub async fn e621_list_tag_subscriptions() -> Result<Vec<E621TagSubscription>, String> {
+    let (username, api_key) = load_e621_creds()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let resp = client
+        .get("https://e621.net/tag_subscriptions.json")
+        .basic_auth(username, Some(api_key))
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (subscriptions)"))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch e621 subscriptions: {e}"))?;
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err("e621 credentials required to load followed artists.".into());
+    }
+    if !status.is_success() {
+        return Err(format!("Failed to load e621 subscriptions: HTTP {}", status));
+    }
+
+    let subs: Vec<E621TagSubscription> = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse e621 subscriptions: {e}"))?;
+    Ok(subs)
+}
+
+#[tauri::command]
+pub async fn e621_follow_artist(tag_name: String) -> Result<E621FollowResult, String> {
+    let normalized = normalize_artist_tag_for_follow(&tag_name)?;
+    let (username, api_key) = load_e621_creds()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let resp = client
+        .post("https://e621.net/tag_subscriptions.json")
+        .basic_auth(username, Some(api_key))
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (subscriptions)"))
+        .form(&[("tag_name", normalized.as_str())])
+        .send()
+        .await
+        .map_err(|e| format!("Network error while following artist: {e}"))?;
+
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err("Rate limited by e621. Please wait a moment and try again.".into());
+    }
+    if !status.is_success() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+            if let Some(msg) = v.get("message").or_else(|| v.get("reason")).and_then(|m| m.as_str()) {
+                return Err(format!("Follow failed: {}", msg));
+            }
+        }
+        return Err(format!("Follow failed: HTTP {}", status));
+    }
+
+    parse_tag_sub_create_json(&normalized, &body)
+}
+
+#[tauri::command]
+pub async fn e621_unfollow_artist(subscription_id: i64) -> Result<Status, String> {
+    let (username, api_key) = load_e621_creds()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let resp = client
+        .delete(format!("https://e621.net/tag_subscriptions/{}.json", subscription_id))
+        .basic_auth(username, Some(api_key))
+        .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (subscriptions)"))
+        .send()
+        .await
+        .map_err(|e| format!("Network error while unfollowing artist: {e}"))?;
+
+    // 204 = success, 404 = already unfollowed
+    if !resp.status().is_success() && resp.status().as_u16() != 404 {
+        return Err(format!("Unfollow failed: HTTP {}", resp.status()));
+    }
+
+    Ok(Status { ok: true, message: "Unfollowed artist".into() })
+}
+
+#[cfg(test)]
+mod tag_subscription_tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_and_filters_artist_tags() {
+        assert_eq!(normalize_artist_tag_for_follow("  Some Artist  ").unwrap(), "some_artist");
+        assert!(normalize_artist_tag_for_follow("").is_err());
+        assert!(normalize_artist_tag_for_follow("conditional_dnp").is_err());
+        assert!(normalize_artist_tag_for_follow("unknown_artist").is_err());
+    }
+
+    #[test]
+    fn parses_create_response_added_alias_and_skipped() {
+        let added_json = r#"{"added":[{"id":42,"tag_id":99,"tag_name":"canonical_artist","category":1,"created_at":"2026-12-29T00:00:00Z"}],"skipped":[]}"#;
+        let res = parse_tag_sub_create_json("old_alias", added_json).unwrap();
+        assert!(!res.already_followed);
+        assert_eq!(res.resolved_tag, "canonical_artist");
+        assert_eq!(res.subscription.unwrap().id, 42);
+        assert!(res.message.contains("resolved from old_alias"));
+
+        let dup_json = r#"{"added":[],"skipped":[{"name":"canonical_artist","reason":"already subscribed"}]}"#;
+        let res2 = parse_tag_sub_create_json("canonical_artist", dup_json).unwrap();
+        assert!(res2.already_followed);
+        assert!(res2.subscription.is_none());
+
+        let missing_json = r#"{"added":[],"skipped":[{"name":"ghost_artist","reason":"does not exist"}]}"#;
+        let err = parse_tag_sub_create_json("ghost_artist", missing_json).unwrap_err();
+        assert!(err.contains("does not exist"));
+    }
+}
+

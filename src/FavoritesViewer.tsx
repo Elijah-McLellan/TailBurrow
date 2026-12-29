@@ -20,6 +20,7 @@ import { useItemActions } from "./hooks/useItemActions";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useUpdater } from "./hooks/useUpdater";
 import { useComicsState } from "./hooks/useComicsState";
+import { useFollowedArtists } from "./hooks/useFollowedArtists";
 
 import { ToastContainer } from "./components/ToastContainer";
 import { AutoscrollWidget } from "./components/AutoscrollWidget";
@@ -127,6 +128,13 @@ function FavoritesViewerInner() {
     toast,
   });
   const comics = useComicsState(lib.itemsPerPage, lib.libraryRoot, lock.safeMode, lock.isLocked, toast);
+  const followedArtists = useFollowedArtists({
+    e621CredInfo: sync.e621CredInfo,
+    isLocked: lock.isLocked,
+    libraryRoot: lib.libraryRoot,
+    onSubscriptionsChanged: feedsState.invalidateSubscriptionFeeds,
+    toast,
+  });
   const updater = useUpdater(toast);
   const importer = useImportFiles({
     libraryRoot: lib.libraryRoot,
@@ -546,6 +554,7 @@ function FavoritesViewerInner() {
     lib.setLibraryDetailOpen(false); lib.setCurrentPostPools([]); lib.setSelectedItemIds(new Set());
     comics.resetComics();
     feedsState.resetFeeds(true);
+    followedArtists.clearSubscriptions();
     actions.setTrashedItems([]); actions.setTrashCount(0);
     sync.setE621CredInfo({ username: null, has_api_key: false });
     sync.setApiUsername(""); sync.setApiKey("");
@@ -733,6 +742,9 @@ function FavoritesViewerInner() {
           detailVideoRef={playback.detailVideoRef} fullscreenVideoRef={playback.fullscreenVideoRef}
           savedVideoTimeRef={playback.savedVideoTimeRef} speedSliderRef={playback.speedSliderRef}
           openExternalUrl={openExternalUrl} isVideo={playback.isVideo} safeMode={lock.safeMode}
+          isFollowedArtist={followedArtists.isFollowed}
+          busyFollowArtists={followedArtists.busyArtists}
+          onToggleFollowArtist={followedArtists.toggleFollowArtist}
           onJumpToLocalItem={(targetItemId, targetSourceId) => {
             const idx = lib.items.findIndex((it) => it.item_id === targetItemId);
             if (idx >= 0) lib.handleItemSelect(idx, targetItemId);
@@ -791,6 +803,10 @@ function FavoritesViewerInner() {
           feedDragStartRef={feedsState.feedDragStartRef} feedDragRef={feedsState.feedDragRef}
           feedDragCleanupRef={feedsState.feedDragCleanupRef as React.MutableRefObject<(() => void) | null>}
           toast={toast}
+          isFollowedArtist={followedArtists.isFollowed}
+          busyFollowArtists={followedArtists.busyArtists}
+          onToggleFollowArtist={followedArtists.toggleFollowArtist}
+          followedArtistCount={followedArtists.artistCount}
         />
       )}
 
@@ -818,6 +834,7 @@ function FavoritesViewerInner() {
       <SettingsPanel
         toast={toast} showSettings={showSettings} settingsTab={settingsTab}
         setSettingsTab={setSettingsTab} setShowSettings={setShowSettings} safeMode={lock.safeMode}
+        isFollowedArtist={followedArtists.isFollowed}
         onStatsSearchTag={(tag) => {
           setActiveTab("viewer");
           lib.pendingTagSearchRef.current = true;

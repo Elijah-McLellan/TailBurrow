@@ -4,10 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
+  BookOpen,
   HardDrive,
   Users,
   Sparkles,
-  Trophy,
   RefreshCw,
   Loader2,
   Star,
@@ -15,6 +15,7 @@ import {
   Film,
   Image as ImageIcon,
   Calendar,
+  UserCheck,
 } from "lucide-react";
 import type { LibraryDetailedStats, NamedCount, MonthBucket } from "../types";
 
@@ -136,6 +137,7 @@ function RankedBars({
   barColor,
   textColor,
   onSelectTag,
+  isFollowed,
   emptyLabel = "No data yet",
 }: {
   title: string;
@@ -143,6 +145,7 @@ function RankedBars({
   barColor: string;
   textColor: string;
   onSelectTag: (tag: string) => void;
+  isFollowed?: (tag: string) => boolean;
   emptyLabel?: string;
 }) {
   const maxVal = Math.max(1, ...items.map((i) => i.count));
@@ -155,6 +158,7 @@ function RankedBars({
         <div className="space-y-2">
           {items.map((entry, idx) => {
             const pct = Math.max(4, Math.round((entry.count / maxVal) * 100));
+            const followed = isFollowed?.(entry.name) ?? false;
             return (
               <button
                 key={entry.name}
@@ -164,9 +168,14 @@ function RankedBars({
                 className="w-full text-left group"
               >
                 <div className="flex items-center justify-between text-xs mb-0.5 gap-2">
-                  <span className={`truncate group-hover:underline ${textColor}`}>
-                    <span className="text-[#4c4b5a] font-mono mr-1.5">{idx + 1}.</span>
-                    {entry.name}
+                  <span className={`truncate group-hover:underline flex items-center gap-1.5 ${textColor}`}>
+                    <span className="text-[#4c4b5a] font-mono">{idx + 1}.</span>
+                    <span className="truncate">{entry.name}</span>
+                    {followed && (
+                      <span title="Following on e621" className="inline-flex items-center text-emerald-400 flex-shrink-0">
+                        <UserCheck className="w-3 h-3" />
+                      </span>
+                    )}
                   </span>
                   <span className="text-[11px] font-mono text-[#9e98aa] flex-shrink-0">{entry.count}</span>
                 </div>
@@ -189,10 +198,12 @@ export function StatsTab({
   safeMode,
   libraryRoot,
   onSearchTag,
+  isFollowedArtist,
 }: {
   safeMode: boolean;
   libraryRoot: string;
   onSearchTag: (tag: string) => void;
+  isFollowedArtist?: (artist: string) => boolean;
 }) {
   const [stats, setStats] = useState<LibraryDetailedStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -304,7 +315,7 @@ export function StatsTab({
       </div>
 
       {/* Hero Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3">
           <div className="flex items-center justify-between text-[#9e98aa] text-[11px] mb-1">
             <span>Total Items</span>
@@ -313,6 +324,17 @@ export function StatsTab({
           <div className="text-xl font-bold text-white font-mono">{stats.total_items.toLocaleString()}</div>
           <div className="text-[10px] text-[#6f6a80] mt-1">
             {stats.total_images} img • {stats.total_gifs} gif • {stats.total_videos} vid
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3">
+          <div className="flex items-center justify-between text-[#9e98aa] text-[11px] mb-1">
+            <span>Comics (Pools)</span>
+            <BookOpen className="w-3.5 h-3.5 text-purple-300" />
+          </div>
+          <div className="text-xl font-bold text-white font-mono">{stats.total_pools.toLocaleString()}</div>
+          <div className="text-[10px] text-[#6f6a80] mt-1">
+            Detected in library
           </div>
         </div>
 
@@ -335,12 +357,23 @@ export function StatsTab({
 
         <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3">
           <div className="flex items-center justify-between text-[#9e98aa] text-[11px] mb-1">
-            <span>Artists & Tags</span>
+            <span>Artists</span>
             <Users className="w-3.5 h-3.5 text-yellow-400" />
           </div>
           <div className="text-xl font-bold text-white font-mono">{stats.unique_artists.toLocaleString()}</div>
           <div className="text-[10px] text-[#6f6a80] mt-1">
-            {stats.unique_tags.toLocaleString()} tags ({stats.avg_tags_per_item.toFixed(1)}/item)
+            Unique artists
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3">
+          <div className="flex items-center justify-between text-[#9e98aa] text-[11px] mb-1">
+            <span>Tags</span>
+            <Tag className="w-3.5 h-3.5 text-sky-400" />
+          </div>
+          <div className="text-xl font-bold text-white font-mono">{stats.unique_tags.toLocaleString()}</div>
+          <div className="text-[10px] text-[#6f6a80] mt-1">
+            {stats.avg_tags_per_item.toFixed(1)} avg / item
           </div>
         </div>
 
@@ -351,7 +384,7 @@ export function StatsTab({
           </div>
           <div className="text-xl font-bold text-white font-mono">{Math.round(stats.avg_score).toLocaleString()}</div>
           <div className="text-[10px] text-[#6f6a80] mt-1">
-            {stats.total_pools} comics • {stats.trashed_items} in trash
+            {stats.trashed_items} in trash
           </div>
         </div>
       </div>
@@ -433,45 +466,6 @@ export function StatsTab({
         )}
       </div>
 
-      {/* Hall of Fame */}
-      {(stats.highest_scored || stats.most_favorited || stats.most_tagged) && (
-        <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-4">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-3 flex items-center gap-1.5">
-            <Trophy className="w-3.5 h-3.5 text-yellow-400" />
-            Library Hall of Fame
-          </h4>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            {stats.highest_scored && (
-              <div className="rounded-lg bg-[#0f0f17] border border-[#1d1b2d] p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-yellow-400 font-semibold">Highest Score</div>
-                <div className="text-lg font-bold font-mono text-white mt-0.5">{stats.highest_scored.value.toLocaleString()}</div>
-                <div className="text-[11px] text-[#9e98aa] truncate mt-0.5">
-                  by {stats.highest_scored.artist} • #{stats.highest_scored.source_id}
-                </div>
-              </div>
-            )}
-            {stats.most_favorited && (
-              <div className="rounded-lg bg-[#0f0f17] border border-[#1d1b2d] p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-pink-400 font-semibold">Most Favorited</div>
-                <div className="text-lg font-bold font-mono text-white mt-0.5">⭐ {stats.most_favorited.value.toLocaleString()}</div>
-                <div className="text-[11px] text-[#9e98aa] truncate mt-0.5">
-                  by {stats.most_favorited.artist} • #{stats.most_favorited.source_id}
-                </div>
-              </div>
-            )}
-            {stats.most_tagged && (
-              <div className="rounded-lg bg-[#0f0f17] border border-[#1d1b2d] p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold">Most Tagged</div>
-                <div className="text-lg font-bold font-mono text-white mt-0.5">{stats.most_tagged.value} tags</div>
-                <div className="text-[11px] text-[#9e98aa] truncate mt-0.5">
-                  by {stats.most_tagged.artist} • #{stats.most_tagged.source_id}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Top Leaderboards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <RankedBars
@@ -480,6 +474,7 @@ export function StatsTab({
           barColor="bg-yellow-400/80"
           textColor="text-yellow-300"
           onSelectTag={onSearchTag}
+          isFollowed={isFollowedArtist}
         />
         <RankedBars
           title="Top General Tags"

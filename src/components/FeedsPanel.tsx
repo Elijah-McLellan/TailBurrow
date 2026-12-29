@@ -5,11 +5,13 @@ import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import {
   Search, Rss, Plus, Pencil, Star, Loader2, ChevronLeft,
   ChevronRight, Volume2, VolumeX, Clock, Maximize, Tag, X,
+  UserPlus, UserCheck, ExternalLink,
 } from "lucide-react";
 import Masonry from "react-masonry-css";
 import type { Feed, FeedPagingState, E621Post, E621CredInfo } from "../types";
 import { ARTIST_DENY_LIST, VIDEO_EXTENSIONS } from "../constants";
 import { getSocialMediaName, restartVideoCleanly } from "../helpers";
+import { normalizeArtistTag } from "../hooks/useFollowedArtists";
 import { TagSection } from "./TagSection";
 import { ResizeHandle } from "./ResizeHandle";
 import { SkeletonFeedPost } from "./Skeleton";
@@ -91,6 +93,10 @@ interface FeedsPanelProps {
   toast: (msg: string, type: 'info' | 'error' | 'success') => void;
   setAutoMuteVideos: React.Dispatch<React.SetStateAction<boolean>>;
   setWaitForVideoEnd: React.Dispatch<React.SetStateAction<boolean>>;
+  isFollowedArtist: (artist: string) => boolean;
+  busyFollowArtists: Record<string, boolean>;
+  onToggleFollowArtist: (artist: string) => Promise<void>;
+  followedArtistCount: number;
 }
 
 export function FeedsPanel({
@@ -115,6 +121,7 @@ export function FeedsPanel({
   feedDetailVideoRef, savedFeedVideoTimeRef,
   feedDragStartRef, feedDragRef, feedDragCleanupRef,
   toast,
+  isFollowedArtist, busyFollowArtists, onToggleFollowArtist, followedArtistCount,
 }: FeedsPanelProps) {
 
   // Proxy feed detail images AND videos through Rust backend so CDN 403 is avoided
@@ -137,7 +144,18 @@ export function FeedsPanel({
 
   useEffect(() => {
     const video = feedDetailVideoRef.current;
-    return () => {
+    // Auto-fetch the currently selected feed if its cache was invalidated (e.g. after following/unfollowing an artist)
+  useEffect(() => {
+    if (!selectedFeedId || feedSearchInput) return;
+    if (!e621CredInfo.username || !e621CredInfo.has_api_key) return;
+    if (loadingFeeds[selectedFeedId] || feedPaging[selectedFeedId] || feedPosts[selectedFeedId]) return;
+    const feed = feeds.find((f) => f.id === selectedFeedId);
+    if (feed) {
+      fetchFeedPosts(feed.id, feed.query, { reset: true });
+    }
+  }, [selectedFeedId, feedSearchInput, feeds, feedPosts, loadingFeeds, feedPaging, e621CredInfo.username, e621CredInfo.has_api_key, fetchFeedPosts]);
+
+  return () => {
       if (video) {
         video.pause();
         video.removeAttribute("src");
@@ -180,8 +198,30 @@ export function FeedsPanel({
           else setFeedImageLoading(false);
         }
       });
-    return () => { active = false; };
+    // Auto-fetch the currently selected feed if its cache was invalidated (e.g. after following/unfollowing an artist)
+  useEffect(() => {
+    if (!selectedFeedId || feedSearchInput) return;
+    if (!e621CredInfo.username || !e621CredInfo.has_api_key) return;
+    if (loadingFeeds[selectedFeedId] || feedPaging[selectedFeedId] || feedPosts[selectedFeedId]) return;
+    const feed = feeds.find((f) => f.id === selectedFeedId);
+    if (feed) {
+      fetchFeedPosts(feed.id, feed.query, { reset: true });
+    }
+  }, [selectedFeedId, feedSearchInput, feeds, feedPosts, loadingFeeds, feedPaging, e621CredInfo.username, e621CredInfo.has_api_key, fetchFeedPosts]);
+
+  return () => { active = false; };
   }, [selectedFeedPost?.id]);
+
+  // Auto-fetch the currently selected feed if its cache was invalidated (e.g. after following/unfollowing an artist)
+  useEffect(() => {
+    if (!selectedFeedId || feedSearchInput) return;
+    if (!e621CredInfo.username || !e621CredInfo.has_api_key) return;
+    if (loadingFeeds[selectedFeedId] || feedPaging[selectedFeedId] || feedPosts[selectedFeedId]) return;
+    const feed = feeds.find((f) => f.id === selectedFeedId);
+    if (feed) {
+      fetchFeedPosts(feed.id, feed.query, { reset: true });
+    }
+  }, [selectedFeedId, feedSearchInput, feeds, feedPosts, loadingFeeds, feedPaging, e621CredInfo.username, e621CredInfo.has_api_key, fetchFeedPosts]);
 
   return (
     <div ref={feedsContainerRef} className="flex-1 flex overflow-hidden bg-[#0f0f17]">
@@ -193,7 +233,18 @@ export function FeedsPanel({
               const isDragging = feedDrag?.id === feed.id;
               const insertBefore = feedDrag && feedDrag.id !== feed.id && feedDrag.insertIndex === index;
               const insertAfter = feedDrag && feedDrag.id !== feed.id && feedDrag.insertIndex === index + 1 && index === feeds.length - 1;
-              return (
+              // Auto-fetch the currently selected feed if its cache was invalidated (e.g. after following/unfollowing an artist)
+  useEffect(() => {
+    if (!selectedFeedId || feedSearchInput) return;
+    if (!e621CredInfo.username || !e621CredInfo.has_api_key) return;
+    if (loadingFeeds[selectedFeedId] || feedPaging[selectedFeedId] || feedPosts[selectedFeedId]) return;
+    const feed = feeds.find((f) => f.id === selectedFeedId);
+    if (feed) {
+      fetchFeedPosts(feed.id, feed.query, { reset: true });
+    }
+  }, [selectedFeedId, feedSearchInput, feeds, feedPosts, loadingFeeds, feedPaging, e621CredInfo.username, e621CredInfo.has_api_key, fetchFeedPosts]);
+
+  return (
                 <div key={feed.id} className="flex items-center" style={{ transition: isDragging ? 'none' : 'all 200ms ease' }}>
                   <div className={`transition-all duration-200 ease-out rounded-full ${insertBefore ? 'w-1 h-8 bg-[#967abc] mx-1' : 'w-0 h-8 mx-0'}`} />
                   <button
@@ -255,7 +306,15 @@ export function FeedsPanel({
                     className={`px-4 py-2 rounded-full text-sm font-medium transition-all group select-none touch-none ${isDragging ? 'opacity-30 scale-95' : isActive ? 'bg-[#967abc] text-white shadow-lg' : 'bg-[#1c1b26] text-[#9e98aa] hover:bg-[#1d1b2d]'}`}
                   >
                     <span className="flex items-center gap-1.5">
+                      {/\bsearch:subscriptions\b/i.test(feed.query) && (
+                        <UserCheck className={`w-3.5 h-3.5 pointer-events-none ${isActive ? "text-white" : "text-emerald-400"}`} />
+                      )}
                       <span className="pointer-events-none">{feed.name}</span>
+                      {/\bsearch:subscriptions\b/i.test(feed.query) && followedArtistCount > 0 && (
+                        <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full pointer-events-none ${isActive ? "bg-white/20 text-white" : "bg-[#0f0f17] text-[#9e98aa]"}`}>
+                          {followedArtistCount}
+                        </span>
+                      )}
                       {isActive && loadingFeeds[feed.id] && <Loader2 className="w-3 h-3 animate-spin pointer-events-none" />}
                       <span onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setNewFeedName(feed.name); setNewFeedQuery(feed.query); setEditingFeedId(feed.id); setShowAddFeedModal(true); }} className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 hover:bg-white/20 rounded pointer-events-auto"><Pencil className="w-3 h-3" /></span>
                     </span>
@@ -320,6 +379,22 @@ export function FeedsPanel({
                 <Masonry breakpointCols={{ default: feedDetailOpen && selectedFeedPost ? Math.max(2, gridColumns - 2) : gridColumns, 700: 2, 500: 1 }} className="flex w-auto gap-3" columnClassName="flex flex-col gap-3">
                   {Array.from({ length: gridColumns * 2 }).map((_, i) => (<SkeletonFeedPost key={`feed-skeleton-${i}`} index={i} dark={true} />))}
                 </Masonry>
+              ) : /\bsearch:subscriptions\b/i.test(feed.query) ? (
+                <div className="text-center py-20 text-[#9e98aa] space-y-3">
+                  <UserCheck className="w-12 h-12 mx-auto opacity-35 text-emerald-400" />
+                  <p className="text-base font-medium text-gray-200">No subscription posts found</p>
+                  <p className="text-xs text-[#6f6a80] max-w-md mx-auto">
+                    Follow artists from any post in your Library or Discover to see their latest works here via <code className="text-[#d4c2ef]">search:subscriptions</code>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl("https://e621.net/tag_subscriptions")}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs bg-[#1c1b26] hover:bg-[#1d1b2d] border border-[#1d1b2d] text-[#d4c2ef] transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Manage subscriptions on e621
+                  </button>
+                </div>
               ) : (<div className="text-center py-20 italic text-[#4c4b5a]">"Nobody here but us dergs"</div>);
             })()
           ) : (
@@ -412,9 +487,60 @@ export function FeedsPanel({
               </div>
               <div className="p-4">
                 <div className="mb-4 pb-3 border-b border-[#1d1b2d]">
-                  <div className="flex items-center gap-1.5 mb-2">
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider bg-blue-600">E6</span>
-                    <span className="text-sm font-medium truncate text-white">{selectedFeedPost.tags.artist.filter(a => !ARTIST_DENY_LIST.includes(a)).join(", ") || "Unknown"}</span>
+                  <div className="flex items-center justify-between gap-2 mb-2 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider bg-blue-600 flex-shrink-0">E6</span>
+                      <span className="text-sm font-medium truncate text-white">{selectedFeedPost.tags.artist.filter(a => !ARTIST_DENY_LIST.includes(a)).join(", ") || "Unknown"}</span>
+                    </div>
+                    {(() => {
+                      const followable = (selectedFeedPost.tags.artist || []).filter((a) => {
+                        const n = normalizeArtistTag(a);
+                        return n && !ARTIST_DENY_LIST.includes(n) && n !== "third-party_edit" && n !== "anonymous_artist";
+                      });
+                      if (followable.length === 1) {
+                        const artist = followable[0];
+                        const norm = normalizeArtistTag(artist);
+                        const followed = isFollowedArtist(artist);
+                        const busy = !!busyFollowArtists[norm];
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onToggleFollowArtist(artist)}
+                            disabled={busy}
+                            title={followed ? `Following ${artist} on e621 — click to unfollow` : `Follow ${artist} on e621`}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium flex-shrink-0 transition-colors disabled:opacity-50 ${
+                              followed
+                                ? "bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-red-500/20 hover:border-red-500/40 hover:text-red-200"
+                                : "bg-[#1d1b2d] hover:bg-[#967abc] text-[#d4c2ef] hover:text-white"
+                            }`}
+                          >
+                            {busy ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : followed ? (
+                              <UserCheck className="w-3 h-3" />
+                            ) : (
+                              <UserPlus className="w-3 h-3" />
+                            )}
+                            {followed ? "Following" : "Follow"}
+                          </button>
+                        );
+                      }
+                      if (followable.length > 1) {
+                        const followedCount = followable.filter((a) => isFollowedArtist(a)).length;
+                        if (followedCount > 0) {
+                          return (
+                            <span
+                              className="flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-medium flex-shrink-0 bg-emerald-500/15 border border-emerald-500/35 text-emerald-300"
+                              title="Use the Artists tags below to follow or unfollow individual artists"
+                            >
+                              <UserCheck className="w-3 h-3" />
+                              {followedCount}/{followable.length}
+                            </span>
+                          );
+                        }
+                      }
+                      return null;
+                    })()}
                   </div>
                   <div className="flex gap-3 text-xs text-[#9e98aa]">
                     <span>⭐ {selectedFeedPost.fav_count}</span>
@@ -429,7 +555,16 @@ export function FeedsPanel({
                   </div>
                 )}
                 <h4 className="text-xs font-semibold uppercase tracking-wider mb-3 flex items-center gap-2 text-[#9e98aa]"><Tag className="w-3.5 h-3.5" /> Tags</h4>
-                <TagSection title="Artists" tags={selectedFeedPost.tags.artist} color="text-yellow-400" onTagClick={(tag) => { setFeedSearchInput(tag); searchFeedPosts(tag); setFeedDetailOpen(false); setSelectedFeedPost(null); }} />
+                <TagSection
+                  title="Artists"
+                  tags={selectedFeedPost.tags.artist}
+                  color="text-yellow-400"
+                  onTagClick={(tag) => { setFeedSearchInput(tag); searchFeedPosts(tag); setFeedDetailOpen(false); setSelectedFeedPost(null); }}
+                  isFollowed={isFollowedArtist}
+                  busyTags={busyFollowArtists}
+                  onToggleFollow={onToggleFollowArtist}
+                  denyList={ARTIST_DENY_LIST}
+                />
                 <TagSection title="Copyrights" tags={selectedFeedPost.tags.copyright} color="text-pink-400" onTagClick={(tag) => { setFeedSearchInput(tag); searchFeedPosts(tag); setFeedDetailOpen(false); setSelectedFeedPost(null); }} />
                 <TagSection title="Characters" tags={selectedFeedPost.tags.character} color="text-green-400" onTagClick={(tag) => { setFeedSearchInput(tag); searchFeedPosts(tag); setFeedDetailOpen(false); setSelectedFeedPost(null); }} />
                 <TagSection title="Species" tags={selectedFeedPost.tags.species} color="text-red-400" onTagClick={(tag) => { setFeedSearchInput(tag); searchFeedPosts(tag); setFeedDetailOpen(false); setSelectedFeedPost(null); }} />

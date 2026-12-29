@@ -5,6 +5,9 @@ import type { E621CredInfo, E621Post, Feed, FeedPagingState } from "../types";
 import { FEED_PAGE_LIMIT, VIDEO_EXTENSIONS } from "../constants";
 
 const usesNumericOrderPaging = (q: string) => /\border:(?!id(?:_desc)?\b)\S+/i.test(q);
+const SUBSCRIPTIONS_FEED_QUERY = "search:subscriptions";
+const SUBSCRIPTIONS_SEED_KEY = "e621_subscriptions_feed_seeded_v1";
+const hasSubscriptionsQuery = (q: string) => /\bsearch:subscriptions\b/i.test(q);
 
 export function useFeedsState(opts: {
   e621CredInfo: E621CredInfo;
@@ -97,11 +100,32 @@ export function useFeedsState(opts: {
   const loadFeeds = useCallback(() => {
     try {
       const stored = localStorage.getItem("e621_feeds");
-      if (stored) setFeeds(JSON.parse(stored));
+      let parsed: Feed[] = [];
+      if (stored) {
+        const raw = JSON.parse(stored);
+        if (Array.isArray(raw)) parsed = raw;
+      }
+      const alreadyHasSub = parsed.some((f) => hasSubscriptionsQuery(f.query));
+      const seededBefore = localStorage.getItem(SUBSCRIPTIONS_SEED_KEY) === "1";
+      if (!alreadyHasSub && (parsed.length === 0 || !seededBefore)) {
+        const defaultId = parsed.some((f) => f.id === 1) ? Date.now() : 1;
+        const defaultFeed: Feed = {
+          id: defaultId,
+          name: "Subscriptions",
+          query: SUBSCRIPTIONS_FEED_QUERY,
+        };
+        parsed = [defaultFeed, ...parsed];
+        localStorage.setItem("e621_feeds", JSON.stringify(parsed));
+        localStorage.setItem(SUBSCRIPTIONS_SEED_KEY, "1");
+        persistSettings();
+      } else if (alreadyHasSub && !seededBefore) {
+        localStorage.setItem(SUBSCRIPTIONS_SEED_KEY, "1");
+      }
+      setFeeds(parsed);
     } catch (e) {
       console.warn("Failed to load feeds from localStorage:", e);
     }
-  }, []);
+  }, [persistSettings]);
 
   const saveFeeds = useCallback(
     (newFeeds: Feed[]) => {
@@ -123,7 +147,21 @@ export function useFeedsState(opts: {
       delete copy[feedId];
       return copy;
     });
+    const nextPaging = { ...feedPagingRef.current };
+    delete nextPaging[feedId];
+    feedPagingRef.current = nextPaging;
   }, []);
+
+  const feedsRef = useRef<Feed[]>(feeds);
+  feedsRef.current = feeds;
+
+  const invalidateSubscriptionFeeds = useCallback(() => {
+    for (const f of feedsRef.current) {
+      if (hasSubscriptionsQuery(f.query)) {
+        invalidateFeed(f.id);
+      }
+    }
+  }, [invalidateFeed]);
 
   const removeFeed = useCallback(
     (feedId: number) => {
@@ -540,7 +578,7 @@ export function useFeedsState(opts: {
     feedDrag, setFeedDrag,
     feedPillRefs, feedDragStartRef, feedDragCleanupRef, feedDragRef,
     feedsContainerRef,
-    loadFeeds, saveFeeds, invalidateFeed, removeFeed, resetFeeds, clearFeedResults,
+    loadFeeds, saveFeeds, invalidateFeed, invalidateSubscriptionFeeds, removeFeed, resetFeeds, clearFeedResults,
     fetchFeedPosts, searchFeedPosts, ensureFavorite,
     getCurrentFeedPosts, goToNextFeedPost, goToPrevFeedPost,
   };

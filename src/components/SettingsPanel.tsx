@@ -16,6 +16,7 @@ export type SettingsPanelProps = GeneralSettingsTabProps &
     setSettingsTab: (v: "general" | "credentials" | "security" | "maintenance" | "stats") => void;
     safeMode: boolean;
     onStatsSearchTag: (tag: string) => void;
+    isFollowedArtist?: (artist: string) => boolean;
   };
 
 export function SettingsPanel(props: SettingsPanelProps) {
@@ -75,6 +76,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
               <StatsTab
                 safeMode={safeMode}
                 libraryRoot={props.libraryRoot}
+                isFollowedArtist={props.isFollowedArtist}
                 onSearchTag={(tag) => {
                   setShowSettings(false);
                   onStatsSearchTag(tag);

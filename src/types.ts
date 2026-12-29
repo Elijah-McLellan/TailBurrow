@@ -72,6 +72,21 @@ export type FeedPagingState = { beforeId: number | null; page?: number; done: bo
 
 export type E621CredInfo = { username?: string | null; has_api_key: boolean };
 
+export type E621TagSubscription = {
+  id: number;
+  tag_id: number;
+  tag_name: string;
+  category: number;
+  created_at: string;
+};
+
+export type E621FollowResult = {
+  subscription: E621TagSubscription | null;
+  already_followed: boolean;
+  resolved_tag: string;
+  message: string;
+};
+
 export type FaCredInfo = {
   has_creds: boolean;
   username?: string | null;

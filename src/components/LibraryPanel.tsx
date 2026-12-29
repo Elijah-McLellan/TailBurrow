@@ -3,10 +3,13 @@ import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   X, Upload, Tag, Trash2, BookOpen, Pencil, Archive, Loader2,
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock, Maximize,
+  UserPlus, UserCheck,
 } from "lucide-react";
 import Masonry from "react-masonry-css";
 import type { LibraryItem, PoolInfo, ZipExportProgress } from "../types";
+import { ARTIST_DENY_LIST } from "../constants";
 import { getDisplayArtists, getSocialMediaName, restartVideoCleanly } from "../helpers";
+import { normalizeArtistTag } from "../hooks/useFollowedArtists";
 import { GridItem } from "./GridItem";
 import { TagSection } from "./TagSection";
 import { InfiniteSentinel } from "./InfiniteSentinel";
@@ -85,6 +88,9 @@ interface LibraryPanelProps {
 
   isVideo: boolean;
   safeMode: boolean;
+  isFollowedArtist: (artist: string) => boolean;
+  busyFollowArtists: Record<string, boolean>;
+  onToggleFollowArtist: (artist: string) => Promise<void>;
   onJumpToLocalItem: (itemId: number, sourceId: string) => void;
   toast: (msg: string, type?: "info" | "error" | "success") => void;
 }
@@ -115,6 +121,9 @@ export function LibraryPanel({
   speedSliderRef, openExternalUrl,
   isVideo,
   safeMode,
+  isFollowedArtist,
+  busyFollowArtists,
+  onToggleFollowArtist,
   onJumpToLocalItem,
   toast,
 }: LibraryPanelProps) {
@@ -380,11 +389,62 @@ export function LibraryPanel({
               {/* Info & Tags */}
               <div className="p-4">
                 <div className="mb-4 pb-3 border-b border-[#1d1b2d]">
-                  <div className="flex items-center gap-1.5 mb-2 min-w-0">
-                    <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider flex-shrink-0 ${currentItem.source === 'e621' ? 'bg-blue-600' : currentItem.source === 'local' ? 'bg-emerald-600' : 'bg-orange-600'}`}>
-                      {currentItem.source === 'e621' ? 'E6' : currentItem.source === 'local' ? 'LC' : 'FA'}
-                    </span>
-                    <span className="text-sm font-medium truncate text-white">{getDisplayArtists(currentItem)}</span>
+                  <div className="flex items-center justify-between gap-2 mb-2 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider flex-shrink-0 ${currentItem.source === 'e621' ? 'bg-blue-600' : currentItem.source === 'local' ? 'bg-emerald-600' : 'bg-orange-600'}`}>
+                        {currentItem.source === 'e621' ? 'E6' : currentItem.source === 'local' ? 'LC' : 'FA'}
+                      </span>
+                      <span className="text-sm font-medium truncate text-white">{getDisplayArtists(currentItem)}</span>
+                    </div>
+                    {(() => {
+                      const followable = (currentItem.tags_artist || []).filter((a) => {
+                        const n = normalizeArtistTag(a);
+                        return n && !ARTIST_DENY_LIST.includes(n) && n !== "third-party_edit" && n !== "anonymous_artist";
+                      });
+                      if (followable.length === 1) {
+                        const artist = followable[0];
+                        const norm = normalizeArtistTag(artist);
+                        const followed = isFollowedArtist(artist);
+                        const busy = !!busyFollowArtists[norm];
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onToggleFollowArtist(artist)}
+                            disabled={busy}
+                            title={followed ? `Following ${artist} on e621 — click to unfollow` : `Follow ${artist} on e621`}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium flex-shrink-0 transition-colors disabled:opacity-50 ${
+                              followed
+                                ? "bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-red-500/20 hover:border-red-500/40 hover:text-red-200"
+                                : "bg-[#1d1b2d] hover:bg-[#967abc] text-[#d4c2ef] hover:text-white"
+                            }`}
+                          >
+                            {busy ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : followed ? (
+                              <UserCheck className="w-3 h-3" />
+                            ) : (
+                              <UserPlus className="w-3 h-3" />
+                            )}
+                            {followed ? "Following" : "Follow"}
+                          </button>
+                        );
+                      }
+                      if (followable.length > 1) {
+                        const followedCount = followable.filter((a) => isFollowedArtist(a)).length;
+                        if (followedCount > 0) {
+                          return (
+                            <span
+                              className="flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-medium flex-shrink-0 bg-emerald-500/15 border border-emerald-500/35 text-emerald-300"
+                              title="Use the Artists tags below to follow or unfollow individual artists"
+                            >
+                              <UserCheck className="w-3 h-3" />
+                              {followedCount}/{followable.length}
+                            </span>
+                          );
+                        }
+                      }
+                      return null;
+                    })()}
                   </div>
                   <div className="flex gap-3 text-xs text-[#9e98aa]">
                     <span>⭐ {currentItem.fav_count || 0}</span>
@@ -417,7 +477,16 @@ export function LibraryPanel({
                 </div>
 
                 <h3 className="text-sm font-semibold mb-3 flex items-center gap-2 text-[#9e98aa]"><Tag className="w-3.5 h-3.5" /> Tags</h3>
-                <TagSection title="Artists" tags={currentItem.tags_artist} color="text-yellow-400" onTagClick={toggleTagAndSearch} />
+                <TagSection
+                  title="Artists"
+                  tags={currentItem.tags_artist}
+                  color="text-yellow-400"
+                  onTagClick={toggleTagAndSearch}
+                  isFollowed={isFollowedArtist}
+                  busyTags={busyFollowArtists}
+                  onToggleFollow={onToggleFollowArtist}
+                  denyList={ARTIST_DENY_LIST}
+                />
                 <TagSection title="Copyrights" tags={currentItem.tags_copyright} color="text-pink-400" onTagClick={toggleTagAndSearch} />
                 <TagSection title="Characters" tags={currentItem.tags_character} color="text-green-400" onTagClick={toggleTagAndSearch} />
                 <TagSection title="Species" tags={currentItem.tags_species} color="text-red-400" onTagClick={toggleTagAndSearch} />

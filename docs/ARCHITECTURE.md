@@ -28,7 +28,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 | Hover video/GIF playback, thumbnails, ffmpeg, SWF/Ruffle | `src/components/Thumbnail.tsx`, `SwfViewer.tsx` | `src-tauri/src/commands/library_ops/thumbnails.rs`, `media_server.rs` |
 | Slideshow, fullscreen HUD, autoscroll, video looping | `src/hooks/useViewerPlayback.ts`, `ViewerOverlay.tsx`, `FeedViewerOverlay.tsx` | `src-tauri/src/media_server.rs` |
 | Parent/child post relations strip | `src/components/RelatedPostsStrip.tsx` | `src-tauri/src/commands/relations.rs` |
-| Discover (e621 feeds CRUD, live search, pagination, favs) | `src/hooks/useFeedsState.ts`, `FeedsPanel.tsx`, `FeedPostItem.tsx` | `src-tauri/src/commands/sync/e621_api.rs` |
+| Discover (e621 feeds CRUD, live search, pagination, favs, artist subscriptions) | `src/hooks/useFeedsState.ts`, `useFollowedArtists.ts`, `FeedsPanel.tsx`, `FeedPostItem.tsx` | `src-tauri/src/commands/sync/e621_api.rs` |
 | Comics / Pools grid, reader, bookmarks, scroll restore | `src/hooks/useComicsState.ts`, `ComicsPanel.tsx`, `PoolCover.tsx`, `ComicPage.tsx` | `src-tauri/src/commands/pools.rs` |
 | Right-click menu, clipboard copy, open/reveal, ZIP export | `src/hooks/useItemActions.ts`, `ImageContextMenu.tsx` | `src-tauri/src/commands/export.rs` |
 | Local file import & drag-and-drop | `src/hooks/useImportFiles.ts`, `ImportModal.tsx` | `src-tauri/src/commands/library_ops/import.rs` |
@@ -53,7 +53,8 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 - **Shared Modules**: `types.ts` (DTOs), `constants.ts` (`APP_VERSION`, extensions, tag styles), `helpers.ts` + `helpers.test.ts`.
 - **State Hooks (`src/hooks/`)**:
   - `useLibraryData.ts` — paginated local library queries, tag autocomplete, selection, bulk ops
-  - `useFeedsState.ts` — Discover feeds CRUD, e621 search pagination, favorites, fullscreen video proxy
+  - `useFeedsState.ts` — Discover feeds CRUD, default `search:subscriptions` feed, e621 search pagination, favorites, fullscreen video proxy
+  - `useFollowedArtists.ts` — e621 artist-only follow/unfollow state synced with `/tag_subscriptions.json`
   - `useComicsState.ts` — pools grid, comic reader, bookmarks, scroll restoration
   - `useViewerPlayback.ts` — slideshows, HUD auto-hide, video refs, autoscroll, bounded image preloading
   - `useItemActions.ts` — metadata edit modal, trash modal, context menu, ZIP export
@@ -71,7 +72,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 
 ### Backend (`src-tauri/src/`)
 - **Core Services**:
-  - `lib.rs` — Tauri bootstrap, Linux Wayland/GStreamer config, `CloseRequested` guard, `generate_handler![]` (110 commands)
+  - `lib.rs` — Tauri bootstrap, Linux Wayland/GStreamer config, `CloseRequested` guard, `generate_handler![]` (113 commands)
   - `db.rs` — SQLite schema, indexes, migrations, WAL `DbPool` & concurrent read-only `open_reader()`
   - `library.rs` — library layout (`media/`, `.cache/`, `library.db`), legacy DB migration, asset/FS scoping
   - `config.rs` — `.tailburrow-root`, `config.json`, and portable `tailburrow.config.json` library root pointer
