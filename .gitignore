@@ -39,7 +39,6 @@ cache/
 db/
 *.sqlite
 *.sqlite-*
-AGENTS.md
 
 # ---- AI / Agent context files ----
 CLAUDE.md
