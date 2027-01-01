@@ -2,6 +2,7 @@
 
 pub mod db_ops;
 pub mod parser;
+pub mod session;
 pub mod sync;
 pub mod webview;
 
@@ -11,7 +12,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
-pub use sync::{run_login_flow, run_sync};
+pub use session::run_login_flow;
+pub use sync::run_sync;
 pub use webview::{FaWebviewBridge, FA_WINDOW_LABEL};
 
 #[derive(Serialize, Clone, Default)]

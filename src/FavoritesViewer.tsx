@@ -1,12 +1,11 @@
 /** Root application shell orchestrating Library, Discover (Feeds), Comics, Settings, overlays, and global Tauri events. */
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Upload } from "lucide-react";
 import type {
-  AppConfig, E621Post, PoolInfo, SyncStatus, DeletedPostInfo,
+  AppConfig, E621Post, PoolInfo,
   MaintenanceProgress, ZipExportProgress, PoolSyncProgress,
 } from "./types";
 import { useToast } from "./hooks/useToast";
@@ -21,6 +20,8 @@ import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useUpdater } from "./hooks/useUpdater";
 import { useComicsState } from "./hooks/useComicsState";
 import { useFollowedArtists } from "./hooks/useFollowedArtists";
+import { useBackendEvents, buildActiveDockTasks } from "./hooks/useBackendEvents";
+import { useMaintenancePolling } from "./hooks/useMaintenancePolling";
 
 import { ToastContainer } from "./components/ToastContainer";
 import { AutoscrollWidget } from "./components/AutoscrollWidget";
@@ -44,7 +45,6 @@ import type { ConfirmOpts } from "./components/ConfirmModal";
 import { ImageContextMenu } from "./components/ImageContextMenu";
 import { TrashModal } from "./components/TrashModal";
 import { TaskProgressDock } from "./components/TaskProgressDock";
-import type { ActiveProgressTask } from "./components/TaskProgressDock";
 import { SafeShutdownModal } from "./components/SafeShutdownModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { FooterBar } from "./components/FooterBar";
@@ -103,9 +103,6 @@ function FavoritesViewerInner() {
   const [blacklist, setBlacklist] = useState(() => localStorage.getItem("blacklist_tags") || "");
 
   const libraryGridRef = useRef<HTMLDivElement>(null);
-  const prevHealthRepairRunningRef = useRef(false);
-  const lastSyncErrorRef = useRef<string | null>(null);
-  const prevSyncRunningRef = useRef(false);
 
   useEffect(() => { localStorage.setItem("blacklist_tags", blacklist); }, [blacklist]);
   useEffect(() => { localStorage.setItem("dev_tools_enabled", String(devToolsEnabled)); }, [devToolsEnabled]);
@@ -327,37 +324,17 @@ function FavoritesViewerInner() {
     return () => { cancelled = true; };
   }, []);
 
-  const safeModeRef = useRef(lock.safeMode);
-  safeModeRef.current = lock.safeMode;
-
-  // Backend progress & auto-synced pools events
-  useEffect(() => {
-    let active = true;
-    const unlisteners: (() => void)[] = [];
-    const sub = <T,>(event: string, cb: (payload: T) => void) => {
-      listen<T>(event, (e) => { if (active) cb(e.payload); })
-        .then((fn) => { if (active) unlisteners.push(fn); else fn(); })
-        .catch(() => {});
-    };
-
-    sub<ZipExportProgress>("zip-export-progress", setZipProgress);
-    sub<PoolSyncProgress>("pool-sync-progress", (p) => setAutoPoolProgress(p.running ? p : null));
-    sub<PoolInfo[]>("pools-updated", () => {
-      invoke<PoolInfo[]>("load_pools_cache", { safeMode: safeModeRef.current })
-        .then((p) => { if (active && Array.isArray(p)) { comics.poolsRef.current = p; comics.setPools(p); } })
-        .catch(() => {});
-    });
-    sub<string[]>("app-close-requested", (p) => { if (Array.isArray(p) && p.length > 0) setPendingCloseTasks(p); });
-    sub<MaintenanceProgress>("thumb-backfill-progress", setThumbBackfillProgress);
-    sub<MaintenanceProgress>("health-repair-progress", (p) => {
-      const wasRunning = prevHealthRepairRunningRef.current;
-      prevHealthRepairRunningRef.current = p.running;
-      setHealthRepairProgress(p);
-      if (wasRunning && !p.running) lib.loadData(false);
-    });
-
-    return () => { active = false; unlisteners.forEach((fn) => fn()); };
-  }, []);
+  useBackendEvents({
+    safeMode: lock.safeMode,
+    poolsRef: comics.poolsRef,
+    setPools: comics.setPools,
+    setZipProgress,
+    setAutoPoolProgress,
+    setPendingCloseTasks,
+    setThumbBackfillProgress,
+    setHealthRepairProgress,
+    reloadLibrary,
+  });
 
   // Keyboard shortcuts
   const toggleSettings = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
@@ -408,51 +385,21 @@ function FavoritesViewerInner() {
     selectedFeedPostData: feedsState.selectedFeedPost as unknown as { file: { ext: string } } | null,
   });
 
-  // Maintenance & sync polling (keep active across settings tab switches and modal close)
-  useEffect(() => {
-    const anyRunning = sync.deletedCheckStatus?.running || sync.metaUpdateStatus?.running || sync.faUpgradeStatus?.running;
-    if (!anyRunning) return;
-    const tick = async () => {
-      try {
-        if (sync.deletedCheckStatus?.running) {
-          const st = await invoke<MaintenanceProgress>("maintenance_deleted_check_status");
-          sync.setDeletedCheckStatus(st);
-          if (!st.running) {
-            try { sync.setDeletedResults(await invoke<DeletedPostInfo[]>("maintenance_get_deleted_results")); } catch { /* ignore */ }
-            lib.loadData(false);
-          }
-        }
-      } catch { /* ignore */ }
-      try { if (sync.metaUpdateStatus?.running) { const st = await invoke<MaintenanceProgress>("maintenance_metadata_update_status"); sync.setMetaUpdateStatus(st); if (!st.running) lib.loadData(false); } } catch { /* ignore */ }
-      try { if (sync.faUpgradeStatus?.running) { const st = await invoke<MaintenanceProgress>("maintenance_fa_upgrade_status"); sync.setFaUpgradeStatus(st); if (!st.running) lib.loadData(false); } } catch { /* ignore */ }
-    };
-    tick();
-    const t = setInterval(tick, 1000);
-    return () => clearInterval(t);
-  }, [sync.deletedCheckStatus?.running, sync.metaUpdateStatus?.running, sync.faUpgradeStatus?.running, lib.loadData]);
-
-  useEffect(() => {
-    if (!showSettings && !sync.syncStatus?.running) return;
-    const tick = async () => {
-      try {
-        const st = await invoke<SyncStatus>("e621_sync_status");
-        sync.setSyncStatus(st);
-        const wasRunning = prevSyncRunningRef.current;
-        prevSyncRunningRef.current = st.running;
-        if (st.running && !wasRunning) lastSyncErrorRef.current = null;
-        if (st.last_error && st.last_error !== lastSyncErrorRef.current) {
-          lastSyncErrorRef.current = st.last_error;
-          toast("e621 sync: " + st.last_error, "error");
-        }
-        if (!st.last_error) lastSyncErrorRef.current = null;
-        if (sync.syncWasRunningRef.current && !st.running) await lib.loadData(false);
-        sync.syncWasRunningRef.current = st.running;
-      } catch { /* ignore */ }
-    };
-    tick();
-    const t = setInterval(tick, 1000);
-    return () => clearInterval(t);
-  }, [showSettings, sync.syncStatus?.running, lib.loadData, toast]);
+  useMaintenancePolling({
+    showSettings,
+    deletedCheckStatus: sync.deletedCheckStatus,
+    setDeletedCheckStatus: sync.setDeletedCheckStatus,
+    setDeletedResults: sync.setDeletedResults,
+    metaUpdateStatus: sync.metaUpdateStatus,
+    setMetaUpdateStatus: sync.setMetaUpdateStatus,
+    faUpgradeStatus: sync.faUpgradeStatus,
+    setFaUpgradeStatus: sync.setFaUpgradeStatus,
+    syncStatus: sync.syncStatus,
+    setSyncStatus: sync.setSyncStatus,
+    syncWasRunningRef: sync.syncWasRunningRef,
+    loadData: lib.loadData,
+    toast,
+  });
 
   useEffect(() => {
     if (showSettings && !lock.isLocked) {
@@ -574,56 +521,18 @@ function FavoritesViewerInner() {
 
   const shouldHideAutoscroll = showSettings || actions.showEditModal || actions.showTrashModal || activeTab === "comics";
 
-  const activeDockTasks: ActiveProgressTask[] = playback.viewerOverlay || feedsState.feedViewerOverlay
-    ? []
-    : ([
-        actions.exportingZip && zipProgress
-          ? { id: "zip-export", kind: "zip" as const, title: "Exporting ZIP", current: zipProgress.current, total: zipProgress.total, detail: zipProgress.filename }
-          : null,
-        autoPoolProgress?.running
-          ? { id: "comic-auto-sync", kind: "comics" as const, title: "Syncing Comics", current: autoPoolProgress.current, total: autoPoolProgress.total, detail: autoPoolProgress.message }
-          : null,
-        updater.downloadingUpdate && updater.updateDownloadProgress
-          ? {
-              id: "app-update", kind: "update" as const, title: "Downloading Update",
-              current: updater.updateDownloadProgress.downloaded_bytes,
-              total: updater.updateDownloadProgress.total_bytes,
-              progressLabel: updater.updateDownloadProgress.total_bytes > 0
-                ? `${(updater.updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} / ${(updater.updateDownloadProgress.total_bytes / (1024 * 1024)).toFixed(1)} MB`
-                : `${(updater.updateDownloadProgress.downloaded_bytes / (1024 * 1024)).toFixed(1)} MB`,
-              detail: updater.updateDownloadProgress.filename,
-            }
-          : null,
-        thumbBackfillProgress?.running
-          ? { id: "thumb-backfill", kind: "thumbs" as const, title: "Generating Thumbnails", current: thumbBackfillProgress.current, total: thumbBackfillProgress.total, detail: thumbBackfillProgress.message }
-          : null,
-        healthRepairProgress?.running
-          ? { id: "health-repair", kind: "update" as const, title: "Repairing Library", current: healthRepairProgress.current, total: healthRepairProgress.total, detail: healthRepairProgress.message }
-          : null,
-        sync.faStatus?.running
-          ? {
-              id: "fa-sync",
-              kind: "update" as const,
-              title: sync.faStatus.needs_user_action
-                ? "FurAffinity — Action Needed"
-                : (sync.faStatus.total_to_fetch ?? 0) > 0
-                ? "Downloading FurAffinity"
-                : "Scanning FurAffinity",
-              current: (sync.faStatus.total_to_fetch ?? 0) > 0 ? (sync.faStatus.processed ?? 0) : 0,
-              total: sync.faStatus.total_to_fetch ?? 0,
-              progressLabel:
-                (sync.faStatus.total_to_fetch ?? 0) > 0
-                  ? undefined
-                  : (sync.faStatus.pages_scanned ?? 0) > 0
-                  ? `Page ${sync.faStatus.pages_scanned}`
-                  : "Starting…",
-              detail: sync.faStatus.current_message,
-              highlight: !!sync.faStatus.needs_user_action,
-              actionLabel: sync.faStatus.needs_user_action ? "Focus FurAffinity Window" : undefined,
-              onAction: sync.faStatus.needs_user_action ? sync.focusFaWindow : undefined,
-            }
-          : null,
-      ].filter(Boolean) as ActiveProgressTask[]);
+  const activeDockTasks = buildActiveDockTasks({
+    hideInFullscreen: playback.viewerOverlay || feedsState.feedViewerOverlay,
+    exportingZip: actions.exportingZip,
+    zipProgress,
+    autoPoolProgress,
+    downloadingUpdate: updater.downloadingUpdate,
+    updateDownloadProgress: updater.updateDownloadProgress,
+    thumbBackfillProgress,
+    healthRepairProgress,
+    faStatus: sync.faStatus,
+    focusFaWindow: sync.focusFaWindow,
+  });
 
   // ─── RENDER ───
   return (

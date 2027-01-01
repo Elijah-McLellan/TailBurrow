@@ -1,5 +1,13 @@
-//! e621 pool/comic metadata sync, local pools cache, and per-post pool lookup commands.
-use super::*;
+//! Comic/pool synchronization, page loading, cache management, and safe-mode filtering.
+
+mod media_proxy;
+mod progress;
+
+pub use media_proxy::*;
+pub use progress::*;
+
+use crate::commands::*;
+
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PoolSyncProgress {
@@ -169,111 +177,6 @@ async fn fetch_posts_by_ids(
     }
 
     Ok(existing)
-}
-
-static MEDIA_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-});
-static MEDIA_DOWNLOAD_LIMIT: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(16));
-pub(super) static MEDIA_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-#[tauri::command]
-pub async fn proxy_remote_media(app: AppHandle, url: String) -> Result<String, String> {
-    let root = get_root(&app)?;
-    let cache_dir = root.join(".cache").join("remote_media");
-    fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-
-    let url_hash = format!("{:x}", md5::compute(url.as_bytes()));
-    let ext = url.rsplit('.')
-        .next()
-        .filter(|&e| e.len() <= 5 && e.chars().all(|c| c.is_alphanumeric()))
-        .unwrap_or("bin");
-    let cached_path = cache_dir.join(format!("{}.{}", url_hash, ext));
-
-    let _permit = MEDIA_DOWNLOAD_LIMIT.acquire().await.map_err(|e| e.to_string())?;
-
-    if cached_path.exists() {
-        let mut valid = false;
-        if let Ok(meta) = fs::metadata(&cached_path) {
-            if meta.len() > 0 {
-                valid = true;
-                if let Ok(mut file) = fs::File::open(&cached_path) {
-                    let mut head = [0u8; 64];
-                    if let Ok(count) = file.read(&mut head) {
-                        let first = head[..count].iter().find(|b| !b.is_ascii_whitespace());
-                        if matches!(first, Some(b'<')) {
-                            valid = false;
-                        }
-                    }
-                }
-            }
-        }
-        if valid {
-            return Ok(cached_path.to_string_lossy().to_string());
-        }
-        let _ = fs::remove_file(&cached_path);
-    }
-
-    let mut last_error = String::new();
-    for attempt in 0..3 {
-        if attempt > 0 {
-            tokio::time::sleep(tokio::time::Duration::from_millis(300 * attempt as u64)).await;
-        }
-        let resp = match MEDIA_CLIENT
-            .get(&url)
-            .header("User-Agent", concat!("TailBurrow/", env!("CARGO_PKG_VERSION"), " (media proxy)"))
-            .send()
-            .await
-        {
-            Ok(resp) => resp,
-            Err(e) => {
-                last_error = e.to_string();
-                continue;
-            }
-        };
-
-        if !resp.status().is_success() {
-            last_error = format!("HTTP {}", resp.status());
-            continue;
-        }
-
-        let content_type = resp.headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("");
-        if content_type.starts_with("text/html") {
-            last_error = "unexpected HTML response".to_string();
-            continue;
-        }
-
-        let bytes = match resp.bytes().await {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                last_error = e.to_string();
-                continue;
-            }
-        };
-
-        let tmp_path = cache_dir.join(format!(
-            "{}.{}.tmp",
-            url_hash,
-            MEDIA_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
-        if let Err(e) = fs::rename(&tmp_path, &cached_path) {
-            let _ = fs::remove_file(&tmp_path);
-            if !cached_path.exists() {
-                return Err(e.to_string());
-            }
-        }
-        return Ok(cached_path.to_string_lossy().to_string());
-    }
-
-    Err(format!("Failed to fetch media: {}", last_error))
 }
 
 #[tauri::command]
@@ -877,127 +780,5 @@ pub async fn get_post_pools(
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ComicProgressDto {
-    pub last_page: i64,
-    pub total_pages: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bookmarked_page: Option<i64>,
-    pub updated_at: i64,
-}
-
-pub(crate) fn load_comic_progress_db(conn: &Connection) -> Result<HashMap<i64, ComicProgressDto>, String> {
-    let mut stmt = conn
-        .prepare("SELECT pool_id, last_page, total_pages, bookmarked_page, updated_at FROM comic_progress")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                ComicProgressDto {
-                    last_page: row.get(1)?,
-                    total_pages: row.get(2)?,
-                    bookmarked_page: row.get(3)?,
-                    updated_at: row.get(4)?,
-                },
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-
-    let mut out = HashMap::new();
-    for entry in rows {
-        let (pid, dto) = entry.map_err(|e| e.to_string())?;
-        out.insert(pid, dto);
-    }
-    Ok(out)
-}
-
-pub(crate) fn save_comic_progress_db(
-    conn: &Connection,
-    pool_id: i64,
-    entry: &ComicProgressDto,
-) -> Result<(), String> {
-    conn.execute(
-        "INSERT INTO comic_progress (pool_id, last_page, total_pages, bookmarked_page, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(pool_id) DO UPDATE SET
-           last_page = excluded.last_page,
-           total_pages = excluded.total_pages,
-           bookmarked_page = excluded.bookmarked_page,
-           updated_at = excluded.updated_at",
-        params![
-            pool_id,
-            entry.last_page,
-            entry.total_pages,
-            entry.bookmarked_page,
-            entry.updated_at,
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn load_comic_progress(app: AppHandle) -> Result<HashMap<i64, ComicProgressDto>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let (_root, conn) = open_reader_for_app(&app)?;
-        load_comic_progress_db(&conn)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub fn save_comic_progress_entry(
-    app: AppHandle,
-    pool_id: i64,
-    last_page: i64,
-    total_pages: i64,
-    bookmarked_page: Option<i64>,
-    updated_at: i64,
-) -> Result<(), String> {
-    let entry = ComicProgressDto {
-        last_page,
-        total_pages,
-        bookmarked_page,
-        updated_at,
-    };
-    with_db(&app, |conn| save_comic_progress_db(conn, pool_id, &entry))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn comic_progress_bookmarks_persist_and_update_in_sqlite() {
-        let conn = Connection::open_in_memory().unwrap();
-        db::init_schema(&conn).unwrap();
-
-        let entry = ComicProgressDto {
-            last_page: 5,
-            total_pages: 42,
-            bookmarked_page: Some(5),
-            updated_at: 1_700_000_000_000,
-        };
-        save_comic_progress_db(&conn, 12345, &entry).unwrap();
-
-        let loaded = load_comic_progress_db(&conn).unwrap();
-        assert_eq!(loaded.get(&12345), Some(&entry));
-
-        // Clear bookmark while preserving reading progress
-        let cleared = ComicProgressDto {
-            last_page: 9,
-            total_pages: 42,
-            bookmarked_page: None,
-            updated_at: 1_700_000_005_000,
-        };
-        save_comic_progress_db(&conn, 12345, &cleared).unwrap();
-        let reloaded = load_comic_progress_db(&conn).unwrap();
-        assert_eq!(reloaded.get(&12345), Some(&cleared));
-    }
 }
 

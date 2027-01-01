@@ -57,6 +57,8 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
   - `useLibraryData.ts` — paginated local library queries, tag autocomplete, selection, bulk ops
   - `useFeedsState.ts` — Discover feeds CRUD, default `search:subscriptions` feed, e621 search pagination, favorites, fullscreen video proxy
   - `useFollowedArtists.ts` — e621 artist-only follow/unfollow state synced with `/tag_subscriptions.json`
+  - `useBackendEvents.ts` — global Tauri progress/lifecycle event listeners and progress dock derivation
+  - `useMaintenancePolling.ts` — background maintenance and e621 sync polling
   - `useComicsState.ts` — pools grid, comic reader, bookmarks, scroll restoration
   - `useViewerPlayback.ts` — slideshows, HUD auto-hide, video refs, autoscroll, bounded image preloading
   - `useItemActions.ts` — metadata edit modal, trash modal, context menu, ZIP export
@@ -81,14 +83,14 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
   - `secrets.rs` — AES-256-GCM (`v2:`) per-library secrets vault (`.cache/secrets.json`)
   - `media_server.rs` — local `127.0.0.1` HTTP `Range` streaming server for smooth video seeking & remote media cache
   - `e621.rs` — e621 API v2 post normalization adapter
-  - `fa/` — native Rust FurAffinity sync (`mod.rs`, `parser.rs`, `webview.rs`, `sync.rs`, `db_ops.rs`) using a visible Tauri webview session
+  - `fa/` — native Rust FurAffinity sync (`mod.rs`, `parser.rs`, `webview.rs`, `session.rs`, `sync.rs`, `db_ops.rs`) using a visible Tauri webview session
   - `twitter.rs`, `chrome.rs` — experimental Twitter/X scraper (behind `--features experimental-scrapers`, off by default)
 - **IPC Commands (`src-tauri/src/commands/`)**:
   - `mod.rs` — re-exports all submodules (`pub use ...::*`) + shared helpers (`get_root`, `with_db`, `open_reader_for_app`)
   - `library_ops/` — `mod.rs` (config, settings, item edits), `search.rs` (SQL query compiler, `list_items`, `search_tags`), `thumbnails.rs` (atomic image/ffmpeg thumbs, Ruffle SWF), `import.rs` (streaming import), `trash.rs` (trash CRUD + 30-day prune)
   - `sync/` — `mod.rs`, `e621_api.rs` (creds, verify, fetch, favorite, single download), `e621_sync.rs` (background sync + auto pool discovery), `external_sync.rs` (FA/Twitter shims)
-  - `maintenance/` — `mod.rs`, `queue.rs` (sequential FIFO scheduler + RAII guards), `deleted_check.rs`, `metadata_update.rs`, `enrich.rs` (MD5/IQDB), `thumb_backfill.rs`, `health.rs` (integrity check, vacuum, repair missing, orphan import)
-  - `pools.rs` — comic/pool sync, cache, page fetching, `proxy_remote_media`
+  - `maintenance/` — `mod.rs`, `queue.rs` (sequential FIFO scheduler + RAII guards), `deleted_check.rs`, `metadata_update.rs`, `enrich/{mod,lookup}.rs` (MD5/IQDB), `thumb_backfill.rs`, `health/{mod,repair,orphan_import}.rs` (integrity check, vacuum, repair missing, orphan import)
+  - `pools/` — `mod.rs` (comic/pool sync, cache, page fetching), `media_proxy.rs` (`proxy_remote_media`), `progress.rs` (SQLite comic bookmarks/progress)
   - `relations.rs` — parent/child post lookup (`get_post_relations`) & `download_e621_post_by_id`
   - `stats.rs` — library analytics with SQLite `stats_cache` fingerprinting
   - `export.rs` — clipboard copy, OS open/reveal, cancellable streaming ZIP export
