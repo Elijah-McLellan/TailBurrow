@@ -37,7 +37,8 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 | Trash bin, restore, 30-day auto-prune | `src/hooks/useItemActions.ts`, `TrashModal.tsx` | `src-tauri/src/commands/library_ops/trash.rs` |
 | Settings modal & tabs (General/Accounts/Security/Maintenance/Stats) | `src/components/SettingsPanel.tsx`, `src/components/settings/*.tsx`, `StatsTab.tsx` | `src-tauri/src/commands/stats.rs`, `maintenance/*`, `security.rs` |
 | e621 credentials, auth verification, favorites sync | `src/hooks/useSyncState.ts`, `CredentialsScreen.tsx` | `src-tauri/src/commands/sync/e621_api.rs`, `e621_sync.rs`, `e621.rs` |
-| FurAffinity browser/cookie sign-in & favorites sync | `src/hooks/useSyncState.ts`, `AccountsSettingsTab.tsx`, `MaintenanceSettingsTab.tsx` | `src-tauri/src/fa/{mod,parser,webview,sync,db_ops}.rs`, `commands/sync/external_sync.rs` |
+| FurAffinity browser/cookie sign-in & favorites sync | `src/hooks/useSyncState.ts`, `AccountsSettingsTab.tsx`, `MaintenanceSettingsTab.tsx` | `src-tauri/src/fa/{mod,parser,webview,session,sync,db_ops}.rs`, `commands/sync/external_sync.rs` |
+| Twitter / X browser sign-in & bookmarks sync | `src/hooks/useSyncState.ts`, `AccountsSettingsTab.tsx`, `MaintenanceSettingsTab.tsx` | `src-tauri/src/twitter/{mod,parser,webview,sync,db_ops}.rs`, `commands/sync/external_sync.rs` |
 | Sequential maintenance queue & background workers | `src/components/settings/MaintenanceSettingsTab.tsx` | `src-tauri/src/commands/maintenance/{queue,deleted_check,metadata_update,enrich,thumb_backfill,health}.rs` |
 | App Lock PIN, Safe Mode PIN, encrypted secrets | `src/hooks/useAppLock.ts`, `LockScreen.tsx` | `src-tauri/src/commands/security.rs`, `secrets.rs` |
 | Safe window-close guard & task cancellation | `src/components/SafeShutdownModal.tsx`, `FavoritesViewer.tsx` | `src-tauri/src/commands/shutdown.rs`, `lib.rs` |
@@ -86,7 +87,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
   - `media_server.rs` — local `127.0.0.1` HTTP `Range` streaming server for smooth video seeking & remote media cache
   - `e621.rs` — e621 API v2 post normalization adapter
   - `fa/` — native Rust FurAffinity sync (`mod.rs`, `parser.rs`, `webview.rs`, `session.rs`, `sync.rs`, `db_ops.rs`) using a visible Tauri webview session
-  - `twitter.rs`, `chrome.rs` — experimental Twitter/X scraper (behind `--features experimental-scrapers`, off by default)
+  - `twitter/` — native Rust Twitter/X bookmarks sync (`mod.rs`, `parser.rs`, `webview.rs`, `sync.rs`, `db_ops.rs`) using a visible Tauri webview + Bookmarks GraphQL hook
 - **IPC Commands (`src-tauri/src/commands/`)**:
   - `mod.rs` — re-exports all submodules (`pub use ...::*`) + shared helpers (`get_root`, `with_db`, `open_reader_for_app`)
   - `library_ops/` — `mod.rs` (config, settings, item edits), `search.rs` (SQL query compiler, `list_items`, `search_tags`), `collections.rs` (local collections & saved searches), `thumbnails.rs` (atomic image/ffmpeg thumbs, Ruffle SWF), `import.rs` (streaming import), `trash.rs` (trash CRUD + 30-day prune)
@@ -117,6 +118,8 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 | `update-download-progress` | `UpdateDownloadProgress` | `commands/updater.rs` | `useUpdater.ts` |
 | `fa-sync-progress` | `FASyncStatus` | `fa/sync.rs` | `useSyncState.ts` |
 | `fa-auth-updated` | `string \| null` | `fa/sync.rs` | `useSyncState.ts` |
+| `twitter-sync-progress` | `TwitterSyncStatus` | `twitter/sync.rs` | `useSyncState.ts` |
+| `twitter-auth-updated` | `string \| null` | `twitter/sync.rs` | `useSyncState.ts` |
 | `stats-storage-updated` | `StatsStorageUpdate` | `commands/stats.rs` | `StatsTab.tsx` |
 | `app-close-requested` | `string[]` (task names) | `lib.rs` | `FavoritesViewer.tsx` |
 

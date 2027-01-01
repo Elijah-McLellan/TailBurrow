@@ -121,10 +121,23 @@ export type FASyncStatus = {
 
 export type FACreds = { a: string; b: string };
 
+export type TwitterCredInfo = {
+  has_creds: boolean;
+  username?: string | null;
+};
+
 export type TwitterSyncStatus = {
-  running: boolean; scanned: number; imported: number;
-  skipped: number; errors: number; current_message: string;
-  last_error?: string | null; started_at?: string | null;
+  running: boolean;
+  scanned: number;
+  imported: number;
+  skipped: number;
+  skipped_md5?: number;
+  errors: number;
+  needs_user_action?: boolean;
+  username?: string | null;
+  current_message: string;
+  last_error?: string | null;
+  started_at?: string | null;
 };
 
 export type PoolInfo = {

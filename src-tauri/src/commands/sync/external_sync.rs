@@ -139,55 +139,84 @@ pub fn fa_clear_credentials(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-// ── Twitter Bookmark Sync ──
+// ── Twitter / X Bookmark Sync (Native WebView Session) ──
 
 #[derive(Serialize)]
 pub struct TwitterCredInfo {
     pub has_creds: bool,
+    pub username: Option<String>,
 }
 
 #[tauri::command]
-pub fn twitter_set_credentials(username: String, password: String) -> Result<(), String> {
-    crate::secrets::set_secret("twitter_username", &username)?;
-    crate::secrets::set_secret("twitter_password", &password)?;
-    Ok(())
-}
-
-#[tauri::command]
-pub fn twitter_get_cred_info() -> Result<TwitterCredInfo, String> {
-    let has_u = crate::secrets::get_secret("twitter_username")?.is_some();
-    let has_p = crate::secrets::get_secret("twitter_password")?.is_some();
+pub fn twitter_get_cred_info(app: tauri::AppHandle) -> Result<TwitterCredInfo, String> {
+    let logged_flag = crate::secrets::get_secret("twitter_logged_in")?.is_some();
+    let username = crate::secrets::get_secret("twitter_username")?;
+    let has_profile_dir = crate::config::load_config(&app)
+        .ok()
+        .and_then(|c| c.library_root)
+        .map(|r| std::path::PathBuf::from(r).join(".cache").join("twitter_webview").exists())
+        .unwrap_or(false);
     Ok(TwitterCredInfo {
-        has_creds: has_u && has_p,
+        has_creds: logged_flag || username.is_some() || has_profile_dir,
+        username,
     })
 }
 
 #[tauri::command]
-pub fn twitter_clear_credentials() -> Result<(), String> {
-    crate::secrets::delete_secret("twitter_username")?;
-    crate::secrets::delete_secret("twitter_password")?;
+pub async fn twitter_open_login_window(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    if app.state::<crate::twitter::TwitterState>().status.lock().running {
+        let _ = crate::twitter::focus_twitter_window(&app);
+        return Err("Twitter / X sync is currently running.".into());
+    }
+    crate::twitter::run_login_flow(app).await
+}
+
+#[tauri::command]
+pub fn twitter_focus_window(app: tauri::AppHandle) -> Result<bool, String> {
+    crate::twitter::focus_twitter_window(&app)
+}
+
+#[tauri::command]
+pub fn twitter_clear_credentials(app: tauri::AppHandle) -> Result<(), String> {
+    let _ = crate::secrets::delete_secret("twitter_logged_in");
+    let _ = crate::secrets::delete_secret("twitter_username");
+    let _ = crate::secrets::delete_secret("twitter_password");
+    if let Some(win) = app.get_webview_window(crate::twitter::TWITTER_WINDOW_LABEL) {
+        let _ = win.close();
+    }
+    if let Ok(cfg) = crate::config::load_config(&app) {
+        if let Some(root) = cfg.library_root {
+            let webview_dir = std::path::PathBuf::from(root)
+                .join(".cache")
+                .join("twitter_webview");
+            if webview_dir.exists() {
+                let _ = std::fs::remove_dir_all(webview_dir);
+            }
+        }
+    }
     Ok(())
 }
 
 #[tauri::command]
-pub fn twitter_start_sync(app: tauri::AppHandle, limit: Option<u32>) -> Result<(), String> {
+pub fn twitter_start_sync(
+    app: tauri::AppHandle,
+    limit: Option<u32>,
+    force_full_sync: Option<bool>,
+) -> Result<(), String> {
     if app
         .state::<crate::twitter::TwitterState>()
         .status
         .lock()
         .running
     {
-        return Err("Twitter sync is already running.".into());
+        return Err("Twitter / X sync is already running.".into());
     }
-    let username = crate::secrets::get_secret("twitter_username")?
-        .ok_or("Twitter username not set")?;
-    let password = crate::secrets::get_secret("twitter_password")?
-        .ok_or("Twitter password not set")?;
 
     let stop_after = limit.unwrap_or(0);
+    let full = force_full_sync.unwrap_or(false);
 
     tauri::async_runtime::spawn(async move {
-        crate::twitter::run_sync(app, username, password, stop_after).await;
+        crate::twitter::run_sync(app, stop_after, full).await;
     });
 
     Ok(())
@@ -202,5 +231,5 @@ pub fn twitter_sync_status(
 
 #[tauri::command]
 pub fn twitter_cancel_sync(state: tauri::State<'_, crate::twitter::TwitterState>) {
-    *state.should_cancel.lock() = true;
+    state.should_cancel.store(true, Ordering::SeqCst);
 }

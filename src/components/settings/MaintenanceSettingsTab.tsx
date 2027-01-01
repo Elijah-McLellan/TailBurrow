@@ -19,7 +19,6 @@ export interface MaintenanceSettingsTabProps {
   e621CredInfo: E621CredInfo;
   faCredsSet: boolean;
   twitterCredsSet: boolean;
-  isEditingTwitter: boolean;
   syncMaxNew: string;
   setSyncMaxNew: (v: string) => void;
   syncFullMode: boolean;
@@ -33,7 +32,10 @@ export interface MaintenanceSettingsTabProps {
   focusFaWindow: () => Promise<void>;
   twitterLimit: string;
   setTwitterLimit: (v: string) => void;
+  twitterFullMode: boolean;
+  setTwitterFullMode: (v: boolean) => void;
   twitterStatus: TwitterSyncStatus | null;
+  focusTwitterWindow: () => Promise<void>;
   deletedCheckStatus: MaintenanceProgress | null;
   metaUpdateStatus: MaintenanceProgress | null;
   faUpgradeStatus: MaintenanceProgress | null;
@@ -63,10 +65,10 @@ export interface MaintenanceSettingsTabProps {
 }
 
 export function MaintenanceSettingsTab({
-  safeMode, devToolsEnabled, e621CredInfo, faCredsSet, twitterCredsSet, isEditingTwitter,
+  safeMode, e621CredInfo, faCredsSet, twitterCredsSet,
   syncMaxNew, setSyncMaxNew, syncFullMode, setSyncFullMode, syncStatus,
   faLimit, setFaLimit, faFullMode, setFaFullMode, faStatus, focusFaWindow,
-  twitterLimit, setTwitterLimit, twitterStatus,
+  twitterLimit, setTwitterLimit, twitterFullMode, setTwitterFullMode, twitterStatus, focusTwitterWindow,
   deletedCheckStatus, metaUpdateStatus, faUpgradeStatus,
   deletedResults, unfavoritingDeleted, unfavoriteProgress,
   startSync, cancelSync, loadUnavailable,
@@ -394,25 +396,54 @@ export function MaintenanceSettingsTab({
         )}
       </div>
 
-      {/* Twitter Sync */}
-      {devToolsEnabled && (
-        <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">Twitter Bookmark Sync</h4>
-          <div className="flex gap-2 items-center">
-            <input type="text" placeholder="Limit (optional)" value={twitterLimit} onChange={(e) => setTwitterLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
-            <button onClick={startTwitterSync} disabled={twitterStatus?.running || (!twitterCredsSet && !isEditingTwitter)} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{twitterStatus?.running ? "Syncing..." : "Start"}</button>
-            {twitterStatus?.running && <button onClick={cancelTwitterSync} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Stop</button>}
-          </div>
-          {twitterStatus && (twitterStatus.running || twitterStatus.scanned > 0 || twitterStatus.last_error || twitterStatus.current_message) && (
-            <div className="mt-3 text-xs text-[#9e98aa] space-y-0.5">
-              {twitterStatus.current_message && !twitterStatus.last_error && <div>{twitterStatus.current_message}</div>}
-              {twitterStatus.last_error && <div className="text-red-300 break-words whitespace-pre-wrap">Error: {twitterStatus.last_error}</div>}
-              <div>Scanned: {twitterStatus.scanned} • Imported: {twitterStatus.imported} • Skipped: {twitterStatus.skipped}</div>
-              <div>Errors: {twitterStatus.errors}</div>
-            </div>
+      {/* Twitter / X Bookmark Sync */}
+      <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
+        <div className="flex items-center justify-between mb-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa]">Twitter / X Bookmark Sync</h4>
+          {!twitterCredsSet && (
+            <span className="text-[11px] text-[#6f6a80]">Opens a login window if not signed in</span>
           )}
         </div>
-      )}
+        <div className="space-y-2">
+          <div className="flex gap-2 items-center">
+            <input type="text" placeholder="Limit (optional)" value={twitterLimit} onChange={(e) => setTwitterLimit(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm focus:outline-none bg-[#0f0f17] border border-[#1d1b2d] focus:border-[#967abc]" />
+            <button onClick={startTwitterSync} disabled={!!twitterStatus?.running} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 disabled:cursor-not-allowed">{twitterStatus?.running ? "Syncing..." : "Start"}</button>
+            {twitterStatus?.running && <button onClick={cancelTwitterSync} className="px-3 py-2 rounded-xl text-sm bg-red-600 hover:bg-red-700">Stop</button>}
+          </div>
+          <label className="flex items-center gap-2 text-xs text-[#9e98aa] cursor-pointer select-none">
+            <button type="button" onClick={() => setTwitterFullMode(!twitterFullMode)} className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${twitterFullMode ? 'bg-[#967abc] border-[#967abc]' : 'bg-[#1c1b26] border-[#4c4b5a] hover:border-[#967abc]'}`}>
+              {twitterFullMode && <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
+            </button>
+            Full sync (don&apos;t stop early when catching up)
+          </label>
+        </div>
+
+        {twitterStatus?.running && twitterStatus.needs_user_action && (
+          <div className="mt-3 p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-2">
+            <span className="text-xs text-amber-200">{twitterStatus.current_message}</span>
+            <button
+              type="button"
+              onClick={focusTwitterWindow}
+              className="px-2.5 py-1 rounded-lg text-xs font-medium bg-amber-500/25 hover:bg-amber-500/40 text-amber-100 flex-shrink-0"
+            >
+              Focus Window
+            </button>
+          </div>
+        )}
+
+        {twitterStatus && (twitterStatus.running || twitterStatus.scanned > 0 || twitterStatus.last_error || twitterStatus.current_message) && (
+          <div className="mt-3 text-xs text-[#9e98aa] space-y-1">
+            {!twitterStatus.needs_user_action && twitterStatus.current_message && !twitterStatus.last_error && (
+              <div className="break-words">{twitterStatus.current_message}</div>
+            )}
+            {twitterStatus.last_error && <div className="text-red-300 break-words whitespace-pre-wrap">Error: {twitterStatus.last_error}</div>}
+            <div>
+              {`Scanned: ${twitterStatus.scanned} • Imported: ${twitterStatus.imported} • Skipped: ${twitterStatus.skipped} existing${(twitterStatus.skipped_md5 ?? 0) > 0 ? `, ${twitterStatus.skipped_md5} duplicate MD5` : ""}`}
+              {twitterStatus.errors > 0 && ` • Errors: ${twitterStatus.errors}`}
+            </div>
+          </div>
+        )}
+      </div>
 
 
       {/* Check Deleted Posts */}
@@ -498,7 +529,7 @@ export function MaintenanceSettingsTab({
         <div className="flex items-start justify-between">
           <div className="flex-1 min-w-0">
             <h4 className="font-medium text-sm flex items-center gap-2"><Star className="w-4 h-4 text-purple-400" />Enrich from e621</h4>
-            <p className="text-xs text-[#4c4b5a] mt-1">Check FurAffinity and local imports against e621 by MD5 and visual similarity (IQDB). Imports tags, scores, and sources. Upgrades to the higher-resolution version when available.</p>
+            <p className="text-xs text-[#4c4b5a] mt-1">Check FurAffinity, Twitter/X, and local imports against e621 by MD5 and visual similarity (IQDB). Imports tags, scores, and sources. Upgrades to the higher-resolution version when available.</p>
           </div>
           <button onClick={startFaUpgrade} disabled={!!faUpgradeStatus?.running || !e621CredInfo.has_api_key} className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white disabled:opacity-40 flex items-center gap-1.5 flex-shrink-0 ml-3">
             {faUpgradeStatus?.running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Star className="w-3.5 h-3.5" />}

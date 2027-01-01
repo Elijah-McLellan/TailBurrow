@@ -446,8 +446,8 @@ export function LibraryPanel({
                 <div className="mb-4 pb-3 border-b border-[#1d1b2d]">
                   <div className="flex items-center justify-between gap-2 mb-2 min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider flex-shrink-0 ${currentItem.source === 'e621' ? 'bg-blue-600' : currentItem.source === 'local' ? 'bg-emerald-600' : 'bg-orange-600'}`}>
-                        {currentItem.source === 'e621' ? 'E6' : currentItem.source === 'local' ? 'LC' : 'FA'}
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-wider flex-shrink-0 ${currentItem.source === 'e621' ? 'bg-blue-600' : currentItem.source === 'local' ? 'bg-emerald-600' : currentItem.source === 'twitter' ? 'bg-zinc-700' : 'bg-orange-600'}`}>
+                        {currentItem.source === 'e621' ? 'E6' : currentItem.source === 'local' ? 'LC' : currentItem.source === 'twitter' ? 'X' : 'FA'}
                       </span>
                       <span className="text-sm font-medium truncate text-white">{getDisplayArtists(currentItem)}</span>
                     </div>

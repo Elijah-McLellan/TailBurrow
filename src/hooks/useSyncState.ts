@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   E621CredInfo, SyncStatus, UnavailableDto,
-  FaCredInfo, FASyncStatus, TwitterSyncStatus,
+  FaCredInfo, FASyncStatus, TwitterCredInfo, TwitterSyncStatus,
   MaintenanceProgress, DeletedPostInfo,
 } from "../types";
 import { parsePositiveInt } from "../helpers";
@@ -57,19 +57,18 @@ export interface UseSyncStateReturn {
   faFullMode: boolean;
   setFaFullMode: React.Dispatch<React.SetStateAction<boolean>>;
 
-  // Twitter
-  twitterUsername: string;
-  setTwitterUsername: React.Dispatch<React.SetStateAction<string>>;
-  twitterPassword: string;
-  setTwitterPassword: React.Dispatch<React.SetStateAction<string>>;
+  // Twitter / X
+  twitterUsername: string | null;
+  setTwitterUsername: React.Dispatch<React.SetStateAction<string | null>>;
   twitterCredsSet: boolean;
   setTwitterCredsSet: React.Dispatch<React.SetStateAction<boolean>>;
-  isEditingTwitter: boolean;
-  setIsEditingTwitter: React.Dispatch<React.SetStateAction<boolean>>;
+  twitterLoggingIn: boolean;
   twitterStatus: TwitterSyncStatus | null;
   setTwitterStatus: React.Dispatch<React.SetStateAction<TwitterSyncStatus | null>>;
   twitterLimit: string;
   setTwitterLimit: React.Dispatch<React.SetStateAction<string>>;
+  twitterFullMode: boolean;
+  setTwitterFullMode: React.Dispatch<React.SetStateAction<boolean>>;
 
   // Maintenance
   deletedCheckStatus: MaintenanceProgress | null;
@@ -100,6 +99,8 @@ export interface UseSyncStateReturn {
   startFaSync: () => Promise<void>;
   cancelFaSync: () => Promise<void>;
   refreshTwitterCreds: () => Promise<void>;
+  openTwitterLoginWindow: () => Promise<void>;
+  focusTwitterWindow: () => Promise<void>;
   startTwitterSync: () => Promise<void>;
   cancelTwitterSync: () => Promise<void>;
   syncAll: () => Promise<SyncAllResult>;
@@ -174,14 +175,14 @@ export function useSyncState(
   const [faFullMode, setFaFullMode] = useState(false);
   const prevFaRunningRef = useRef(false);
 
-  // Twitter
-  const [twitterUsername, setTwitterUsername] = useState('');
-  const [twitterPassword, setTwitterPassword] = useState('');
+  // Twitter / X
+  const [twitterUsername, setTwitterUsername] = useState<string | null>(null);
   const [twitterCredsSet, setTwitterCredsSet] = useState(false);
-  const [isEditingTwitter, setIsEditingTwitter] = useState(false);
+  const [twitterLoggingIn, setTwitterLoggingIn] = useState(false);
   const [twitterStatus, setTwitterStatus] = useState<TwitterSyncStatus | null>(null);
   const [twitterLimit, setTwitterLimit] = useState('');
-  const twitterSyncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [twitterFullMode, setTwitterFullMode] = useState(false);
+  const prevTwitterRunningRef = useRef(false);
   const syncAllRunningRef = useRef(false);
 
   // Maintenance
@@ -191,13 +192,6 @@ export function useSyncState(
   const [deletedResults, setDeletedResults] = useState<DeletedPostInfo[]>([]);
   const [unfavoritingDeleted, setUnfavoritingDeleted] = useState(false);
   const [unfavoriteProgress, setUnfavoriteProgress] = useState({ current: 0, total: 0 });
-
-  // Cleanup intervals on unmount
-  useEffect(() => {
-    return () => {
-      clearInterval(twitterSyncIntervalRef.current ?? undefined);
-    };
-  }, []);
 
   // ── e621 ──
   const refreshE621CredInfo = useCallback(async () => {
@@ -396,52 +390,86 @@ export function useSyncState(
     await invoke("fa_cancel_sync");
   }, []);
 
-  // ── Twitter ──
+  // ── Twitter / X (Native WebView Session) ──
   const refreshTwitterCreds = useCallback(async () => {
     try {
-      const info = await invoke<{ has_creds: boolean }>("twitter_get_cred_info");
-      setTwitterCredsSet(info.has_creds);
+      const info = await invoke<TwitterCredInfo>("twitter_get_cred_info");
+      setTwitterCredsSet(info.has_creds || !!info.username);
+      setTwitterUsername(info.username ?? null);
     } catch (error) {
       console.error("Failed to check Twitter creds:", error);
     }
   }, []);
 
-  const startTwitterSync = useCallback(async () => {
-    if (!twitterCredsSet && (!twitterUsername || !twitterPassword)) {
-      toast("Please save credentials first.", "error");
-      return;
-    }
-    if (twitterUsername && twitterPassword) {
-      await invoke("twitter_set_credentials", { username: twitterUsername, password: twitterPassword });
-      setTwitterCredsSet(true);
-    }
+  useEffect(() => {
+    let active = true;
+    const unlisteners: (() => void)[] = [];
+    listen<TwitterSyncStatus>("twitter-sync-progress", (ev) => {
+      if (!active) return;
+      const st = ev.payload;
+      const wasRunning = prevTwitterRunningRef.current;
+      prevTwitterRunningRef.current = st.running;
+      setTwitterStatus(st);
+      if (wasRunning && !st.running) {
+        loadData(false);
+        refreshTwitterCreds();
+      }
+    }).then((fn) => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
 
+    listen<string | null>("twitter-auth-updated", (ev) => {
+      if (!active) return;
+      if (ev.payload) setTwitterUsername(ev.payload);
+      refreshTwitterCreds();
+    }).then((fn) => { if (active) unlisteners.push(fn); else fn(); }).catch(() => {});
+
+    return () => {
+      active = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [loadData, refreshTwitterCreds]);
+
+  const openTwitterLoginWindow = useCallback(async () => {
+    if (twitterLoggingIn) return;
+    setTwitterLoggingIn(true);
+    try {
+      const detected = await invoke<string | null>("twitter_open_login_window");
+      await refreshTwitterCreds();
+      if (detected) {
+        toast(`Signed in to Twitter / X as @${detected}.`, "success");
+      } else {
+        toast("Signed in to Twitter / X.", "success");
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setTwitterLoggingIn(false);
+    }
+  }, [twitterLoggingIn, refreshTwitterCreds, toast]);
+
+  const focusTwitterWindow = useCallback(async () => {
+    try {
+      await invoke<boolean>("twitter_focus_window");
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const startTwitterSync = useCallback(async () => {
     const parsed = parsePositiveInt(twitterLimit);
     if (!parsed.ok) { toast("Limit must be a positive number or blank.", "error"); return; }
 
-    await invoke("twitter_start_sync", { limit: parsed.value });
-    clearInterval(twitterSyncIntervalRef.current ?? undefined);
-
-    twitterSyncIntervalRef.current = setInterval(async () => {
-      try {
-        const st = await invoke<TwitterSyncStatus>("twitter_sync_status");
-        setTwitterStatus(st);
-        if (!st.running) {
-          if (twitterSyncIntervalRef.current) {
-            clearInterval(twitterSyncIntervalRef.current);
-            twitterSyncIntervalRef.current = null;
-          }
-          loadData(false);
-        }
-      } catch (e) {
-        setTwitterStatus(prev => prev ? { ...prev, running: false, last_error: String(e) } : null);
-        if (twitterSyncIntervalRef.current) {
-          clearInterval(twitterSyncIntervalRef.current);
-          twitterSyncIntervalRef.current = null;
-        }
-      }
-    }, 1000);
-  }, [twitterCredsSet, twitterUsername, twitterPassword, twitterLimit, loadData, toast]);
+    try {
+      await invoke("twitter_start_sync", {
+        limit: parsed.value,
+        forceFullSync: twitterFullMode,
+      });
+      prevTwitterRunningRef.current = true;
+      const st = await invoke<TwitterSyncStatus>("twitter_sync_status");
+      setTwitterStatus(st);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
+  }, [twitterLimit, twitterFullMode, toast]);
 
   const cancelTwitterSync = useCallback(async () => {
     await invoke("twitter_cancel_sync");
@@ -456,7 +484,7 @@ export function useSyncState(
       const [e621Info, faInfo, twitterInfo] = await Promise.all([
         invoke<E621CredInfo>("e621_get_cred_info").catch(() => null),
         invoke<FaCredInfo>("fa_get_cred_info").catch(() => null),
-        invoke<{ has_creds: boolean }>("twitter_get_cred_info").catch(() => null),
+        invoke<TwitterCredInfo>("twitter_get_cred_info").catch(() => null),
       ]);
 
       if (e621Info?.has_api_key) {
@@ -490,19 +518,16 @@ export function useSyncState(
         }
       }
 
-      if (twitterInfo?.has_creds && localStorage.getItem("dev_tools_enabled") === "true") {
+      if (twitterInfo?.has_creds || twitterInfo?.username) {
         try {
-          await invoke("twitter_start_sync", { limit: null });
+          await invoke("twitter_start_sync", { limit: null, forceFullSync: false });
           const status = await waitForSync(() => invoke<TwitterSyncStatus>("twitter_sync_status"), "Twitter");
           setTwitterStatus(status);
           result.sources.push("Twitter");
           result.twitter = { imported: status.imported, errors: status.errors };
           if (status.last_error) result.errors.push(`Twitter: ${status.last_error}`);
         } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          if (!msg.includes("experimental-scrapers")) {
-            result.errors.push(`Twitter: ${msg}`);
-          }
+          result.errors.push(`Twitter: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
 
@@ -599,11 +624,11 @@ export function useSyncState(
     faLimit, setFaLimit,
     faFullMode, setFaFullMode,
     twitterUsername, setTwitterUsername,
-    twitterPassword, setTwitterPassword,
     twitterCredsSet, setTwitterCredsSet,
-    isEditingTwitter, setIsEditingTwitter,
+    twitterLoggingIn,
     twitterStatus, setTwitterStatus,
     twitterLimit, setTwitterLimit,
+    twitterFullMode, setTwitterFullMode,
     deletedCheckStatus, setDeletedCheckStatus,
     metaUpdateStatus, setMetaUpdateStatus,
     faUpgradeStatus, setFaUpgradeStatus,
@@ -624,6 +649,8 @@ export function useSyncState(
     startFaSync,
     cancelFaSync,
     refreshTwitterCreds,
+    openTwitterLoginWindow,
+    focusTwitterWindow,
     startTwitterSync,
     cancelTwitterSync,
     syncAll,

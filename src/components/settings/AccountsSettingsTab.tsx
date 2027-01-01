@@ -28,14 +28,11 @@ export interface AccountsSettingsTabProps {
   setIsEditingFA: (v: boolean) => void;
   openFaLoginWindow: () => Promise<void>;
   saveFaTargetUsername: (username: string) => Promise<void>;
-  twitterUsername: string;
-  setTwitterUsername: (v: string) => void;
-  twitterPassword: string;
-  setTwitterPassword: (v: string) => void;
+  twitterUsername: string | null;
   twitterCredsSet: boolean;
   setTwitterCredsSet: (v: boolean) => void;
-  isEditingTwitter: boolean;
-  setIsEditingTwitter: (v: boolean) => void;
+  twitterLoggingIn: boolean;
+  openTwitterLoginWindow: () => Promise<void>;
   saveE621Credentials: () => Promise<boolean>;
   testE621Connection: () => Promise<void>;
   refreshE621CredInfo: () => Promise<void>;
@@ -46,15 +43,13 @@ export interface AccountsSettingsTabProps {
 }
 
 export function AccountsSettingsTab({
-  devToolsEnabled,
   e621CredInfo, apiUsername, setApiUsername, apiKey, setApiKey,
   verifyingE621, e621AuthError, setE621AuthError,
   isEditingE621, setIsEditingE621,
   faCreds, setFaCreds, faCredsSet, setFaCredsSet, faUsername,
   faTargetUsername, setFaTargetUsername, faLoggingIn,
   isEditingFA, setIsEditingFA, openFaLoginWindow, saveFaTargetUsername,
-  twitterUsername, setTwitterUsername, twitterPassword, setTwitterPassword,
-  twitterCredsSet, setTwitterCredsSet, isEditingTwitter, setIsEditingTwitter,
+  twitterUsername, twitterCredsSet, setTwitterCredsSet, twitterLoggingIn, openTwitterLoginWindow,
   saveE621Credentials, testE621Connection, refreshE621CredInfo, refreshFaCreds, refreshTwitterCreds,
   setConfirmModal, toast,
 }: AccountsSettingsTabProps) {
@@ -236,35 +231,67 @@ export function AccountsSettingsTab({
         </div>
       </div>
 
-      {/* Twitter (experimental) */}
-      {devToolsEnabled && (
-        <div className="border-t border-[#1d1b2d] pt-5 mt-5">
-          <div className="flex items-center mb-3">
-            <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">Twitter / X</h3>
-            <HelpTooltip text={<div>Import your bookmarked tweets.</div>} />
-          </div>
-          {twitterCredsSet && !isEditingTwitter ? (
-            <div className="flex items-center justify-between p-3 rounded-xl mb-3 bg-[#0f0f17] border border-green-900/50">
-              <div className="flex items-center gap-2"><div className="w-2 h-2 rounded-full bg-green-500" /><span className="text-sm text-gray-300">Credentials saved</span></div>
-              <div className="flex gap-2">
-                <button onClick={() => setIsEditingTwitter(true)} className="p-1.5 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded text-[#9e98aa] hover:text-white" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                <button onClick={() => setConfirmModal({ title: "Clear Credentials", message: "Clear Twitter credentials?", okLabel: "Clear", onConfirm: async () => { await invoke("twitter_clear_credentials"); setTwitterUsername(""); setTwitterPassword(""); setTwitterCredsSet(false); } })} className="p-1.5 bg-red-900/50 hover:bg-red-600 rounded text-red-200 hover:text-white" title="Clear"><Trash2 className="w-3.5 h-3.5" /></button>
-              </div>
-            </div>
-          ) : (
-            <div className="mb-3 animate-in fade-in slide-in-from-top-2 duration-200">
-              <div className="flex gap-2 mb-2">
-                <input type="text" placeholder="Username or Email" value={twitterUsername} onChange={(e) => setTwitterUsername(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm bg-[#1c1b26] border border-[#1d1b2d]" />
-                <input type="password" placeholder="Password" value={twitterPassword} onChange={(e) => setTwitterPassword(e.target.value)} className="flex-1 px-3 py-2 rounded-xl text-sm bg-[#1c1b26] border border-[#1d1b2d]" />
-              </div>
-              <div className="flex gap-2">
-                <button onClick={async () => { if (!twitterUsername || !twitterPassword) { toast("Enter both username and password.", "error"); return; } await invoke("twitter_set_credentials", { username: twitterUsername, password: twitterPassword }); setTwitterCredsSet(true); await refreshTwitterCreds(); setIsEditingTwitter(false); setTwitterUsername(""); setTwitterPassword(""); }} className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80">Save</button>
-                {twitterCredsSet && <button onClick={() => setIsEditingTwitter(false)} className="px-4 py-2 rounded-xl text-sm bg-[#1d1b2d] hover:bg-[#4c4b5a]">Cancel</button>}
-              </div>
-            </div>
-          )}
+      {/* Twitter / X (Native WebView Session) */}
+      <div className="border-t border-[#1d1b2d] pt-5 mt-5">
+        <div className="flex items-center mb-3">
+          <h3 className="text-sm font-semibold uppercase tracking-wider text-[#9e98aa]">Twitter / X</h3>
+          <HelpTooltip text={<div>Click <b>Sign in with Browser</b> to log into x.com directly inside TailBurrow. Supports 2FA without storing your password, and imports original-quality images and MP4 videos from your Bookmarks.</div>} />
         </div>
-      )}
+        {twitterCredsSet ? (
+          <div className="flex items-center justify-between p-3 rounded-xl mb-3 bg-[#0f0f17] border border-green-900/50">
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 rounded-full bg-green-500" />
+              <span className="text-sm text-gray-300">
+                {twitterUsername ? `Signed in as @${twitterUsername}` : "Browser session saved"}
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={openTwitterLoginWindow}
+                disabled={twitterLoggingIn}
+                className="px-2.5 py-1 bg-[#1d1b2d] hover:bg-[#4c4b5a] rounded text-xs text-[#9e98aa] hover:text-white disabled:opacity-40 flex items-center gap-1"
+                title="Open Twitter / X browser window to refresh login"
+              >
+                {twitterLoggingIn ? <Loader2 className="w-3 h-3 animate-spin" /> : <ExternalLink className="w-3 h-3" />}
+                {twitterLoggingIn ? "Waiting..." : "Browser Login"}
+              </button>
+              <button
+                onClick={() => setConfirmModal({
+                  title: "Disconnect Twitter / X",
+                  message: "Clear saved Twitter / X browser session?",
+                  okLabel: "Sign Out",
+                  onConfirm: async () => {
+                    try {
+                      await invoke("twitter_clear_credentials");
+                      setTwitterCredsSet(false);
+                      await refreshTwitterCreds();
+                      toast("Twitter / X session cleared.", "info");
+                    } catch (e) {
+                      toast("Failed to clear Twitter session: " + String(e), "error");
+                    }
+                  },
+                })}
+                className="p-1.5 bg-red-900/50 hover:bg-red-600 rounded text-red-200 hover:text-white"
+                title="Sign out"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 mb-3">
+            <button
+              onClick={openTwitterLoginWindow}
+              disabled={twitterLoggingIn}
+              className="px-4 py-2 rounded-xl text-sm bg-[#967abc] hover:bg-[#967abc]/80 disabled:opacity-40 flex items-center gap-2 font-medium"
+            >
+              {twitterLoggingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+              {twitterLoggingIn ? "Waiting for sign-in..." : "Sign in with Browser"}
+            </button>
+            <span className="text-xs text-[#6f6a80]">Opens an x.com login window (supports 2FA)</span>
+          </div>
+        )}
+      </div>
     </>
   );
 }

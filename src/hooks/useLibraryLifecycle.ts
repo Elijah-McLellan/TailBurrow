@@ -44,6 +44,7 @@ export function useLibraryLifecycle(opts: {
     setFaUsername: (v: string | null) => void;
     setFaTargetUsername: (v: string) => void;
     setTwitterCredsSet: (v: boolean) => void;
+    setTwitterUsername: (v: string | null) => void;
     setCredWarned: (v: boolean) => void;
     setCredScreenDismissed: (v: boolean) => void;
     refreshE621CredInfo: () => Promise<void>;
@@ -206,6 +207,7 @@ export function useLibraryLifecycle(opts: {
     sync.setFaUsername(null);
     sync.setFaTargetUsername("");
     sync.setTwitterCredsSet(false);
+    sync.setTwitterUsername(null);
     sync.setCredWarned(false);
     sync.setCredScreenDismissed(false);
     await lib.refreshLibraryRoot();
@@ -255,6 +257,7 @@ export function useLibraryLifecycle(opts: {
     sync.setFaUsername(null);
     sync.setFaTargetUsername("");
     sync.setTwitterCredsSet(false);
+    sync.setTwitterUsername(null);
     sync.setCredWarned(false);
     sync.setCredScreenDismissed(false);
   }, [lib, sync, comics, feedsState, actions, lock, followedArtists, collectionsState]);

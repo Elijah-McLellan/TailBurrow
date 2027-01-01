@@ -391,6 +391,7 @@ export function TopNavHeader({
                         { value: "all", label: "All" },
                         { value: "e621", label: "e621" },
                         { value: "furaffinity", label: "FurAffinity" },
+                        { value: "twitter", label: "Twitter / X" },
                         { value: "local", label: "Local Import" },
                       ]}
                     />

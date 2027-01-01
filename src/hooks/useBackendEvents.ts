@@ -7,6 +7,7 @@ import type {
   MaintenanceProgress,
   PoolInfo,
   PoolSyncProgress,
+  TwitterSyncStatus,
   UpdateDownloadProgress,
   ZipExportProgress,
 } from "../types";
@@ -104,6 +105,8 @@ export function buildActiveDockTasks(opts: {
   healthRepairProgress: MaintenanceProgress | null;
   faStatus: FASyncStatus | null;
   focusFaWindow: () => Promise<void>;
+  twitterStatus: TwitterSyncStatus | null;
+  focusTwitterWindow: () => Promise<void>;
 }): ActiveProgressTask[] {
   if (opts.hideInFullscreen) return [];
   return [
@@ -182,6 +185,22 @@ export function buildActiveDockTasks(opts: {
           highlight: !!opts.faStatus.needs_user_action,
           actionLabel: opts.faStatus.needs_user_action ? "Focus FurAffinity Window" : undefined,
           onAction: opts.faStatus.needs_user_action ? opts.focusFaWindow : undefined,
+        }
+      : null,
+    opts.twitterStatus?.running
+      ? {
+          id: "twitter-sync",
+          kind: "update" as const,
+          title: opts.twitterStatus.needs_user_action
+            ? "Twitter / X — Action Needed"
+            : "Syncing Twitter / X",
+          current: 0,
+          total: 0,
+          progressLabel: opts.twitterStatus.imported > 0 ? `${opts.twitterStatus.imported} imported` : "Scanning…",
+          detail: opts.twitterStatus.current_message,
+          highlight: !!opts.twitterStatus.needs_user_action,
+          actionLabel: opts.twitterStatus.needs_user_action ? "Focus Twitter / X Window" : undefined,
+          onAction: opts.twitterStatus.needs_user_action ? opts.focusTwitterWindow : undefined,
         }
       : null,
   ].filter(Boolean) as ActiveProgressTask[];

@@ -439,6 +439,8 @@ function FavoritesViewerInner() {
     healthRepairProgress,
     faStatus: sync.faStatus,
     focusFaWindow: sync.focusFaWindow,
+    twitterStatus: sync.twitterStatus,
+    focusTwitterWindow: sync.focusTwitterWindow,
   });
 
   // ─── RENDER ───
@@ -692,10 +694,10 @@ function FavoritesViewerInner() {
         faLoggingIn={sync.faLoggingIn} isEditingFA={sync.isEditingFA} setIsEditingFA={sync.setIsEditingFA}
         openFaLoginWindow={sync.openFaLoginWindow} saveFaTargetUsername={sync.saveFaTargetUsername}
         focusFaWindow={sync.focusFaWindow} faFullMode={sync.faFullMode} setFaFullMode={sync.setFaFullMode}
-        twitterUsername={sync.twitterUsername} setTwitterUsername={sync.setTwitterUsername}
-        twitterPassword={sync.twitterPassword} setTwitterPassword={sync.setTwitterPassword}
+        twitterUsername={sync.twitterUsername}
         twitterCredsSet={sync.twitterCredsSet} setTwitterCredsSet={sync.setTwitterCredsSet}
-        isEditingTwitter={sync.isEditingTwitter} setIsEditingTwitter={sync.setIsEditingTwitter}
+        twitterLoggingIn={sync.twitterLoggingIn} openTwitterLoginWindow={sync.openTwitterLoginWindow}
+        focusTwitterWindow={sync.focusTwitterWindow} twitterFullMode={sync.twitterFullMode} setTwitterFullMode={sync.setTwitterFullMode}
         saveE621Credentials={sync.saveE621Credentials} testE621Connection={sync.testE621Connection}
         refreshE621CredInfo={sync.refreshE621CredInfo} refreshFaCreds={sync.refreshFaCreds}
         refreshTwitterCreds={sync.refreshTwitterCreds}
