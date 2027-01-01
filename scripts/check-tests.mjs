@@ -22,8 +22,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // Ratchet floors — raise these as you add tests; never lower without explicit human review.
-const MIN_VITEST_TESTS = 16;
-const MIN_RUST_TESTS = 41;
+const MIN_VITEST_TESTS = 18;
+const MIN_RUST_TESTS = 44;
 const ALLOWED_RUST_IGNORES = new Set(["perf_benchmark_suite"]);
 
 const args = new Set(process.argv.slice(2));

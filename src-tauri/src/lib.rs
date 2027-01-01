@@ -302,6 +302,16 @@ pub fn run() {
       commands::clear_diagnostic_data,
       commands::get_post_relations,
       commands::download_e621_post_by_id,
+      commands::list_collections,
+      commands::create_collection,
+      commands::rename_collection,
+      commands::delete_collection,
+      commands::add_items_to_collection,
+      commands::remove_items_from_collection,
+      commands::get_item_collections,
+      commands::list_saved_searches,
+      commands::create_saved_search,
+      commands::delete_saved_search,
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

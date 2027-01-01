@@ -20,6 +20,7 @@ import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useUpdater } from "./hooks/useUpdater";
 import { useComicsState } from "./hooks/useComicsState";
 import { useFollowedArtists } from "./hooks/useFollowedArtists";
+import { useCollectionsState } from "./hooks/useCollectionsState";
 import { useBackendEvents, buildActiveDockTasks } from "./hooks/useBackendEvents";
 import { useMaintenancePolling } from "./hooks/useMaintenancePolling";
 
@@ -47,6 +48,7 @@ import { TrashModal } from "./components/TrashModal";
 import { TaskProgressDock } from "./components/TaskProgressDock";
 import { SafeShutdownModal } from "./components/SafeShutdownModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
+import { CollectionPickerModal } from "./components/CollectionPickerModal";
 import { FooterBar } from "./components/FooterBar";
 import { DebugOverlay } from "./components/DebugOverlay";
 
@@ -130,6 +132,13 @@ function FavoritesViewerInner() {
     isLocked: lock.isLocked,
     libraryRoot: lib.libraryRoot,
     onSubscriptionsChanged: feedsState.invalidateSubscriptionFeeds,
+    toast,
+  });
+  const collectionsState = useCollectionsState({
+    libraryRoot: lib.libraryRoot,
+    safeMode: lock.safeMode,
+    isLocked: lock.isLocked,
+    currentItemId: lib.currentItem?.item_id ?? null,
     toast,
   });
   const updater = useUpdater(toast);
@@ -502,6 +511,7 @@ function FavoritesViewerInner() {
     comics.resetComics();
     feedsState.resetFeeds(true);
     followedArtists.clearSubscriptions();
+    collectionsState.resetCollections();
     actions.setTrashedItems([]); actions.setTrashCount(0);
     sync.setE621CredInfo({ username: null, has_api_key: false });
     sync.setApiUsername(""); sync.setApiKey("");
@@ -517,6 +527,26 @@ function FavoritesViewerInner() {
     lib.setLastClickedIndex(null);
     if (libraryGridRef.current) libraryGridRef.current.scrollTop = 0;
     lib.loadData(false, { resetView: true });
+  }, [lib]);
+
+  const handleSelectCollection = useCallback((slug: string | null) => {
+    lib.pendingTagSearchRef.current = true;
+    if (slug === null) {
+      lib.setSelectedTags([]);
+      lib.setSearchTags("");
+    } else {
+      lib.setSelectedTags((prev) => [
+        ...prev.filter((t) => !t.toLowerCase().startsWith("collection:")),
+        `collection:${slug}`,
+      ]);
+    }
+  }, [lib]);
+
+  const handleApplySavedSearch = useCallback((query: string) => {
+    const tokens = query.split(/\s+/).map((t) => t.trim().toLowerCase()).filter(Boolean);
+    lib.pendingTagSearchRef.current = true;
+    lib.setSearchTags("");
+    lib.setSelectedTags(tokens);
   }, [lib]);
 
   const shouldHideAutoscroll = showSettings || actions.showEditModal || actions.showTrashModal || activeTab === "comics";
@@ -571,6 +601,9 @@ function FavoritesViewerInner() {
         resetLibrarySearch={resetLibrarySearch}
         sortOrder={lib.sortOrder} setSortOrder={lib.setSortOrder}
         filterSource={lib.filterSource} setFilterSource={lib.setFilterSource}
+        collectionsBarOpen={collectionsState.barOpen}
+        onToggleCollectionsBar={() => collectionsState.setBarOpen((v) => !v)}
+        collectionsCount={collectionsState.collections.length + collectionsState.savedSearches.length}
         comicSearchInput={comics.comicSearchInput} setComicSearchInput={comics.setComicSearchInput}
         bookmarkedOnly={comics.bookmarkedOnly} setBookmarkedOnly={comics.setBookmarkedOnly}
         bookmarkedCount={comics.bookmarkedCount}
@@ -654,6 +687,20 @@ function FavoritesViewerInner() {
           isFollowedArtist={followedArtists.isFollowed}
           busyFollowArtists={followedArtists.busyArtists}
           onToggleFollowArtist={followedArtists.toggleFollowArtist}
+          collectionsBarOpen={collectionsState.barOpen}
+          collections={collectionsState.collections}
+          savedSearches={collectionsState.savedSearches}
+          currentItemCollectionIds={collectionsState.currentItemCollectionIds}
+          selectedTags={lib.selectedTags}
+          searchTags={lib.searchTags}
+          onSelectCollection={handleSelectCollection}
+          onApplySavedSearch={handleApplySavedSearch}
+          onCreateCollection={collectionsState.createCollection}
+          onDeleteCollection={collectionsState.deleteCollection}
+          onCreateSavedSearch={collectionsState.createSavedSearch}
+          onDeleteSavedSearch={collectionsState.deleteSavedSearch}
+          onOpenCollectionPicker={(ids) => collectionsState.setPickerItemIds(ids)}
+          onRemoveFromCollection={collectionsState.removeItemsFromCollection}
           onJumpToLocalItem={(targetItemId, targetSourceId) => {
             const idx = lib.items.findIndex((it) => it.item_id === targetItemId);
             if (idx >= 0) lib.handleItemSelect(idx, targetItemId);
@@ -872,8 +919,33 @@ function FavoritesViewerInner() {
         isInSelection={!!actions.imageMenu && lib.selectedItemIds.has(actions.imageMenu.item.item_id)}
         onClose={actions.closeImageMenu} onCopy={actions.copyImage}
         onOpenFile={actions.openLibraryFile} onRevealFile={actions.revealLibraryFile}
-        onEdit={actions.editItemFromMenu} onExportZip={actions.exportItemsAsZip}
+        onEdit={actions.editItemFromMenu}
+        onAddToCollection={(ids) => {
+          const targetIds = ids.length > 0 ? ids : Array.from(lib.selectedItemIds);
+          if (targetIds.length > 0) collectionsState.setPickerItemIds(targetIds);
+        }}
+        onExportZip={actions.exportItemsAsZip}
         onOpenExternalUrl={openExternalUrl} onTrash={actions.trashItemFromMenu}
+      />
+
+      <CollectionPickerModal
+        itemIds={collectionsState.pickerItemIds}
+        collections={collectionsState.collections}
+        existingCollectionIds={
+          collectionsState.pickerItemIds?.length === 1 &&
+          collectionsState.pickerItemIds[0] === lib.currentItem?.item_id
+            ? collectionsState.currentItemCollectionIds
+            : []
+        }
+        onClose={() => collectionsState.setPickerItemIds(null)}
+        onAdd={collectionsState.addItemsToCollection}
+        onRemove={collectionsState.removeItemsFromCollection}
+        onCreateAndAdd={async (name, ids) => {
+          const created = await collectionsState.createCollection(name);
+          if (created) {
+            await collectionsState.addItemsToCollection(created.collection_id, ids, created.name);
+          }
+        }}
       />
 
       <DebugOverlay

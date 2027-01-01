@@ -26,7 +26,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 |---|---|---|
 | Top bar, search chips, Ctrl+V tag paste, filters | `src/components/TopNavHeader.tsx` | `src-tauri/src/commands/library_ops/search.rs` |
 | Library grid, off-screen culling, detail pane | `src/components/LibraryPanel.tsx`, `GridItem.tsx`, `Thumbnail.tsx` | `src-tauri/src/commands/library_ops/search.rs`, `thumbnails.rs` |
-| Local search syntax (`score:`, `~or`, `has:pool`, wildcards) | `src/hooks/useLibraryData.ts` | `src-tauri/src/commands/library_ops/search.rs` |
+| Local search syntax (`score:`, `~or`, `has:pool`, `collection:`, wildcards) | `src/hooks/useLibraryData.ts`, `useCollectionsState.ts` | `src-tauri/src/commands/library_ops/search.rs`, `collections.rs` |
 | Hover video/GIF playback, thumbnails, ffmpeg, SWF/Ruffle | `src/components/Thumbnail.tsx`, `SwfViewer.tsx` | `src-tauri/src/commands/library_ops/thumbnails.rs`, `media_server.rs` |
 | Slideshow, fullscreen HUD, autoscroll, video looping | `src/hooks/useViewerPlayback.ts`, `ViewerOverlay.tsx`, `FeedViewerOverlay.tsx` | `src-tauri/src/media_server.rs` |
 | Parent/child post relations strip | `src/components/RelatedPostsStrip.tsx` | `src-tauri/src/commands/relations.rs` |
@@ -57,6 +57,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
   - `useLibraryData.ts` — paginated local library queries, tag autocomplete, selection, bulk ops
   - `useFeedsState.ts` — Discover feeds CRUD, default `search:subscriptions` feed, e621 search pagination, favorites, fullscreen video proxy
   - `useFollowedArtists.ts` — e621 artist-only follow/unfollow state synced with `/tag_subscriptions.json`
+  - `useCollectionsState.ts` — SQLite local collections (albums) and saved searches state
   - `useBackendEvents.ts` — global Tauri progress/lifecycle event listeners and progress dock derivation
   - `useMaintenancePolling.ts` — background maintenance and e621 sync polling
   - `useComicsState.ts` — pools grid, comic reader, bookmarks, scroll restoration
@@ -87,7 +88,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
   - `twitter.rs`, `chrome.rs` — experimental Twitter/X scraper (behind `--features experimental-scrapers`, off by default)
 - **IPC Commands (`src-tauri/src/commands/`)**:
   - `mod.rs` — re-exports all submodules (`pub use ...::*`) + shared helpers (`get_root`, `with_db`, `open_reader_for_app`)
-  - `library_ops/` — `mod.rs` (config, settings, item edits), `search.rs` (SQL query compiler, `list_items`, `search_tags`), `thumbnails.rs` (atomic image/ffmpeg thumbs, Ruffle SWF), `import.rs` (streaming import), `trash.rs` (trash CRUD + 30-day prune)
+  - `library_ops/` — `mod.rs` (config, settings, item edits), `search.rs` (SQL query compiler, `list_items`, `search_tags`), `collections.rs` (local collections & saved searches), `thumbnails.rs` (atomic image/ffmpeg thumbs, Ruffle SWF), `import.rs` (streaming import), `trash.rs` (trash CRUD + 30-day prune)
   - `sync/` — `mod.rs`, `e621_api.rs` (creds, verify, fetch, favorite, single download), `e621_sync.rs` (background sync + auto pool discovery), `external_sync.rs` (FA/Twitter shims)
   - `maintenance/` — `mod.rs`, `queue.rs` (sequential FIFO scheduler + RAII guards), `deleted_check.rs`, `metadata_update.rs`, `enrich/{mod,lookup}.rs` (MD5/IQDB), `thumb_backfill.rs`, `health/{mod,repair,orphan_import}.rs` (integrity check, vacuum, repair missing, orphan import)
   - `pools/` — `mod.rs` (comic/pool sync, cache, page fetching), `media_proxy.rs` (`proxy_remote_media`), `progress.rs` (SQLite comic bookmarks/progress)

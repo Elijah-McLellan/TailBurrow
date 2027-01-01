@@ -150,6 +150,16 @@ fn compile_search_term(
             "EXISTS (SELECT 1 FROM post_pools pp WHERE pp.source_id = i.source_id AND i.source = 'e621' AND pp.pool_id = CAST(?{} AS INTEGER))",
             params_store.len()
         ))
+    } else if let Some(val) = lower.strip_prefix("collection:") {
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        params_store.push(trimmed.to_string());
+        let p = params_store.len();
+        Some(format!(
+            "EXISTS (SELECT 1 FROM collection_items ci JOIN collections c ON ci.collection_id = c.collection_id WHERE ci.item_id = i.item_id AND (c.slug = ?{p} OR LOWER(c.name) = ?{p}))"
+        ))
     } else if let Some((prefix, val)) = lower.split_once(':') {
         match prefix {
             "artist" | "species" | "character" | "copyright" | "lore" | "meta" | "general" => {

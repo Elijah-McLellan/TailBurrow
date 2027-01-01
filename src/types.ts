@@ -87,6 +87,21 @@ export type E621FollowResult = {
   message: string;
 };
 
+export type CollectionDto = {
+  collection_id: number;
+  name: string;
+  slug: string;
+  item_count: number;
+  created_at: string;
+};
+
+export type SavedSearchDto = {
+  search_id: number;
+  name: string;
+  query: string;
+  created_at: string;
+};
+
 export type FaCredInfo = {
   has_creds: boolean;
   username?: string | null;

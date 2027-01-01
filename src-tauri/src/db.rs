@@ -122,6 +122,29 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
       bookmarked_page INTEGER,
       updated_at      INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS collections (
+      collection_id INTEGER PRIMARY KEY,
+      name          TEXT NOT NULL,
+      slug          TEXT NOT NULL UNIQUE,
+      created_at    TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS collection_items (
+      collection_id INTEGER NOT NULL,
+      item_id       INTEGER NOT NULL,
+      added_at      TEXT NOT NULL,
+      PRIMARY KEY (collection_id, item_id),
+      FOREIGN KEY (collection_id) REFERENCES collections(collection_id) ON DELETE CASCADE,
+      FOREIGN KEY (item_id)       REFERENCES items(item_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS saved_searches (
+      search_id  INTEGER PRIMARY KEY,
+      name       TEXT NOT NULL,
+      query      TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
     "#,
   )
   .map_err(|e| e.to_string())?;
@@ -158,6 +181,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
   conn.execute("CREATE INDEX IF NOT EXISTS idx_items_parent_id ON items(parent_id) WHERE parent_id IS NOT NULL", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_tags_type ON tags(type)", []).ok();
+  conn.execute("CREATE INDEX IF NOT EXISTS idx_collection_items_item ON collection_items(item_id)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_item_tags_tag_id ON item_tags(tag_id)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_post_pools_pool_id ON post_pools(pool_id)", []).ok();
   conn.execute("CREATE INDEX IF NOT EXISTS idx_unavailable_seen_at ON unavailable_posts(seen_at)", []).ok();

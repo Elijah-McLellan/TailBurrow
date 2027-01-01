@@ -3,10 +3,10 @@ import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   X, Upload, Tag, Trash2, BookOpen, Pencil, Archive, Loader2,
   ChevronLeft, ChevronRight, Play, Pause, Volume2, VolumeX, Clock, Maximize,
-  UserPlus, UserCheck,
+  UserPlus, UserCheck, FolderHeart,
 } from "lucide-react";
 import Masonry from "react-masonry-css";
-import type { LibraryItem, PoolInfo, ZipExportProgress } from "../types";
+import type { CollectionDto, LibraryItem, PoolInfo, SavedSearchDto, ZipExportProgress } from "../types";
 import { ARTIST_DENY_LIST } from "../constants";
 import { getDisplayArtists, getSocialMediaName, restartVideoCleanly } from "../helpers";
 import { normalizeArtistTag } from "../hooks/useFollowedArtists";
@@ -17,6 +17,7 @@ import { ResizeHandle } from "./ResizeHandle";
 import { SkeletonGridItem } from "./Skeleton";
 import { SwfViewer } from "./SwfViewer";
 import { RelatedPostsStrip } from "./RelatedPostsStrip";
+import { LibraryCollectionsBar } from "./LibraryCollectionsBar";
 
 interface LibraryPanelProps {
   items: LibraryItem[];
@@ -91,6 +92,21 @@ interface LibraryPanelProps {
   isFollowedArtist: (artist: string) => boolean;
   busyFollowArtists: Record<string, boolean>;
   onToggleFollowArtist: (artist: string) => Promise<void>;
+  // Local Collections & Saved Searches
+  collectionsBarOpen?: boolean;
+  collections?: CollectionDto[];
+  savedSearches?: SavedSearchDto[];
+  currentItemCollectionIds?: number[];
+  selectedTags?: string[];
+  searchTags?: string;
+  onSelectCollection?: (slug: string | null) => void;
+  onApplySavedSearch?: (query: string) => void;
+  onCreateCollection?: (name: string) => Promise<CollectionDto | null>;
+  onDeleteCollection?: (collectionId: number, name: string) => Promise<void>;
+  onCreateSavedSearch?: (name: string, query: string) => Promise<SavedSearchDto | null>;
+  onDeleteSavedSearch?: (searchId: number, name: string) => Promise<void>;
+  onOpenCollectionPicker?: (itemIds: number[]) => void;
+  onRemoveFromCollection?: (collectionId: number, itemIds: number[], name: string) => Promise<void>;
   onJumpToLocalItem: (itemId: number, sourceId: string) => void;
   toast: (msg: string, type?: "info" | "error" | "success") => void;
 }
@@ -124,6 +140,20 @@ export function LibraryPanel({
   isFollowedArtist,
   busyFollowArtists,
   onToggleFollowArtist,
+  collectionsBarOpen = false,
+  collections = [],
+  savedSearches = [],
+  currentItemCollectionIds = [],
+  selectedTags = [],
+  searchTags = "",
+  onSelectCollection,
+  onApplySavedSearch,
+  onCreateCollection,
+  onDeleteCollection,
+  onCreateSavedSearch,
+  onDeleteSavedSearch,
+  onOpenCollectionPicker,
+  onRemoveFromCollection,
   onJumpToLocalItem,
   toast,
 }: LibraryPanelProps) {
@@ -210,7 +240,23 @@ export function LibraryPanel({
   }, [currentItem?.url, libraryDetailOpen, isVideo, detailVideoRef]);
 
   return (
-    <div className="flex-1 flex overflow-hidden bg-[#0f0f17]">
+    <div className="flex-1 flex flex-col overflow-hidden bg-[#0f0f17]">
+      {onSelectCollection && onApplySavedSearch && onCreateCollection && onDeleteCollection && onCreateSavedSearch && onDeleteSavedSearch && (
+        <LibraryCollectionsBar
+          open={collectionsBarOpen}
+          collections={collections}
+          savedSearches={savedSearches}
+          selectedTags={selectedTags}
+          searchTags={searchTags}
+          onSelectCollection={onSelectCollection}
+          onApplySavedSearch={onApplySavedSearch}
+          onCreateCollection={onCreateCollection}
+          onDeleteCollection={onDeleteCollection}
+          onCreateSavedSearch={onCreateSavedSearch}
+          onDeleteSavedSearch={onDeleteSavedSearch}
+        />
+      )}
+      <div className="flex-1 flex overflow-hidden min-h-0">
       {/* Grid */}
       <div ref={gridScrollRef} className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden relative">
         <div className="p-4">
@@ -273,6 +319,15 @@ export function LibraryPanel({
               <button onClick={selectAll} className="px-3 py-1.5 text-xs rounded-lg bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white transition-colors">Select All</button>
               <button onClick={() => { setBulkTagMode('add'); setBulkTagInput(''); setShowBulkTagModal(true); }} className="px-3 py-1.5 text-xs rounded-lg bg-[#967abc] hover:bg-[#967abc]/80 text-white transition-colors flex items-center gap-1.5"><Tag className="w-3.5 h-3.5" />Add Tag</button>
               <button onClick={() => { setBulkTagMode('remove'); setBulkTagInput(''); setShowBulkTagModal(true); }} className="px-3 py-1.5 text-xs rounded-lg bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white transition-colors flex items-center gap-1.5"><Tag className="w-3.5 h-3.5" />Remove Tag</button>
+              {onOpenCollectionPicker && (
+                <button
+                  onClick={() => onOpenCollectionPicker(Array.from(selectedItemIds))}
+                  className="px-3 py-1.5 text-xs rounded-lg bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#d4c2ef] hover:text-white transition-colors flex items-center gap-1.5"
+                >
+                  <FolderHeart className="w-3.5 h-3.5 text-[#967abc]" />
+                  Collection
+                </button>
+              )}
               <button onClick={exportSelectedZip} disabled={exportingZip} className="px-3 py-1.5 text-xs rounded-lg bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
                 {exportingZip ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Archive className="w-3.5 h-3.5" />}
                 {exportingZip
@@ -460,6 +515,48 @@ export function LibraryPanel({
                       ))}
                     </div>
                   )}
+                  {(onOpenCollectionPicker || currentItemCollectionIds.length > 0) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {collections
+                        .filter((c) => currentItemCollectionIds.includes(c.collection_id))
+                        .map((col) => (
+                          <span
+                            key={col.collection_id}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] bg-[#967abc]/20 border border-[#967abc]/35 text-[#d4c2ef]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onSelectCollection?.(col.slug)}
+                              className="flex items-center gap-1 hover:underline"
+                            >
+                              <FolderHeart className="w-3 h-3" />
+                              {col.name}
+                            </button>
+                            {onRemoveFromCollection && (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveFromCollection(col.collection_id, [currentItem.item_id], col.name)}
+                                title={`Remove from "${col.name}"`}
+                                className="text-[#9e98aa] hover:text-red-300"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      {onOpenCollectionPicker && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCollectionPicker([currentItem.item_id])}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] bg-[#1d1b2d] hover:bg-[#4c4b5a] text-[#9e98aa] hover:text-white transition-colors"
+                          title="Add to collection"
+                        >
+                          <FolderHeart className="w-3 h-3 text-[#967abc]" />
+                          + Collection
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
                     {currentItem.source === 'e621' && (<button onClick={() => openExternalUrl(`https://e621.net/posts/${currentItem.source_id}`)} className="text-[#967abc] hover:text-[#967abc]/80 underline">e621</button>)}
                     {currentItem.sources?.filter(s => currentItem.source !== 'e621' || !s.includes('e621.net/posts')).slice(0, 3).map((source, i) => (
@@ -498,6 +595,7 @@ export function LibraryPanel({
           </div>
         </>
       )}
+      </div>
     </div>
   );
 }

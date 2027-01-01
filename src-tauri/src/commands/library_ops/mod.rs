@@ -2,11 +2,13 @@
 
 use crate::commands::*;
 
+mod collections;
 mod import;
 mod search;
 mod thumbnails;
 mod trash;
 
+pub use collections::*;
 pub use import::*;
 pub use search::*;
 pub use thumbnails::*;

@@ -4,6 +4,7 @@ import {
   Copy,
   ExternalLink,
   FolderOpen,
+  FolderHeart,
   Pencil,
   Archive,
   Trash2,
@@ -28,6 +29,7 @@ interface ImageContextMenuProps {
   onOpenFile: (itemId: number) => void;
   onRevealFile: (itemId: number) => void;
   onEdit: (item: LibraryItem) => void;
+  onAddToCollection?: (itemIds: number[]) => void;
   onExportZip: (itemIds: number[]) => void;
   onOpenExternalUrl: (url: string) => void;
   onTrash: (item: LibraryItem) => void;
@@ -42,6 +44,7 @@ export function ImageContextMenu({
   onOpenFile,
   onRevealFile,
   onEdit,
+  onAddToCollection,
   onExportZip,
   onOpenExternalUrl,
   onTrash,
@@ -132,6 +135,19 @@ export function ImageContextMenu({
         <Pencil className="w-4 h-4 text-[#9e98aa] flex-shrink-0" />
         Edit metadata
       </button>
+      {onAddToCollection && (
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            onAddToCollection(exportSelection ? [] : [item.item_id]);
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-1.5 text-sm text-left text-gray-200 hover:bg-[#1d1b2d] transition-colors"
+        >
+          <FolderHeart className="w-4 h-4 text-[#967abc] flex-shrink-0" />
+          {exportSelection ? `Add ${selectedCount} selected to collection…` : "Add to collection…"}
+        </button>
+      )}
       <button
         type="button"
         onClick={() => onExportZip(exportSelection ? [] : [item.item_id])}

@@ -31,6 +31,8 @@ import { FeedsPanel } from "./FeedsPanel";
 import { LibraryPanel } from "./LibraryPanel";
 import { ComicsPanel } from "./ComicsPanel";
 import { SecuritySettingsTab } from "./settings/SecuritySettingsTab";
+import { LibraryCollectionsBar } from "./LibraryCollectionsBar";
+import { CollectionPickerModal } from "./CollectionPickerModal";
 import type { LibraryDetailedStats, LibraryItem, Feed } from "../types";
 
 beforeEach(() => {
@@ -399,5 +401,52 @@ describe("SecuritySettingsTab", () => {
     });
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
     expect(screen.getByRole("button", { name: "Set" })).toBeTruthy();
+  });
+});
+
+describe("LibraryCollectionsBar & CollectionPickerModal", () => {
+  it("renders collection and saved search pills and triggers selection callbacks", () => {
+    const onSelectCollection = vi.fn();
+    const onApplySavedSearch = vi.fn();
+    render(
+      <LibraryCollectionsBar
+        open={true}
+        collections={[{ collection_id: 1, name: "Wallpapers", slug: "wallpapers", item_count: 12, created_at: "2026-01-01" }]}
+        savedSearches={[{ search_id: 2, name: "Top Foxes", query: "fox score:>100", created_at: "2026-01-01" }]}
+        selectedTags={[]}
+        searchTags=""
+        onSelectCollection={onSelectCollection}
+        onApplySavedSearch={onApplySavedSearch}
+        onCreateCollection={vi.fn().mockResolvedValue(null)}
+        onDeleteCollection={vi.fn().mockResolvedValue(undefined)}
+        onCreateSavedSearch={vi.fn().mockResolvedValue(null)}
+        onDeleteSavedSearch={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    fireEvent.click(screen.getByText("Wallpapers"));
+    expect(onSelectCollection).toHaveBeenCalledWith("wallpapers");
+
+    fireEvent.click(screen.getByText("Top Foxes"));
+    expect(onApplySavedSearch).toHaveBeenCalledWith("fox score:>100");
+  });
+
+  it("allows adding selected items to an existing collection from CollectionPickerModal", async () => {
+    const onAdd = vi.fn().mockResolvedValue(undefined);
+    render(
+      <CollectionPickerModal
+        itemIds={[10, 11]}
+        collections={[{ collection_id: 3, name: "References", slug: "references", item_count: 4, created_at: "2026-01-01" }]}
+        onClose={vi.fn()}
+        onAdd={onAdd}
+        onCreateAndAdd={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByText(/Add 2 items to Collection/i)).toBeTruthy();
+    fireEvent.click(screen.getByText("References"));
+    await waitFor(() => {
+      expect(onAdd).toHaveBeenCalledWith(3, [10, 11], "References");
+    });
   });
 });

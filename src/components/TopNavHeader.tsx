@@ -1,7 +1,7 @@
 /** Top navigation bar: responsive Library/Discover/Comics tabs, tag-chip search with Ctrl+V paste, filters, and quick actions. */
 import React from "react";
 import {
-  Search, Upload, Rss, BookOpen, Bookmark, Database, Settings, X, Loader2, RefreshCw,
+  Search, Upload, Rss, BookOpen, Bookmark, Database, Settings, X, Loader2, RefreshCw, FolderHeart,
 } from "lucide-react";
 import type { Feed, E621Post } from "../types";
 import { DarkSelect } from "./DarkSelect";
@@ -28,6 +28,9 @@ export interface TopNavHeaderProps {
   setSortOrder: (v: string) => void;
   filterSource: string;
   setFilterSource: (v: string) => void;
+  collectionsBarOpen?: boolean;
+  onToggleCollectionsBar?: () => void;
+  collectionsCount?: number;
   // Comics search & bookmark filter
   comicSearchInput: string;
   setComicSearchInput: (v: string) => void;
@@ -59,6 +62,7 @@ export function TopNavHeader({
   selectedSuggestionIndex, setSelectedSuggestionIndex,
   suggestionTimeoutRef, fetchTagSuggestions, resetLibrarySearch,
   sortOrder, setSortOrder, filterSource, setFilterSource,
+  collectionsBarOpen, onToggleCollectionsBar, collectionsCount = 0,
   comicSearchInput, setComicSearchInput, bookmarkedOnly, setBookmarkedOnly, bookmarkedCount,
   feeds, selectedFeedId, setSelectedFeedId, feedPosts,
   feedSearchInput, setFeedSearchInput, fetchFeedPosts, searchFeedPosts,
@@ -334,6 +338,23 @@ export function TopNavHeader({
 
                 {activeTab === "viewer" && (
                   <>
+                    {onToggleCollectionsBar && (
+                      <button
+                        type="button"
+                        onClick={onToggleCollectionsBar}
+                        title={collectionsBarOpen ? "Hide Collections & Saved Searches bar" : "Show Collections & Saved Searches bar"}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 flex-shrink-0 transition-colors ${
+                          collectionsBarOpen
+                            ? "bg-[#967abc]/20 border-[#967abc]/50 text-[#d4c2ef]"
+                            : "bg-[#1c1b26] border-[#1d1b2d] text-[#9e98aa] hover:text-white hover:border-[#4c4b5a]"
+                        }`}
+                      >
+                        <FolderHeart className="w-3.5 h-3.5" />
+                        {collectionsCount > 0 && (
+                          <span className="font-mono text-[10px]">{collectionsCount}</span>
+                        )}
+                      </button>
+                    )}
                     <DarkSelect
                       value={sortOrder}
                       onChange={setSortOrder}
