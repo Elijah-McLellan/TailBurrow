@@ -21,7 +21,7 @@ description: >-
 
 2. **Run full verification suite**
    ```bash
-   npm run check:ipc && npm run version:check && npm test && npm run build && (cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)
+   npm run check:ipc && npm run version:check && npm run lint && npm run check:tests && npm test && npm run build && (cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)
    ```
 
 3. **Commit, tag, and push**

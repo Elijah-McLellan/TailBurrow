@@ -10,7 +10,11 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
   build-windows:
+    needs: [verify]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -51,6 +55,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
+    needs: [verify]
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository

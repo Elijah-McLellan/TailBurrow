@@ -10,6 +10,8 @@
 npm run map             # Print live file tree with line counts + 1-line module summaries
 npm run check:ipc       # Verify every frontend invoke() matches src-tauri/src/lib.rs
 npm run version:check   # Verify version alignment & no hardcoded User-Agent versions
+npm run lint            # ESLint + React Hooks rules check
+npm run check:tests     # Verify test-count ratchet, no .skip/.only/@ts-ignore/unauthorized #[ignore]
 npm test                # Vitest frontend unit tests
 npm run build           # TypeScript type-check + Vite bundle
 npm run perf            # 30k-item Rust/SQLite performance benchmark report

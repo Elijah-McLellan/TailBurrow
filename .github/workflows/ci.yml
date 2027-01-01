@@ -5,6 +5,7 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+  workflow_call:
 
 jobs:
   frontend:
@@ -27,6 +28,12 @@ jobs:
 
       - name: Verify frontend-backend IPC contracts
         run: npm run check:ipc
+
+      - name: Lint frontend (React Hooks & static rules)
+        run: npm run lint
+
+      - name: Verify frontend test integrity & ratchet
+        run: npm run check:tests -- --frontend
 
       - name: Run frontend unit tests
         run: npm test
@@ -65,9 +72,8 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Run Rust unit tests
-        working-directory: src-tauri
-        run: cargo test
+      - name: Run Rust unit tests & verify test ratchet
+        run: node scripts/check-tests.mjs --rust --run-cargo-test
 
   rust-windows:
     runs-on: windows-latest
@@ -89,6 +95,5 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Run Rust unit tests
-        working-directory: src-tauri
-        run: cargo test
+      - name: Run Rust unit tests & verify test ratchet
+        run: node scripts/check-tests.mjs --rust --run-cargo-test

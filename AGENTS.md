@@ -7,10 +7,11 @@
 ## Mandatory Verification Before Finishing Code Changes
 Run the full local CI suite before committing (never invent ad-hoc test sets to replace it):
 ```bash
-npm run check:ipc && npm run version:check && npm test && npm run build && (cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)
+npm run check:ipc && npm run version:check && npm run lint && npm run check:tests && npm test && npm run build && (cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test)
 ```
 
 ## Non-Negotiable Architecture & Safety Invariants
+0. **No Test or Lint Tampering**: Never delete, skip (`.skip`, `.only`, `#[ignore]`), weaken assertions, lower test-count floors in `scripts/check-tests.mjs`, or add `@ts-ignore` / `#[allow(...)]` just to make a failing check pass. Fix the underlying bug; if an existing test genuinely contradicts a newly requested spec change, explain why explicitly in your response and update the test cleanly.
 1. **IPC & Events**: Register every `#[tauri::command]` in `src-tauri/src/lib.rs` (`generate_handler![]`), re-export in `src-tauri/src/commands/mod.rs`, and document new Tauri events in `docs/ARCHITECTURE.md`.
 2. **Safe Mode is enforced in Rust SQL, never frontend-only**: Every query, count, stats metric, health check, unavailable list, or diagnostic report must accept `safe_mode` and filter `AND rating = 's'`. Locking or switching libraries must immediately clear visible/cached NSFW state and re-check `has_app_lock`.
 3. **Never hold `DbPool` across heavy reads or filesystem I/O**: Use `async fn` + `spawn_blocking` + `open_reader_for_app(&app)` (SQLite WAL). Background maintenance jobs must run through `commands/maintenance/queue.rs` with RAII guards so state resets even on panic or cancellation.

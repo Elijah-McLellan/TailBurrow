@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "lint": "eslint src --max-warnings 0",
     "test": "vitest run",
+    "check:tests": "node scripts/check-tests.mjs",
     "perf": "node scripts/perf-report.mjs",
     "check:ipc": "node scripts/check-ipc.mjs",
     "map": "node scripts/repo-map.mjs",
@@ -31,9 +33,12 @@
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
     "autoprefixer": "^10.4.23",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "postcss": "^8.5.6",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.8.3",
+    "typescript-eslint": "^8.79.0",
     "vite": "^7.0.4",
     "vitest": "^5.1.2"
   }
