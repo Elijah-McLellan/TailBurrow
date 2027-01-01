@@ -365,6 +365,68 @@ pub fn delete_saved_search(app: AppHandle, search_id: i64) -> Result<(), String>
     })
 }
 
+pub(crate) fn get_artist_local_counts_db(
+    conn: &Connection,
+    artists: &[String],
+    safe_only: bool,
+) -> Result<HashMap<String, i64>, String> {
+    let cleaned: Vec<String> = artists
+        .iter()
+        .map(|a| a.trim().to_lowercase().replace(' ', "_"))
+        .filter(|a| !a.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let safe_and = if safe_only { " AND i.rating = 's'" } else { "" };
+    let mut out = HashMap::new();
+
+    // Chunk to stay comfortably below SQLite's bind-parameter limit
+    for chunk in cleaned.chunks(400) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{}", i))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT t.name, COUNT(DISTINCT i.item_id)
+             FROM tags t
+             JOIN item_tags it ON it.tag_id = t.tag_id
+             JOIN items i ON i.item_id = it.item_id
+             WHERE t.type = 'artist' AND i.trashed_at IS NULL{} AND t.name IN ({})
+             GROUP BY t.name",
+            safe_and, placeholders
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let refs: Vec<&dyn rusqlite::ToSql> = chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(refs), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (name, count) = row.map_err(|e| e.to_string())?;
+            out.insert(name, count);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn get_artist_local_counts(
+    app: AppHandle,
+    artists: Vec<String>,
+    safe_mode: Option<bool>,
+) -> Result<HashMap<String, i64>, String> {
+    let safe_only = safe_mode.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_root, conn) = open_reader_for_app(&app)?;
+        get_artist_local_counts_db(&conn, &artists, safe_only)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,5 +498,32 @@ mod tests {
         assert_eq!(slugify_collection_name("  Best Of 2026! ").unwrap(), "best_of_2026");
         assert!(slugify_collection_name("   ").is_err());
         assert!(slugify_collection_name("!!!").is_err());
+    }
+
+    #[test]
+    fn artist_local_counts_respects_safe_mode_and_trash() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+
+        conn.execute(
+            "INSERT INTO items(item_id, source, source_id, file_rel, ext, rating, added_at, trashed_at) VALUES
+             (1, 'e621', '1', 'media/1.png', 'png', 's', '2026-01-01T00:00:00Z', NULL),
+             (2, 'e621', '2', 'media/2.png', 'png', 'e', '2026-01-01T00:00:00Z', NULL),
+             (3, 'e621', '3', 'media/3.png', 'png', 's', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO tags(tag_id, name, type) VALUES (1, 'alpha_artist', 'artist'), (2, 'beta_artist', 'artist')", []).unwrap();
+        conn.execute("INSERT INTO item_tags(item_id, tag_id) VALUES (1, 1), (2, 1), (3, 1), (2, 2)", []).unwrap();
+
+        let query = vec!["alpha_artist".into(), "beta_artist".into(), "missing_artist".into()];
+        let all = get_artist_local_counts_db(&conn, &query, false).unwrap();
+        assert_eq!(all.get("alpha_artist"), Some(&2));
+        assert_eq!(all.get("beta_artist"), Some(&1));
+        assert_eq!(all.get("missing_artist"), None);
+
+        let safe = get_artist_local_counts_db(&conn, &query, true).unwrap();
+        assert_eq!(safe.get("alpha_artist"), Some(&1));
+        assert_eq!(safe.get("beta_artist"), None);
     }
 }

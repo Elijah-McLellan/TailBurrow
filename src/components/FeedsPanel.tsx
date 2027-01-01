@@ -97,6 +97,7 @@ interface FeedsPanelProps {
   busyFollowArtists: Record<string, boolean>;
   onToggleFollowArtist: (artist: string) => Promise<void>;
   followedArtistCount: number;
+  onOpenFollowedArtists?: () => void;
 }
 
 export function FeedsPanel({
@@ -121,7 +122,7 @@ export function FeedsPanel({
   feedDetailVideoRef, savedFeedVideoTimeRef,
   feedDragStartRef, feedDragRef, feedDragCleanupRef,
   toast,
-  isFollowedArtist, busyFollowArtists, onToggleFollowArtist, followedArtistCount,
+  isFollowedArtist, busyFollowArtists, onToggleFollowArtist, followedArtistCount, onOpenFollowedArtists,
 }: FeedsPanelProps) {
 
   // Proxy feed detail images AND videos through Rust backend so CDN 403 is avoided
@@ -290,7 +291,21 @@ export function FeedsPanel({
                 </div>
               );
             })}
-            <button onClick={() => { setEditingFeedId(null); setNewFeedName(''); setNewFeedQuery(''); setShowAddFeedModal(true); }} className="p-2 rounded-full text-sm transition-all bg-[#1c1b26] text-[#9e98aa] hover:bg-[#1d1b2d]"><Plus className="w-4 h-4" /></button>
+            <button onClick={() => { setEditingFeedId(null); setNewFeedName(''); setNewFeedQuery(''); setShowAddFeedModal(true); }} className="p-2 rounded-full text-sm transition-all bg-[#1c1b26] text-[#9e98aa] hover:bg-[#1d1b2d]" title="Add Feed"><Plus className="w-4 h-4" /></button>
+            {onOpenFollowedArtists && (
+              <button
+                type="button"
+                onClick={onOpenFollowedArtists}
+                title="Manage followed e621 artists"
+                className="px-3 py-2 rounded-full text-xs font-medium transition-all bg-[#1c1b26] text-[#c7c2d2] hover:bg-[#1d1b2d] hover:text-white border border-[#1d1b2d] flex items-center gap-1.5"
+              >
+                <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Artists</span>
+                {followedArtistCount > 0 && (
+                  <span className="font-mono text-[10px] text-[#9e98aa]">{followedArtistCount}</span>
+                )}
+              </button>
+            )}
           </div>
 
           {feedDrag && createPortal(

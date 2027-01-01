@@ -2,10 +2,9 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Upload } from "lucide-react";
 import type {
-  AppConfig, E621Post, PoolInfo,
+  E621Post, PoolInfo,
   MaintenanceProgress, ZipExportProgress, PoolSyncProgress,
 } from "./types";
 import { useToast } from "./hooks/useToast";
@@ -21,6 +20,7 @@ import { useUpdater } from "./hooks/useUpdater";
 import { useComicsState } from "./hooks/useComicsState";
 import { useFollowedArtists } from "./hooks/useFollowedArtists";
 import { useCollectionsState } from "./hooks/useCollectionsState";
+import { useLibraryLifecycle } from "./hooks/useLibraryLifecycle";
 import { useBackendEvents, buildActiveDockTasks } from "./hooks/useBackendEvents";
 import { useMaintenancePolling } from "./hooks/useMaintenancePolling";
 
@@ -49,6 +49,7 @@ import { TaskProgressDock } from "./components/TaskProgressDock";
 import { SafeShutdownModal } from "./components/SafeShutdownModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { CollectionPickerModal } from "./components/CollectionPickerModal";
+import { FollowedArtistsModal } from "./components/FollowedArtistsModal";
 import { FooterBar } from "./components/FooterBar";
 import { DebugOverlay } from "./components/DebugOverlay";
 
@@ -92,6 +93,7 @@ function FavoritesViewerInner() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [showSettings, setShowSettings] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showFollowedArtists, setShowFollowedArtists] = useState(false);
   const [confirmModal, setConfirmModal] = useState<ConfirmOpts | null>(null);
   const [pendingCloseTasks, setPendingCloseTasks] = useState<string[] | null>(null);
   const [shuttingDown, setShuttingDown] = useState(false);
@@ -272,66 +274,18 @@ function FavoritesViewerInner() {
     }
   }, [lock.lockChecked, lock.isLocked, lock.safeMode, lib.libraryRoot]);
 
-  // Initial app bootstrap
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      let locked = false;
-      try {
-        locked = await invoke<boolean>("has_app_lock");
-        lock.setHasLock(locked);
-        if (!locked) { lock.setIsLocked(false); lock.setGlobalMute(false); }
-        lock.setLockChecked(true);
-      } catch {
-        locked = false;
-        lock.setIsLocked(false);
-        lock.setGlobalMute(false);
-        lock.setLockChecked(true);
-      }
-      lib.setInitialLoading(true);
-      try {
-        const cfg = await invoke<AppConfig>("get_config");
-        const root = cfg.library_root || "";
-        lib.setLibraryRoot(root);
-        if (root) {
-          try {
-            const settingsJson = await invoke<string>("load_app_settings");
-            const saved = JSON.parse(settingsJson || "{}");
-            if (saved["grid_columns"]) { lib.setGridColumns(Number(saved["grid_columns"])); localStorage.setItem("grid_columns", saved["grid_columns"]); }
-            if (saved["preferred_sort_order"]) { lib.setSortOrder(saved["preferred_sort_order"]); localStorage.setItem("preferred_sort_order", saved["preferred_sort_order"]); }
-            if (saved["items_per_page"]) { lib.setItemsPerPage(Number(saved["items_per_page"])); localStorage.setItem("items_per_page", saved["items_per_page"]); }
-            if (saved["blacklist_tags"] !== undefined) { setBlacklist(saved["blacklist_tags"]); localStorage.setItem("blacklist_tags", saved["blacklist_tags"]); }
-            if (saved["feed_detail_width"]) { feedsState.setFeedDetailWidth(Number(saved["feed_detail_width"])); localStorage.setItem("feed_detail_width", saved["feed_detail_width"]); }
-            if (saved["library_detail_width"]) { lib.setLibraryDetailWidth(Number(saved["library_detail_width"])); localStorage.setItem("library_detail_width", saved["library_detail_width"]); }
-            if (saved["e621_feeds"]) localStorage.setItem("e621_feeds", saved["e621_feeds"]);
-          } catch (e) { console.warn("Failed to restore settings from library:", e); }
-          await invoke("auto_clean_trash").catch(() => {});
-          // Never preload NSFW library items while the lock screen is active
-          if (!locked) {
-            await lib.loadData(false);
-          }
-        } else {
-          lib.setInitialLoading(false);
-        }
-        feedsState.loadFeeds();
-        await sync.refreshE621CredInfo();
-        await sync.refreshFaCreds();
-        await sync.refreshTwitterCreds();
-        if (!locked && root) {
-          try {
-            const cachedPools = await invoke<PoolInfo[]>("load_pools_cache", { safeMode: false });
-            if (cachedPools && cachedPools.length > 0 && !cancelled) comics.setPools(cachedPools);
-          } catch { console.warn("No pools cache found"); }
-          invoke<number>("get_trash_count", { safeMode: false }).then(actions.setTrashCount).catch(() => {});
-        }
-      } catch (error) {
-        if (!cancelled) console.error("Failed to initialize:", error);
-      } finally {
-        if (!cancelled) lib.setInitialLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
+  const { changeLibraryRootFull, unloadLibrary } = useLibraryLifecycle({
+    lock,
+    lib,
+    feedsState,
+    sync,
+    comics,
+    actions,
+    followedArtists,
+    collectionsState,
+    setBlacklist,
+    setShowSettings,
+  });
 
   useBackendEvents({
     safeMode: lock.safeMode,
@@ -443,83 +397,6 @@ function FavoritesViewerInner() {
     }
   }, [syncingAll, sync, toast]);
 
-  const changeLibraryRootFull = useCallback(async () => {
-    const dir = await openDialog({ directory: true, multiple: false });
-    if (!dir || Array.isArray(dir)) return;
-    await invoke("set_library_root", { libraryRoot: dir });
-    lock.setSafeMode(false);
-    const locked = await invoke<boolean>("has_app_lock").catch(() => false);
-    lock.setHasLock(locked);
-    if (locked) {
-      setShowSettings(false);
-      lock.setIsLockedTrue();
-    } else {
-      lock.setIsLocked(false);
-      lock.setGlobalMute(false);
-    }
-    lib.loadRequestIdRef.current++;
-    lib.setItems([]);
-    lib.itemsRef.current = [];
-    lib.setCurrentIndex(0);
-    lib.setTotalDatabaseItems(0);
-    lib.setLibraryDetailOpen(false);
-    lib.setCurrentPostPools([]);
-    lib.setSelectedItemIds(new Set());
-    actions.setTrashedItems([]);
-    actions.setTrashCount(0);
-    comics.resetComics();
-    feedsState.resetFeeds(false);
-    sync.setE621CredInfo({ username: null, has_api_key: false });
-    sync.setApiUsername(""); sync.setApiKey("");
-    sync.setFaCredsSet(false); sync.setFaUsername(null); sync.setFaTargetUsername("");
-    sync.setTwitterCredsSet(false);
-    sync.setCredWarned(false); sync.setCredScreenDismissed(false);
-    await lib.refreshLibraryRoot();
-    try {
-      const settingsJson = await invoke<string>("load_app_settings");
-      const saved = JSON.parse(settingsJson || "{}");
-      if (saved["grid_columns"]) { lib.setGridColumns(Number(saved["grid_columns"])); localStorage.setItem("grid_columns", saved["grid_columns"]); }
-      if (saved["preferred_sort_order"]) { lib.setSortOrder(saved["preferred_sort_order"]); localStorage.setItem("preferred_sort_order", saved["preferred_sort_order"]); }
-      if (saved["items_per_page"]) { lib.setItemsPerPage(Number(saved["items_per_page"])); localStorage.setItem("items_per_page", saved["items_per_page"]); }
-      if (saved["blacklist_tags"] !== undefined) { setBlacklist(saved["blacklist_tags"]); localStorage.setItem("blacklist_tags", saved["blacklist_tags"]); }
-      if (saved["feed_detail_width"]) { feedsState.setFeedDetailWidth(Number(saved["feed_detail_width"])); localStorage.setItem("feed_detail_width", saved["feed_detail_width"]); }
-      if (saved["library_detail_width"]) { lib.setLibraryDetailWidth(Number(saved["library_detail_width"])); localStorage.setItem("library_detail_width", saved["library_detail_width"]); }
-      if (saved["e621_feeds"]) localStorage.setItem("e621_feeds", saved["e621_feeds"]);
-    } catch { /* ignore */ }
-    feedsState.loadFeeds();
-    await sync.refreshE621CredInfo();
-    await sync.refreshFaCreds();
-    await sync.refreshTwitterCreds();
-    await invoke("auto_clean_trash").catch(() => {});
-    if (!locked) {
-      await lib.loadData(false, { resetView: true });
-      try { const cachedPools = await invoke<PoolInfo[]>("load_pools_cache", { safeMode: false }); if (cachedPools?.length) comics.setPools(cachedPools); } catch { /* ignore */ }
-      invoke<number>("get_trash_count", { safeMode: false }).then(actions.setTrashCount).catch(() => {});
-    }
-  }, [lib, sync, comics, feedsState, actions, lock]);
-
-  const unloadLibrary = useCallback(async () => {
-    await invoke("clear_library_root");
-    lock.setHasLock(false);
-    lock.setSafeMode(false);
-    lock.setIsLocked(false);
-    lock.setGlobalMute(false);
-    lib.loadRequestIdRef.current++;
-    lib.setLibraryRoot(""); lib.setItems([]); lib.itemsRef.current = [];
-    lib.setCurrentIndex(0); lib.setTotalDatabaseItems(0);
-    lib.setLibraryDetailOpen(false); lib.setCurrentPostPools([]); lib.setSelectedItemIds(new Set());
-    comics.resetComics();
-    feedsState.resetFeeds(true);
-    followedArtists.clearSubscriptions();
-    collectionsState.resetCollections();
-    actions.setTrashedItems([]); actions.setTrashCount(0);
-    sync.setE621CredInfo({ username: null, has_api_key: false });
-    sync.setApiUsername(""); sync.setApiKey("");
-    sync.setFaCredsSet(false); sync.setFaUsername(null); sync.setFaTargetUsername("");
-    sync.setTwitterCredsSet(false);
-    sync.setCredWarned(false); sync.setCredScreenDismissed(false);
-  }, [lib, sync, comics, feedsState, actions, lock]);
-
   const resetLibrarySearch = useCallback(() => {
     lib.setSearchTags("");
     lib.setSelectedItemIds(new Set());
@@ -604,6 +481,8 @@ function FavoritesViewerInner() {
         collectionsBarOpen={collectionsState.barOpen}
         onToggleCollectionsBar={() => collectionsState.setBarOpen((v) => !v)}
         collectionsCount={collectionsState.collections.length + collectionsState.savedSearches.length}
+        followedArtistCount={followedArtists.artistCount}
+        onOpenFollowedArtists={sync.e621CredInfo.has_api_key ? () => setShowFollowedArtists(true) : undefined}
         comicSearchInput={comics.comicSearchInput} setComicSearchInput={comics.setComicSearchInput}
         bookmarkedOnly={comics.bookmarkedOnly} setBookmarkedOnly={comics.setBookmarkedOnly}
         bookmarkedCount={comics.bookmarkedCount}
@@ -763,6 +642,7 @@ function FavoritesViewerInner() {
           busyFollowArtists={followedArtists.busyArtists}
           onToggleFollowArtist={followedArtists.toggleFollowArtist}
           followedArtistCount={followedArtists.artistCount}
+          onOpenFollowedArtists={() => setShowFollowedArtists(true)}
         />
       )}
 
@@ -946,6 +826,30 @@ function FavoritesViewerInner() {
             await collectionsState.addItemsToCollection(created.collection_id, ids, created.name);
           }
         }}
+      />
+
+      <FollowedArtistsModal
+        open={showFollowedArtists}
+        subscriptions={followedArtists.subscriptions}
+        loading={followedArtists.loading}
+        busyArtists={followedArtists.busyArtists}
+        safeMode={lock.safeMode}
+        hasE621Creds={sync.e621CredInfo.has_api_key}
+        onClose={() => setShowFollowedArtists(false)}
+        onRefresh={followedArtists.refreshSubscriptions}
+        onToggleFollow={followedArtists.toggleFollowArtist}
+        onViewInLibrary={(artistTag) => {
+          setActiveTab("viewer");
+          lib.pendingTagSearchRef.current = true;
+          lib.setSearchTags("");
+          lib.setSelectedTags([`artist:${artistTag}`]);
+        }}
+        onViewInDiscover={(artistTag) => {
+          setActiveTab("feeds");
+          feedsState.setFeedSearchInput(artistTag);
+          feedsState.searchFeedPosts(artistTag);
+        }}
+        onOpenExternalUrl={openExternalUrl}
       />
 
       <DebugOverlay

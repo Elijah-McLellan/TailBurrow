@@ -1,7 +1,7 @@
 /** Top navigation bar: responsive Library/Discover/Comics tabs, tag-chip search with Ctrl+V paste, filters, and quick actions. */
 import React from "react";
 import {
-  Search, Upload, Rss, BookOpen, Bookmark, Database, Settings, X, Loader2, RefreshCw, FolderHeart,
+  Search, Upload, Rss, BookOpen, Bookmark, Database, Settings, X, Loader2, RefreshCw, FolderHeart, UserCheck,
 } from "lucide-react";
 import type { Feed, E621Post } from "../types";
 import { DarkSelect } from "./DarkSelect";
@@ -31,6 +31,8 @@ export interface TopNavHeaderProps {
   collectionsBarOpen?: boolean;
   onToggleCollectionsBar?: () => void;
   collectionsCount?: number;
+  followedArtistCount?: number;
+  onOpenFollowedArtists?: () => void;
   // Comics search & bookmark filter
   comicSearchInput: string;
   setComicSearchInput: (v: string) => void;
@@ -63,6 +65,7 @@ export function TopNavHeader({
   suggestionTimeoutRef, fetchTagSuggestions, resetLibrarySearch,
   sortOrder, setSortOrder, filterSource, setFilterSource,
   collectionsBarOpen, onToggleCollectionsBar, collectionsCount = 0,
+  followedArtistCount = 0, onOpenFollowedArtists,
   comicSearchInput, setComicSearchInput, bookmarkedOnly, setBookmarkedOnly, bookmarkedCount,
   feeds, selectedFeedId, setSelectedFeedId, feedPosts,
   feedSearchInput, setFeedSearchInput, fetchFeedPosts, searchFeedPosts,
@@ -352,6 +355,19 @@ export function TopNavHeader({
                         <FolderHeart className="w-3.5 h-3.5" />
                         {collectionsCount > 0 && (
                           <span className="font-mono text-[10px]">{collectionsCount}</span>
+                        )}
+                      </button>
+                    )}
+                    {onOpenFollowedArtists && (
+                      <button
+                        type="button"
+                        onClick={onOpenFollowedArtists}
+                        title="Manage followed e621 artists"
+                        className="px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 flex-shrink-0 transition-colors bg-[#1c1b26] border-[#1d1b2d] text-[#9e98aa] hover:text-white hover:border-[#4c4b5a]"
+                      >
+                        <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                        {followedArtistCount > 0 && (
+                          <span className="font-mono text-[10px]">{followedArtistCount}</span>
                         )}
                       </button>
                     )}

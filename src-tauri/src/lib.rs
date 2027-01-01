@@ -312,6 +312,7 @@ pub fn run() {
       commands::list_saved_searches,
       commands::create_saved_search,
       commands::delete_saved_search,
+      commands::get_artist_local_counts,
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

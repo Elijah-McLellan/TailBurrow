@@ -33,6 +33,7 @@ import { ComicsPanel } from "./ComicsPanel";
 import { SecuritySettingsTab } from "./settings/SecuritySettingsTab";
 import { LibraryCollectionsBar } from "./LibraryCollectionsBar";
 import { CollectionPickerModal } from "./CollectionPickerModal";
+import { FollowedArtistsModal } from "./FollowedArtistsModal";
 import type { LibraryDetailedStats, LibraryItem, Feed } from "../types";
 
 beforeEach(() => {
@@ -448,5 +449,45 @@ describe("LibraryCollectionsBar & CollectionPickerModal", () => {
     await waitFor(() => {
       expect(onAdd).toHaveBeenCalledWith(3, [10, 11], "References");
     });
+  });
+});
+
+describe("FollowedArtistsModal", () => {
+  it("lists followed artists with local counts and triggers library/discover/unfollow actions", async () => {
+    invokeMock.mockResolvedValue({ alpha_artist: 14 });
+    const onViewInLibrary = vi.fn();
+    const onViewInDiscover = vi.fn();
+    const onToggleFollow = vi.fn().mockResolvedValue(undefined);
+    render(
+      <FollowedArtistsModal
+        open={true}
+        subscriptions={[
+          { id: 1, tag_id: 10, tag_name: "alpha_artist", category: 1, created_at: "2026-01-01" },
+          { id: 2, tag_id: 20, tag_name: "not_an_artist", category: 0, created_at: "2026-01-01" },
+        ]}
+        loading={false}
+        busyArtists={{}}
+        safeMode={false}
+        hasE621Creds={true}
+        onClose={vi.fn()}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onToggleFollow={onToggleFollow}
+        onViewInLibrary={onViewInLibrary}
+        onViewInDiscover={onViewInDiscover}
+        onOpenExternalUrl={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("14 local")).toBeTruthy();
+    });
+    expect(screen.getByText("alpha_artist")).toBeTruthy();
+    expect(screen.queryByText("not_an_artist")).toBeNull();
+
+    fireEvent.click(screen.getByText("Library"));
+    expect(onViewInLibrary).toHaveBeenCalledWith("alpha_artist");
+
+    fireEvent.click(screen.getByText("Discover"));
+    expect(onViewInDiscover).toHaveBeenCalledWith("alpha_artist");
   });
 });

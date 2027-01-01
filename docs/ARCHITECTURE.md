@@ -58,6 +58,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
   - `useFeedsState.ts` — Discover feeds CRUD, default `search:subscriptions` feed, e621 search pagination, favorites, fullscreen video proxy
   - `useFollowedArtists.ts` — e621 artist-only follow/unfollow state synced with `/tag_subscriptions.json`
   - `useCollectionsState.ts` — SQLite local collections (albums) and saved searches state
+  - `useLibraryLifecycle.ts` — app bootstrap, library switching, settings restore, and unloading
   - `useBackendEvents.ts` — global Tauri progress/lifecycle event listeners and progress dock derivation
   - `useMaintenancePolling.ts` — background maintenance and e621 sync polling
   - `useComicsState.ts` — pools grid, comic reader, bookmarks, scroll restoration
