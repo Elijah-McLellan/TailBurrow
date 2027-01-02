@@ -31,6 +31,7 @@ import { FeedsPanel } from "./FeedsPanel";
 import { LibraryPanel } from "./LibraryPanel";
 import { ComicsPanel } from "./ComicsPanel";
 import { SecuritySettingsTab } from "./settings/SecuritySettingsTab";
+import { MaintenanceSettingsTab } from "./settings/MaintenanceSettingsTab";
 import { LibraryCollectionsBar } from "./LibraryCollectionsBar";
 import { CollectionPickerModal } from "./CollectionPickerModal";
 import { FollowedArtistsModal } from "./FollowedArtistsModal";
@@ -489,5 +490,88 @@ describe("FollowedArtistsModal", () => {
 
     fireEvent.click(screen.getByText("Discover"));
     expect(onViewInDiscover).toHaveBeenCalledWith("alpha_artist");
+  });
+});
+
+describe("MaintenanceSettingsTab", () => {
+  const baseProps = {
+    safeMode: false,
+    devToolsEnabled: false,
+    e621CredInfo: { username: null, has_api_key: false },
+    faCredsSet: false,
+    twitterCredsSet: false,
+    syncMaxNew: "",
+    setSyncMaxNew: vi.fn(),
+    syncFullMode: false,
+    setSyncFullMode: vi.fn(),
+    syncStatus: null,
+    faLimit: "",
+    setFaLimit: vi.fn(),
+    faFullMode: false,
+    setFaFullMode: vi.fn(),
+    faStatus: null,
+    focusFaWindow: vi.fn().mockResolvedValue(undefined),
+    twitterLimit: "",
+    setTwitterLimit: vi.fn(),
+    twitterFullMode: false,
+    setTwitterFullMode: vi.fn(),
+    twitterStatus: null,
+    focusTwitterWindow: vi.fn().mockResolvedValue(undefined),
+    deletedCheckStatus: null,
+    metaUpdateStatus: null,
+    faUpgradeStatus: null,
+    deletedResults: [],
+    unfavoritingDeleted: false,
+    unfavoriteProgress: { current: 0, total: 0 },
+    startSync: vi.fn().mockResolvedValue(undefined),
+    cancelSync: vi.fn().mockResolvedValue(undefined),
+    loadUnavailable: vi.fn().mockResolvedValue(undefined),
+    startFaSync: vi.fn().mockResolvedValue(undefined),
+    cancelFaSync: vi.fn().mockResolvedValue(undefined),
+    startTwitterSync: vi.fn().mockResolvedValue(undefined),
+    cancelTwitterSync: vi.fn().mockResolvedValue(undefined),
+    startDeletedCheck: vi.fn().mockResolvedValue(undefined),
+    startMetadataUpdate: vi.fn().mockResolvedValue(undefined),
+    startFaUpgrade: vi.fn().mockResolvedValue(undefined),
+    cancelDeletedCheck: vi.fn().mockResolvedValue(undefined),
+    cancelMetadataUpdate: vi.fn().mockResolvedValue(undefined),
+    cancelFaUpgrade: vi.fn().mockResolvedValue(undefined),
+    unfavoriteDeletedPosts: vi.fn().mockResolvedValue(undefined),
+    thumbBackfillStatus: null,
+    setThumbBackfillStatus: vi.fn(),
+    healthRepairStatus: null,
+    setHealthRepairStatus: vi.fn(),
+    setConfirmModal: vi.fn(),
+    onOpenAccounts: vi.fn(),
+    toast: vi.fn(),
+  };
+
+  it("shows only sync cards for accounts that have credentials configured", async () => {
+    invokeMock.mockResolvedValue({ active: null, queued: [] });
+    render(
+      <MaintenanceSettingsTab
+        {...baseProps}
+        e621CredInfo={{ username: "tester", has_api_key: true }}
+        faCredsSet={false}
+        twitterCredsSet={true}
+      />,
+    );
+
+    expect(screen.getByText("e621 Sync")).toBeTruthy();
+    expect(screen.queryByText("FurAffinity Sync")).toBeNull();
+    expect(screen.getByText("Twitter / X Bookmark Sync")).toBeTruthy();
+    expect(screen.queryByText("Open Accounts")).toBeNull();
+  });
+
+  it("shows an Open Accounts prompt when no sync credentials are configured", async () => {
+    invokeMock.mockResolvedValue({ active: null, queued: [] });
+    const onOpenAccounts = vi.fn();
+    render(<MaintenanceSettingsTab {...baseProps} onOpenAccounts={onOpenAccounts} />);
+
+    expect(screen.queryByText("e621 Sync")).toBeNull();
+    expect(screen.queryByText("FurAffinity Sync")).toBeNull();
+    expect(screen.queryByText("Twitter / X Bookmark Sync")).toBeNull();
+    fireEvent.click(screen.getByText("Open Accounts"));
+    expect(onOpenAccounts).toHaveBeenCalled();
   });
 });

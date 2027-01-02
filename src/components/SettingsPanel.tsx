@@ -71,7 +71,12 @@ export function SettingsPanel(props: SettingsPanelProps) {
             {settingsTab === "general" && <GeneralSettingsTab {...props} />}
             {settingsTab === "credentials" && <AccountsSettingsTab {...props} />}
             {settingsTab === "security" && <SecuritySettingsTab {...props} />}
-            {settingsTab === "maintenance" && <MaintenanceSettingsTab {...props} />}
+            {settingsTab === "maintenance" && (
+              <MaintenanceSettingsTab
+                {...props}
+                onOpenAccounts={() => setSettingsTab("credentials")}
+              />
+            )}
             {settingsTab === "stats" && (
               <StatsTab
                 safeMode={safeMode}

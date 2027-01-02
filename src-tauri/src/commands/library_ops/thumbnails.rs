@@ -157,7 +157,10 @@ fn generate_video_thumbnail(
             "-f",
             "image2",
         ])
-        .arg(tmp_path);
+        .arg(tmp_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
 
         #[cfg(target_os = "windows")]
         {

@@ -61,6 +61,7 @@ export interface MaintenanceSettingsTabProps {
   healthRepairStatus: MaintenanceProgress | null;
   setHealthRepairStatus: (v: MaintenanceProgress | null) => void;
   setConfirmModal: (v: unknown) => void;
+  onOpenAccounts?: () => void;
   toast: (msg: string, type: "info" | "error" | "success") => void;
 }
 
@@ -78,7 +79,7 @@ export function MaintenanceSettingsTab({
   unfavoriteDeletedPosts,
   thumbBackfillStatus, setThumbBackfillStatus,
   healthRepairStatus, setHealthRepairStatus,
-  setConfirmModal, toast,
+  setConfirmModal, onOpenAccounts, toast,
 }: MaintenanceSettingsTabProps) {
   const [healthReport, setHealthReport] = useState<LibraryHealthReport | null>(null);
   const [runningHealth, setRunningHealth] = useState(false);
@@ -258,6 +259,11 @@ export function MaintenanceSettingsTab({
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   };
 
+  const showE621Sync = e621CredInfo.has_api_key || !!syncStatus?.running;
+  const showFaSync = faCredsSet || !!faStatus?.running;
+  const showTwitterSync = twitterCredsSet || !!twitterStatus?.running;
+  const hasAnySyncSource = showE621Sync || showFaSync || showTwitterSync;
+
   return (
 <>
       {(maintQueue.active || maintQueue.queued.length > 0) && (
@@ -299,7 +305,28 @@ export function MaintenanceSettingsTab({
         </div>
       )}
 
+      {!hasAnySyncSource && (
+        <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-4 flex items-center justify-between gap-3">
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa]">Account Sync</h4>
+            <p className="text-xs text-[#6f6a80] mt-1">
+              Connect e621, FurAffinity, or Twitter / X in Accounts to show its sync controls here.
+            </p>
+          </div>
+          {onOpenAccounts && (
+            <button
+              type="button"
+              onClick={onOpenAccounts}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#967abc] hover:bg-[#967abc]/80 text-white flex-shrink-0"
+            >
+              Open Accounts
+            </button>
+          )}
+        </div>
+      )}
+
       {/* e621 sync */}
+      {showE621Sync && (
       <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3">
         <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa] mb-2">e621 Sync</h4>
         <div className="space-y-2">
@@ -326,14 +353,13 @@ export function MaintenanceSettingsTab({
           </div>
         )}
       </div>
+      )}
 
       {/* FurAffinity Sync */}
-      <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
+      {showFaSync && (
+      <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3">
         <div className="flex items-center justify-between mb-2">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa]">FurAffinity Sync</h4>
-          {!faCredsSet && (
-            <span className="text-[11px] text-[#6f6a80]">Opens a login window if not signed in</span>
-          )}
         </div>
         <div className="space-y-2">
           <div className="flex gap-2 items-center">
@@ -395,14 +421,13 @@ export function MaintenanceSettingsTab({
           </div>
         )}
       </div>
+      )}
 
       {/* Twitter / X Bookmark Sync */}
-      <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3 mt-3">
+      {showTwitterSync && (
+      <div className="rounded-xl border border-[#1d1b2d] bg-[#1c1b26] p-3">
         <div className="flex items-center justify-between mb-2">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9e98aa]">Twitter / X Bookmark Sync</h4>
-          {!twitterCredsSet && (
-            <span className="text-[11px] text-[#6f6a80]">Opens a login window if not signed in</span>
-          )}
         </div>
         <div className="space-y-2">
           <div className="flex gap-2 items-center">
@@ -444,6 +469,7 @@ export function MaintenanceSettingsTab({
           </div>
         )}
       </div>
+      )}
 
 
       {/* Check Deleted Posts */}
